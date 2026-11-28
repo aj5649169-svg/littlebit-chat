@@ -104,7 +104,7 @@ object CharacterJson {
     fun write(card: CharacterCard): String {
         val extensions = LinkedHashMap<String, String>(card.extensions)
         extensions["littlebit_id"] = card.id
-        extensions["littlebit_version"] = WRITE_VERSION
+        extensions["littlebit_version"] = WRITE_VERSION.toString()
         val data = LinkedHashMap<String, Any?>()
         data["name"] = card.name.take(MAX_NAME_CHARS)
         data["description"] = card.description
