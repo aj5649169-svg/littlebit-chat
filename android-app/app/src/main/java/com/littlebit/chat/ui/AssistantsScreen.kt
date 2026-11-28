@@ -179,7 +179,6 @@ fun AssistantsScreen(vm: ChatViewModel, onBack: () -> Unit) {
     }
 }
 
-@Composable
 /**
  * Card import row. Reads the picked file on the UI thread only after closing
  * the stream: a 2 MB cap keeps this off the main-thread work list.
@@ -307,6 +306,7 @@ private fun LinkCharacterDialog(
     )
 }
 
+@Composable
 private fun AssistantCard(
     assistant: Assistant,
     selected: Boolean,

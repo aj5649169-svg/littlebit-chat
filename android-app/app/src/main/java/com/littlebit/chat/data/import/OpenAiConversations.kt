@@ -64,8 +64,8 @@ object OpenAiConversations {
     /** Walks [conversation] from `current_node` up to the root, in order. */
     fun linearMessages(conversation: Map<*, *>): List<ChatMessage> {
         val mapping = conversation["mapping"] as? Map<*, *> ?: return emptyList()
-        val current = conversation["current_node"] as? String
-            ?: mapping.keys.firstOrNull { it is String }
+        val current = (conversation["current_node"] as? String)
+            ?: (mapping.keys.firstOrNull { it is String } as? String)
             ?: return emptyList()
         val reversed = ArrayList<ChatMessage>()
         val visited = HashSet<String>()

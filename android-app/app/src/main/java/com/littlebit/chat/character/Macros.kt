@@ -70,17 +70,14 @@ object Macros {
         card: CharacterCard,
         userPersona: String,
         userName: String = "",
-    ): Map<String, String> {
-        val data = card.data
-        return mapOf(
-            CHAR to data.name,
-            USER to userName.ifBlank { userPersona },
-            DESCRIPTION to data.description,
-            PERSONALITY to data.personality,
-            SCENARIO to data.scenario,
-            PERSONA to userPersona,
-        )
-    }
+    ): Map<String, String> = mapOf(
+        CHAR to card.name,
+        USER to userName.ifBlank { userPersona },
+        DESCRIPTION to card.description,
+        PERSONALITY to card.personality,
+        SCENARIO to card.scenario,
+        PERSONA to userPersona,
+    )
 
     /** True when [text] still contains a supported macro after expansion. */
     fun hasUnresolvedMacros(text: String): Boolean {

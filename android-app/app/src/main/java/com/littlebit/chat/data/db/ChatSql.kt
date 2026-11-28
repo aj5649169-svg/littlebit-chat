@@ -2,6 +2,7 @@ package com.littlebit.chat.data.db
 
 import com.littlebit.chat.data.ChatBudget
 import com.littlebit.chat.data.ChatMessage
+import com.littlebit.chat.data.ReplyVariant
 import com.littlebit.chat.data.ChatSession
 import com.littlebit.chat.engine.ReplyTiming
 import com.littlebit.chat.net.JsonScan
