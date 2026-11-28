@@ -29,7 +29,6 @@ class ChatDb(
     }
 
     override fun onCreate(db: SQLiteDatabase) {
-        super.onCreate(db)
         db.execSQL(ChatSql.CREATE_CHATS)
         db.execSQL(ChatSql.CREATE_MESSAGES)
         db.execSQL(ChatSql.CREATE_SOURCES)
