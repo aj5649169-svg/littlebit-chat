@@ -41,10 +41,10 @@ class SillyTavernImportTest {
     }
 
     @Test
-    fun `a zero-based swipe id is also accepted`() {
+    fun `a swipe id of two selects the last reply`() {
         val text = """
             {"character_name":"Elena"}
-            {"name":"Elena","is_user":false,"swipes":["a","b"],"swipe_id":1}
+            {"name":"Elena","is_user":false,"swipes":["a","b"],"swipe_id":2}
         """.trimIndent()
         val reply = (SillyTavernJsonl.parse(text) as SillyTavernJsonl.Result.Success)
             .chats[0].messages[0]

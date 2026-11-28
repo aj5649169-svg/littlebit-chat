@@ -54,7 +54,7 @@ object ChatJson {
 
     fun writeMessage(out: Appendable, message: ChatMessage) {
         out.append('{')
-        out.append("\"id\":").append(com.littlebit.chat.net.JsonScan.quote(message.id))
+        out.append("\"id\":").append(com.littlebit.chat.net.JsonScan.quote(message.id)).append(',')
         if (message.sources.isNotEmpty()) {
             out.append("\"sources\":[")
             message.sources.forEachIndexed { index, link ->

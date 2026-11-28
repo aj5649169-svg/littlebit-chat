@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.mutableStateListOf
 import java.io.File
+import java.util.UUID
 
 /**
  * Persistent character card storage.

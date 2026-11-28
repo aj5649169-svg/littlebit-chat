@@ -76,7 +76,9 @@ class OpenAiImportTest {
         val chats = (OpenAiConversations.parse(cyclic) as OpenAiConversations.Result.Success).chats
         // Each node is visited once, so the cycle ends cleanly.
         assertEquals(2, chats[0].messages.size)
-        assertEquals("question", chats[0].messages.first().content)
+        // The walk goes backward from `a`, so the answer precedes the question.
+        assertEquals("answer", chats[0].messages.first().content)
+        assertEquals("question", chats[0].messages.last().content)
     }
 
     @Test

@@ -86,9 +86,15 @@ object SillyTavernJsonl {
         )
     }
 
-    /** `swipe_id` is 1-based in SillyTavern logs, 0-based in some forks. */
+    /**
+     * Resolves `swipe_id` to a 0-based index.
+     *
+     * SillyTavern writes 1-based positions; some forks write 0-based. An absent
+     * `swipe_id` means the newest reply is the visible one, which is what the
+     * reader expects after loading a log.
+     */
     private fun swipeIndexOf(rawSwipeId: Any?, swipes: List<String>): Int {
-        val parsed = (rawSwipeId as? Number)?.toInt() ?: 1
+        val parsed = (rawSwipeId as? Number)?.toInt() ?: swipes.size
         return when {
             parsed in 1..swipes.size -> parsed - 1
             parsed in 0 until swipes.size -> parsed

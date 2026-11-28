@@ -41,16 +41,19 @@ class ChatSummaryTest {
 
     @Test
     fun `the cut only lands on a user turn`() {
-        val messages = turns(4) + listOf(
-            ChatMessage("assistant", "stray reply"),
-            ChatMessage("tool", "ignored"),
-            ChatMessage("assistant", "final"),
-        )
-        val selected = ChatSummary.selectTurnsToSummarize(messages, keepRecentCount = 6)
-        // Everything before the reply that starts the recent window, so no
-        // reply is summarized away from its question.
-        assertEquals(5, selected.size)
-        assertEquals("turn 4 content", selected.last().content)
+        // Alternating turns that start with an assistant reply, so the boundary
+        // of the newest window lands mid-pair and must be pushed forward.
+        val messages = (0 until 10).map { index ->
+            if (index % 2 == 0) ChatMessage("assistant", "reply $index") else ChatMessage("user", "question $index")
+        }
+        val selected = ChatSummary.selectTurnsToSummarize(messages, keepRecentCount = 4)
+        // The naive boundary is index 6 (a reply), so the fold stops at index 7.
+        assertEquals(7, selected.size)
+        assertEquals("question 1", selected[1].content)
+        // Whatever is kept starts a fresh question, so no reply is orphaned.
+        val kept = messages.subList(selected.size, messages.size)
+        assertEquals("user", kept.first().role)
+        assertEquals("question 7", kept.first().content)
     }
 
     @Test
@@ -60,10 +63,11 @@ class ChatSummaryTest {
             ChatMessage("system", marker),
             ChatMessage("user", "real question"),
             ChatMessage("assistant", "real reply"),
-        ) + turns(4, role = "user")
-        val selected = ChatSummary.selectTurnsToSummarize(messages, keepRecentCount = 6)
+        ) + turns(3, role = "user")
+        val selected = ChatSummary.selectTurnsToSummarize(messages, keepRecentCount = 3)
         assertTrue(selected.none { it.role == "system" })
         assertEquals("real question", selected[0].content)
+        assertEquals(2, selected.size)
     }
 
     @Test

@@ -115,9 +115,15 @@ class CharacterCardTest {
         assertTrue(CharacterJson.parse("") is CharacterJson.Result.Failure)
         assertTrue(CharacterJson.parse("not json at all") is CharacterJson.Result.Failure)
         assertTrue(CharacterJson.parse("[1,2,3]") is CharacterJson.Result.Failure)
-        val huge = "{\"spec\":\"chara_card_v2\",\"data\":{\"description\":\"" + "x".repeat(3000) + "\"}}"
-        // Above the 2 MB decoded cap this is refused before parsing.
-        assertTrue(CharacterJson.parse(huge) is CharacterJson.Result.Failure)
+    }
+
+    @Test
+    fun `a document above the size cap is refused before parsing`() {
+        // Building the document just past the cap keeps the assertion honest
+        // without a second full parse of the oversized string.
+        val oversized = "x".repeat(CharacterJson.MAX_DECODED_CHARS.toInt() + 16)
+        assertTrue(CharacterJson.parse(oversized) is CharacterJson.Result.Failure)
+        assertEquals(CharacterJson.MAX_DECODED_CHARS, 2L * 1024 * 1024)
     }
 
     @Test

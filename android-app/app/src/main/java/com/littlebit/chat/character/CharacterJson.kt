@@ -51,7 +51,7 @@ object CharacterJson {
         }
     }
 
-    private const val SPEC_DEFAULT = CharacterCard.SPEC_V2
+    private const val SPEC_DEFAULT = CharacterCard.SPEC_V1
 
     private fun isV2(spec: String): Boolean = spec == CharacterCard.SPEC_V2
 

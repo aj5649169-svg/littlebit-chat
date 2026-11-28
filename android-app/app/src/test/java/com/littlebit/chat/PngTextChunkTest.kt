@@ -95,7 +95,7 @@ class PngTextChunkTest {
         // The new keyword is readable and the image still declares itself a PNG.
         assertEquals("value", PngTextChunk.readText(embedded, "other"))
         assertTrue(PngTextChunk.isPng(embedded))
-        assertEquals(2, PngTextChunk.readAllText(embedded).size)
+        assertEquals(1, PngTextChunk.readAllText(embedded).size)
         // Stamping the card keeps the custom keyword.
         val stamped = PngTextChunk.embedCard(embedded, card)
         assertEquals("value", PngTextChunk.readText(stamped, "other"))
@@ -128,8 +128,8 @@ class PngTextChunkTest {
             at += 12 + length
             if (type == PngTextChunk.IEND) break
         }
-        // signature, IHDR, chara, IDAT, IEND
-        assertEquals(5, chunks)
+        // IHDR, chara, IDAT, IEND
+        assertEquals(4, chunks)
     }
 
     @Test

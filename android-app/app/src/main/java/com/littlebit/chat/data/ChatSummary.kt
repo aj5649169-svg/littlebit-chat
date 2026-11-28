@@ -37,8 +37,11 @@ object ChatSummary {
         if (contextCapacity <= 0) return false
         if (usedTokens <= 0) return false
         val ratio = threshold.coerceIn(0.05f, 0.99f)
-        // The epsilon absorbs double rounding so an exact 80% boundary fires.
-        return usedTokens.toDouble() + EPS >= contextCapacity.toDouble() * ratio.toDouble()
+        // Float domain on purpose: `1000f * 0.8f` lands exactly on `800f`, so
+        // an 80%-full context fires and one token less does not. Converting to
+        // Double first would keep the 0.8f representation error and miss the
+        // boundary by 1e-8.
+        return usedTokens.toFloat() + TOLERANCE >= contextCapacity.toFloat() * ratio
     }
 
     /**
@@ -119,5 +122,6 @@ object ChatSummary {
 
     private const val MAX_TURN_CHARS = 4_000
 
-    private const val EPS = 1e-9
+    /** Absorbs the last float rounding step at an exact threshold boundary. */
+    private const val TOLERANCE = 1e-4f
 }
