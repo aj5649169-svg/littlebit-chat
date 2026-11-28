@@ -1,0 +1,277 @@
+package com.littlebit.chat.data.db
+
+import com.littlebit.chat.data.ChatBudget
+import com.littlebit.chat.data.ChatMessage
+import com.littlebit.chat.data.ChatSession
+import com.littlebit.chat.engine.ReplyTiming
+import com.littlebit.chat.net.JsonScan
+
+/**
+ * SQLite schema and pure row mappings for chat history.
+ *
+ * Nothing in this file touches the Android framework, so the schema contract and
+ * message round trip stay testable on a plain JVM. [ChatDao] is the only place
+ * that binds these statements to a real cursor.
+ */
+object ChatSql {
+
+    const val DATABASE_VERSION = 1
+    const val DATABASE_NAME = "chats.db"
+
+    const val PRAGMA_FOREIGN_KEYS = "PRAGMA foreign_keys=ON"
+    const val PRAGMA_SYNCHRONOUS_NORMAL = "PRAGMA synchronous=NORMAL"
+    const val PRAGMA_JOURNAL_MODE_WAL = "PRAGMA journal_mode=WAL"
+
+    object Chats {
+        const val TABLE = "chats"
+        const val ID = "id"
+        const val TITLE = "title"
+        const val CREATED_AT = "created_at"
+        const val UPDATED_AT = "updated_at"
+        const val PINNED = "pinned"
+        const val TRIMMED = "trimmed"
+        const val ASSISTANT_ID = "assistant_id"
+        const val LINK = "link"
+    }
+
+    object Messages {
+        const val TABLE = "messages"
+        const val ID = "id"
+        const val CHAT_ID = "chat_id"
+        const val ORDINAL = "ordinal"
+        const val ROLE = "role"
+        const val CONTENT = "content"
+        const val FAST = "fast"
+        const val CUT_OFF = "cut_off"
+        const val BACKEND = "backend"
+        const val SEARCH_QUERY = "search_query"
+        const val TIMING_JSON = "timing_json"
+        const val CREATED_AT = "created_at"
+    }
+
+    object Sources {
+        const val TABLE = "sources"
+        const val MESSAGE_ID = "message_id"
+        const val URL = "url"
+    }
+
+    val CREATE_CHATS = """
+        CREATE TABLE IF NOT EXISTS chats (
+            id TEXT PRIMARY KEY NOT NULL,
+            title TEXT NOT NULL DEFAULT 'New chat',
+            created_at INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL DEFAULT 0,
+            pinned INTEGER NOT NULL DEFAULT 0,
+            trimmed INTEGER NOT NULL DEFAULT 0,
+            assistant_id TEXT NOT NULL DEFAULT '',
+            link TEXT NOT NULL DEFAULT ''
+        )
+    """.trimIndent()
+
+    val CREATE_MESSAGES = """
+        CREATE TABLE IF NOT EXISTS messages (
+            id TEXT PRIMARY KEY NOT NULL,
+            chat_id TEXT NOT NULL,
+            ordinal INTEGER NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            fast INTEGER NOT NULL DEFAULT 0,
+            cut_off INTEGER NOT NULL DEFAULT 0,
+            backend TEXT NOT NULL DEFAULT '',
+            search_query TEXT NOT NULL DEFAULT '',
+            timing_json TEXT,
+            created_at INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
+        )
+    """.trimIndent()
+
+    val CREATE_SOURCES = """
+        CREATE TABLE IF NOT EXISTS sources (
+            message_id TEXT NOT NULL,
+            url TEXT NOT NULL,
+            PRIMARY KEY (message_id, url),
+            FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
+        )
+    """.trimIndent()
+
+    val CREATE_MESSAGES_INDEX =
+        "CREATE INDEX IF NOT EXISTS idx_messages_chat_ordinal ON messages(chat_id, ordinal)"
+
+    val SELECT_CHATS = """
+        SELECT id, title, created_at, updated_at, pinned, trimmed, assistant_id, link
+        FROM chats
+        ORDER BY pinned DESC, updated_at DESC
+    """.trimIndent()
+
+    val SELECT_MESSAGES = """
+        SELECT id, chat_id, ordinal, role, content, fast, cut_off, backend,
+               search_query, timing_json, created_at
+        FROM messages
+    """.trimIndent()
+
+    /** SQL for one page. [beforeOrdinal] is exclusive and rows are newest first. */
+    fun pageQuery(beforeOrdinal: Long?): String = buildString {
+        append(SELECT_MESSAGES)
+        append(" WHERE chat_id = ?")
+        if (beforeOrdinal != null) append(" AND ordinal < ?")
+        append(" ORDER BY ordinal DESC LIMIT ?")
+    }
+
+    /**
+     * Plan for replacing one loaded suffix while preserving older pages.
+     *
+     * The global [ChatBudget.MAX_MESSAGES_PER_CHAT] limit is applied oldest
+     * first: unloaded rows are removed before any row from the incoming loaded
+     * range. When every older row is removed, the retained incoming range is
+     * rebased to [olderFirstOrdinal] so stored ordinals remain contiguous and
+     * list indexes can still be mapped to ordinals safely.
+     */
+    fun planReplacement(
+        olderFirstOrdinal: Int?,
+        olderCount: Int,
+        startOrdinal: Int,
+        incomingCount: Int,
+    ): ReplacementPlan {
+        val older = olderCount.coerceAtLeast(0)
+        val incoming = incomingCount.coerceAtLeast(0)
+        val excess = (older + incoming - ChatBudget.MAX_MESSAGES_PER_CHAT).coerceAtLeast(0)
+        val removeOlder = minOf(older, excess)
+        val removeIncoming = (excess - removeOlder).coerceAtMost(incoming)
+        val retainedCount = incoming - removeIncoming
+        val retainedStart = if (
+            older > 0 && removeOlder == older && olderFirstOrdinal != null
+        ) {
+            olderFirstOrdinal.coerceAtLeast(0)
+        } else {
+            startOrdinal.coerceAtLeast(0)
+        }
+        return ReplacementPlan(
+            removeOlder = removeOlder,
+            removeIncoming = removeIncoming,
+            retainedIncomingStart = retainedStart,
+            retainedIncomingCount = retainedCount,
+            dropped = removeOlder + removeIncoming,
+        )
+    }
+
+    fun messageId(chatId: String, ordinal: Int): String = "$chatId#$ordinal"
+
+    fun timingJson(timing: ReplyTiming?): String? {
+        if (timing == null) return null
+        return buildString {
+            append("{\"promptTokens\":").append(timing.promptTokens)
+            append(",\"promptMs\":").append(timing.promptMs)
+            append(",\"tokens\":").append(timing.tokens)
+            append(",\"genMs\":").append(timing.genMs)
+            append(",\"firstMs\":").append(timing.firstMs)
+            append(",\"used\":").append(timing.used)
+            append(",\"capacity\":").append(timing.capacity)
+            append('}')
+        }
+    }
+
+    fun timingFromJson(json: String?): ReplyTiming? {
+        if (json.isNullOrBlank()) return null
+        val promptTokens = JsonScan.intField(json, "promptTokens") ?: return null
+        val promptMs = JsonScan.numberField(json, "promptMs") ?: return null
+        val tokens = JsonScan.intField(json, "tokens") ?: return null
+        val genMs = JsonScan.numberField(json, "genMs") ?: return null
+        val firstMs = JsonScan.numberField(json, "firstMs") ?: return null
+        val used = JsonScan.intField(json, "used") ?: return null
+        val capacity = JsonScan.intField(json, "capacity") ?: return null
+        return ReplyTiming(promptTokens, promptMs, tokens, genMs, firstMs, used, capacity)
+    }
+
+    fun toChatMessage(row: MessageRecord): ChatMessage = ChatMessage(
+        role = row.role,
+        content = row.content,
+        fast = row.fast,
+        cutOff = row.cutOff,
+        timing = timingFromJson(row.timingJson),
+        backend = row.backend,
+        sources = row.sources,
+        searchQuery = row.searchQuery,
+        createdAt = row.createdAt,
+    )
+
+    fun toMessageRecord(
+        message: ChatMessage,
+        chatId: String,
+        ordinal: Int,
+        id: String = messageId(chatId, ordinal),
+        createdAt: Long = message.createdAt,
+    ): MessageRecord = MessageRecord(
+        id = id,
+        chatId = chatId,
+        ordinal = ordinal,
+        role = message.role,
+        content = message.content,
+        fast = message.fast,
+        cutOff = message.cutOff,
+        backend = message.backend,
+        searchQuery = message.searchQuery,
+        timingJson = timingJson(message.timing),
+        createdAt = createdAt,
+        sources = message.sources,
+    )
+
+    fun fromChatSession(session: ChatSession): ChatRecord = ChatRecord(
+        id = session.id,
+        title = session.title,
+        createdAt = session.createdAt,
+        updatedAt = session.updatedAt,
+        pinned = session.pinned,
+        trimmed = session.trimmed,
+        assistantId = session.assistantId,
+        link = session.link,
+    )
+
+    fun toChatSession(chat: ChatRecord, messages: List<ChatMessage>): ChatSession =
+        ChatSession(
+            id = chat.id,
+            title = chat.title,
+            updatedAt = chat.updatedAt,
+            messages = messages.toMutableList(),
+            pinned = chat.pinned,
+            createdAt = chat.createdAt,
+            assistantId = chat.assistantId,
+            link = chat.link,
+        ).also { it.trimmed = chat.trimmed }
+}
+
+/** Result of planning a loaded-range replacement. */
+data class ReplacementPlan(
+    val removeOlder: Int,
+    val removeIncoming: Int,
+    val retainedIncomingStart: Int,
+    val retainedIncomingCount: Int,
+    val dropped: Int,
+)
+
+/** One persisted chat row. */
+data class ChatRecord(
+    val id: String,
+    val title: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val pinned: Boolean,
+    val trimmed: Int,
+    val assistantId: String = "",
+    val link: String = "",
+)
+
+/** One persisted message row plus its ordered source links. */
+data class MessageRecord(
+    val id: String,
+    val chatId: String,
+    val ordinal: Int,
+    val role: String,
+    val content: String,
+    val fast: Boolean = false,
+    val cutOff: Boolean = false,
+    val backend: String = "",
+    val searchQuery: String = "",
+    val timingJson: String? = null,
+    val createdAt: Long = 0L,
+    val sources: List<String> = emptyList(),
+)

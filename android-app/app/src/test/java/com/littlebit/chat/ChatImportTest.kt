@@ -1,9 +1,11 @@
 package com.littlebit.chat
 
+import com.littlebit.chat.data.ChatBudget
 import com.littlebit.chat.data.ChatImport
 import com.littlebit.chat.data.ChatImportResult
 import com.littlebit.chat.data.ChatJson
 import com.littlebit.chat.data.ChatMessage
+import com.littlebit.chat.net.JsonScan
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -93,5 +95,18 @@ class ChatImportTest {
         val chats = success("""{"messages":[$messages]}""").chats
         assertEquals(ChatImport.MAX_IMPORT_MESSAGES, chats[0].messages.size)
         assertEquals("m25", chats[0].messages.first().content)
+    }
+
+    @Test
+    fun `legacy trim marker does not evict a real message`() {
+        val messages = (0 until ChatBudget.MAX_MESSAGES_PER_CHAT).joinToString(",") { index ->
+            """{"role":"user","content":"m$index"}"""
+        }
+        val marker = JsonScan.quote(ChatBudget.trimmedNotice(5))
+        val chats = success("""{"messages":[$messages,{"role":"system","content":$marker}]}""").chats
+
+        assertEquals(ChatBudget.MAX_MESSAGES_PER_CHAT, chats[0].messages.size)
+        assertEquals("m0", chats[0].messages.first().content)
+        assertTrue(chats[0].messages.none { it.role == "system" })
     }
 }

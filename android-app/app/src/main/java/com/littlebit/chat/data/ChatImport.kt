@@ -58,6 +58,10 @@ object ChatImport {
             if (role !in ROLES) continue
             val content = contents[index]
             if (content.isBlank()) continue
+            // Legacy exports represented already-trimmed history with a
+            // synthetic system turn. It is metadata, not a real message, and
+            // must not consume the retained-message budget.
+            if (role == "system" && ChatBudget.isTrimmedNotice(content)) continue
             paired.add(ChatMessage(role, content))
         }
         // Keep the newest turns, matching the in-memory budget.

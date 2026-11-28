@@ -127,6 +127,7 @@ internal fun generate(
     steps: Int,
     strength: Float,
     seed: Long,
+    turbo: Boolean = false,
     taesdPath: String? = null,
 ): Bitmap {
     val files = Array(4) { "" }
@@ -158,7 +159,7 @@ internal fun generate(
         steps,
         strength,
         seed,
-        files[0].contains("turbo", true) || files[1].contains("turbo", true),
+        turbo,
         rgb,
         mask,
         taesdPath,

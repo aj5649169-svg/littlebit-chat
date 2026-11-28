@@ -29,12 +29,12 @@ class ImageStepHintTest {
     }
 
     @Test fun taesdValidationAcceptsTheRealDecoderOnly() {
-        assertNull(TaesdModel.validate("taesd.safetensors", 9_790_000L))
-        assertNull(TaesdModel.validate("taesd_sdxl.safetensors", 9_790_000L))
+        assertNull(TaesdModel.validate("diffusion_pytorch_model.safetensors", 9_790_000L))
+        assertNull(TaesdModel.validate("taesd_decoder.safetensors", 4_895_612L))
         assertNotNull(TaesdModel.validate("taesd.safetensors", 12L))
         assertNotNull(TaesdModel.validate("model.gguf", 9_790_000L))
         assertNotNull(TaesdModel.validate("vae.safetensors", 9_790_000L))
-        assertTrue(TaesdModel.URL.endsWith("/taesd.safetensors"))
-        assertEquals("taesd.safetensors", TaesdModel.FILE_NAME)
+        assertTrue(TaesdModel.URL.endsWith("/diffusion_pytorch_model.safetensors"))
+        assertEquals("diffusion_pytorch_model.safetensors", TaesdModel.FILE_NAME)
     }
 }

@@ -7,22 +7,47 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <sys/stat.h>
 #include <vector>
 
 namespace {
-std::mutex lock;
+std::mutex active_lock;
 sd_ctx_t *active = nullptr;
-std::atomic<bool> cancelled{false};
+std::mutex cache_lock;
+sd_ctx_t *cached = nullptr;
+std::string cached_key;
+std::mutex render_lock;
+std::mutex error_lock;
+std::string last_error;
 
 // One progress channel, three producers. stable-diffusion.cpp@2988060 reuses the
 // same sd_progress_cb_t for tensor loading (index / total tensors, ~686 for an
-// SD1.5 checkpoint) and for sampling (step / steps). Formatting both as
-// "Step n / total" is what produced the "Step 1 / 686" report when Steps = 1.
+// SD1.5 checkpoint) and for sampling (step / effective steps).
 enum Phase { PHASE_IDLE = 0, PHASE_LOADING = 1, PHASE_SAMPLING = 2, PHASE_VAE = 3, PHASE_DONE = 4 };
 std::atomic<int> phase{PHASE_IDLE};
 std::atomic<int> step{0};
 std::atomic<int> total{0};
 std::atomic<int> requested{0};
+std::atomic<bool> cancelled{false};
+std::atomic<bool> rendering{false};
+std::atomic<bool> sampling_started{false};
+
+constexpr long long FULL_TAESD_MIN_BYTES = 7LL * 1024LL * 1024LL;
+
+void set_last_error(const std::string &message) {
+    std::lock_guard<std::mutex> guard(error_lock);
+    last_error = message;
+}
+
+std::string error_text() {
+    std::lock_guard<std::mutex> guard(error_lock);
+    return last_error;
+}
+
+void log_callback(sd_log_level_t level, const char *text, void *) {
+    if (level != SD_LOG_ERROR || !text) return;
+    set_last_error(text);
+}
 
 int percent(int done, int all) {
     if (all <= 0) return 0;
@@ -42,6 +67,7 @@ std::string label() {
             return tt > 0 ? "Loading weights… " + std::to_string(percent(st, tt)) + "%" : "Loading weights…";
         case PHASE_SAMPLING: {
             const int denom = rq > 0 ? rq : tt;
+            if (rq > 0 && tt != rq) return "Loading weights…";
             if (denom <= 0) return "Sampling…";
             const int shown = st < 1 ? 1 : (st > denom ? denom : st);
             return "Step " + std::to_string(shown) + " / " + std::to_string(denom);
@@ -56,16 +82,23 @@ std::string label() {
 }
 
 void progress(int n, int all, float, void *) {
+    const int current_phase = phase.load();
     const int rq = requested.load();
+    if (current_phase == PHASE_VAE) {
+        // VAE tiling has its own denominator; keep the decode phase visible.
+        return;
+    }
+    if (sampling_started.load() && rq > 0 && all == rq) {
+        step.store(n);
+        total.store(all);
+        phase.store(n >= all ? PHASE_VAE : PHASE_SAMPLING);
+        return;
+    }
+    // The tensor loader can run lazily during the first diffusion pass. Its
+    // denominator is the number of checkpoint tensors, not sampler steps.
     step.store(n);
     total.store(all);
-    // Sampling reports step/steps where the denominator is exactly the number
-    // of steps we asked for; anything else is the tensor loader.
-    if (rq > 0 && all == rq) {
-        phase.store(n >= all ? PHASE_VAE : PHASE_SAMPLING);
-    } else if (phase.load() != PHASE_VAE) {
-        phase.store(PHASE_LOADING);
-    }
+    phase.store(PHASE_LOADING);
 }
 
 std::string str(JNIEnv *env, jstring s) {
@@ -76,12 +109,27 @@ std::string str(JNIEnv *env, jstring s) {
     return value;
 }
 
-bool isInpaintingModel(const std::string &path) {
+std::string file_name(const std::string &path) {
     const auto slash = path.find_last_of("/\\");
-    std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+bool file_name_contains(const std::string &path, const std::string &needle) {
+    std::string name = file_name(path);
     std::transform(name.begin(), name.end(), name.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return name.find("inpaint") != std::string::npos;
+    std::string lower_needle = needle;
+    std::transform(lower_needle.begin(), lower_needle.end(), lower_needle.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return name.find(lower_needle) != std::string::npos;
+}
+
+bool isInpaintingModel(const std::string &path) {
+    return file_name_contains(path, "inpaint");
+}
+
+bool isEncoderOnlyTaesd(const std::string &path) {
+    return file_name_contains(path, "encoder");
 }
 
 std::vector<uint8_t> bytes(JNIEnv *env, jbyteArray array, int count) {
@@ -91,23 +139,113 @@ std::vector<uint8_t> bytes(JNIEnv *env, jbyteArray array, int count) {
     env->GetByteArrayRegion(array, 0, count, reinterpret_cast<jbyte *>(v.data()));
     return v;
 }
+
+long long file_size(const std::string &path) {
+    struct stat info {};
+    if (path.empty() || stat(path.c_str(), &info) != 0) return -1;
+    return static_cast<long long>(info.st_size);
+}
+
+std::string context_key(const std::vector<std::string> &paths,
+                        const std::string &taesd,
+                        int width,
+                        int height,
+                        const std::string &backend) {
+    std::string key = backend;
+    key.push_back('\x1f');
+    key += std::to_string(width);
+    key.push_back('x');
+    key += std::to_string(height);
+    for (const auto &path : paths) {
+        key.push_back('\x1f');
+        key += path;
+        key.push_back(':');
+        key += std::to_string(file_size(path));
+    }
+    key.push_back('\x1f');
+    key += taesd;
+    key.push_back(':');
+    key += std::to_string(file_size(taesd));
+    return key;
+}
+
+void clear_cached_context() {
+    sd_ctx_t *old = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(cache_lock);
+        old = cached;
+        cached = nullptr;
+        cached_key.clear();
+    }
+    if (old) free_sd_ctx(old);
+}
+
+bool take_cached_context(const std::string &key, sd_ctx_t **context) {
+    std::lock_guard<std::mutex> guard(cache_lock);
+    if (!cached || cached_key != key) return false;
+    *context = cached;
+    return true;
+}
+
+void cache_context(const std::string &key, sd_ctx_t *context) {
+    sd_ctx_t *old = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(cache_lock);
+        old = cached;
+        cached = context;
+        cached_key = key;
+    }
+    if (old && old != context) free_sd_ctx(old);
+}
+
+void set_active(sd_ctx_t *context) {
+    std::lock_guard<std::mutex> guard(active_lock);
+    active = context;
+}
+
+void clear_active(sd_ctx_t *context) {
+    std::lock_guard<std::mutex> guard(active_lock);
+    if (active == context) active = nullptr;
+}
+
+void cancel_active() {
+    std::lock_guard<std::mutex> guard(active_lock);
+    if (active) sd_cancel_generation(active, SD_CANCEL_ALL);
+}
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_littlebit_chat_studio_SdNative_prepare(JNIEnv *, jobject) {
     cancelled.store(false);
+    sampling_started.store(false);
     step.store(0);
     total.store(0);
     requested.store(0);
     phase.store(PHASE_LOADING);
+    set_last_error("");
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_littlebit_chat_studio_SdNative_cancel(JNIEnv *, jobject) {
     cancelled.store(true);
-    // The lock is held only around the pointer check + the flag write inside
-    // stable-diffusion.cpp. Nothing here blocks on a running step, so the UI
-    // thread cannot be stranded the way an unbounded wait would strand it.
-    std::lock_guard<std::mutex> guard(lock);
-    if (active) sd_cancel_generation(active, SD_CANCEL_ALL);
+    // The lock is held only around the pointer check + cancellation flag write
+    // inside stable-diffusion.cpp. It never waits for a sampling step.
+    cancel_active();
+}
+
+extern "C" JNIEXPORT jstring JNICALL Java_com_littlebit_chat_studio_SdNative_lastError(JNIEnv *env, jobject) {
+    return env->NewStringUTF(error_text().c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_littlebit_chat_studio_SdNative_unload(JNIEnv *, jobject) {
+    cancelled.store(true);
+    bool running = false;
+    {
+        std::lock_guard<std::mutex> guard(active_lock);
+        running = rendering.load() || active != nullptr;
+        if (active) sd_cancel_generation(active, SD_CANCEL_ALL);
+    }
+    // If a render is active it observes the cancel flag and releases the cache
+    // on its own path. Otherwise this is immediate and cannot strand the UI.
+    if (!running) clear_cached_context();
 }
 
 extern "C" JNIEXPORT jstring JNICALL Java_com_littlebit_chat_studio_SdNative_status(JNIEnv *env, jobject) {
@@ -126,6 +264,12 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
     JNIEnv *env, jobject, jobjectArray files, jstring prompt, jstring negative, jint w, jint h,
     jint steps, jfloat strength, jlong seed, jboolean turbo, jbyteArray photo, jbyteArray mask,
     jstring taesdPath) {
+    std::lock_guard<std::mutex> render_guard(render_lock);
+    rendering.store(true);
+    struct RenderReset {
+        ~RenderReset() { rendering.store(false); }
+    } render_reset;
+    set_last_error("");
     try {
         if (w < 64 || h < 64 || w > 1024 || h > 1024 || w%64 || h%64 || env->GetArrayLength(files)!=4)
             throw std::runtime_error("Invalid image request");
@@ -135,9 +279,23 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
             paths.push_back(str(env,s)); env->DeleteLocalRef(s);
         }
         const auto text=str(env,prompt), neg=str(env,negative);
-        // Optional TAESD fast VAE (madebyollin/taesd). Empty keeps the full VAE.
-        const auto taesd=taesdPath?str(env,taesdPath):std::string();
+        auto taesd=taesdPath?str(env,taesdPath):std::string();
         auto rgb=bytes(env,photo,w*h*3), gray=bytes(env,mask,w*h);
+        const bool has_init_image = !rgb.empty();
+
+        // Encoder-only TAESD cannot decode at all. Kotlin rejects it while
+        // staging; this native guard protects against a stale UI or direct JNI.
+        if (!taesd.empty() && isEncoderOnlyTaesd(taesd)) {
+            throw std::runtime_error("Encoder-only TAESD cannot decode images. Choose the full encoder+decoder model.");
+        }
+        // Decoder-only TAESD cannot encode an img2img source image. Kotlin makes
+        // the same decision for the notice; this native guard protects against
+        // a stale UI or a direct JNI caller.
+        if (has_init_image && !taesd.empty()) {
+            const long long staged_size = file_size(taesd);
+            if (staged_size < FULL_TAESD_MIN_BYTES) taesd.clear();
+        }
+
         sd_ctx_params_t c; sd_ctx_params_init(&c);
         const bool qwen=!paths[1].empty();
         // An -inpainting checkpoint has no unconditional path: without a photo
@@ -153,8 +311,6 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
         // Pinned include/stable-diffusion.h@2988060: enable_mmap keeps weights
         // file-backed, diffusion_flash_attn is the low-RAM attention path, and
         // taesd_path swaps in the 1-3 s decoder when a staged file is supplied.
-        // There is no `vae_decode_only` field at this commit: the VAE encoder is
-        // skipped automatically because init_image is only set for img2img.
         c.n_threads=4; c.enable_mmap=true; c.diffusion_flash_attn=true;
         if(!taesd.empty()) c.taesd_path=taesd.c_str();
         c.eager_load=false; c.disable_prefetch=true; c.conditioning_cache_size=0;
@@ -163,12 +319,30 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
         sd_list_devices(devs.data(),devs.size());
         const std::string devices(devs.data());
         bool preferCpu=devices.find("Mali")!=std::string::npos || devices.find("Immortalis")!=std::string::npos;
+
         sd_img_gen_params_t g; sd_img_gen_params_init(&g);
         // Clamp: a 0-step request makes the sampler divide by zero and a 100-step
         // request on a phone just thermal-throttles.
         int want = steps < 1 ? 1 : (steps > 40 ? 40 : static_cast<int>(steps));
         g.prompt=text.c_str(); g.negative_prompt=neg.c_str(); g.width=w; g.height=h;
-        g.seed=seed; g.strength=strength; g.sample_params.sample_steps=want;
+        g.seed=seed; g.strength=strength;
+        std::vector<float> turbo_sigmas;
+        if(turbo) {
+            want = 4;
+            g.sample_params.sample_steps=4;
+            g.sample_params.guidance.txt_cfg=1.5f;
+            if (file_name_contains(paths[0], "lcm")) {
+                g.sample_params.sample_method=LCM_SAMPLE_METHOD;
+            } else {
+                g.sample_params.sample_method=EULER_SAMPLE_METHOD;
+                turbo_sigmas={1.f,.978453f,.95418f,.926626f,0.f};
+                g.sample_params.custom_sigmas=turbo_sigmas.data();
+                g.sample_params.custom_sigmas_count=static_cast<int>(turbo_sigmas.size());
+            }
+        } else {
+            g.sample_params.sample_steps=want;
+            g.sample_params.guidance.txt_cfg=7.0f;
+        }
         // Tiled VAE decode: the full 512x512 decode was the `Decoding VAE...`
         // stall on 12 GB phones; tiling caps the decoder's working set.
         g.vae_tiling_params.enabled=true;
@@ -178,41 +352,101 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
             else g.init_image=input;
         }
         if(!gray.empty()) g.mask_image={(uint32_t)w,(uint32_t)h,1,gray.data()};
-        float sigmas[]={1.f,.978453f,.95418f,.926626f,.89508f,.845148f,.704534f,.414568f,0.f};
-        if(turbo) {
-            g.sample_params.sample_steps=8; g.sample_params.guidance.txt_cfg=1.f;
-            g.sample_params.sample_method=EULER_SAMPLE_METHOD;
-            g.sample_params.custom_sigmas=sigmas; g.sample_params.custom_sigmas_count=9;
-        }
-        // The denominator the UI must show. Anything else reported by the
-        // callback is the tensor loader, never a sampling step.
-        requested.store(g.sample_params.sample_steps);
-        step.store(0); total.store(0); phase.store(PHASE_LOADING);
-        sd_set_progress_callback(progress,nullptr);
-        for(int attempt=0; attempt<(preferCpu?1:2) && !cancelled.load(); ++attempt) {
-            if(preferCpu || attempt) c.backend="CPU";
-            std::unique_ptr<sd_ctx_t,decltype(&free_sd_ctx)> ctx(new_sd_ctx(&c),free_sd_ctx);
-            if(!ctx) continue;
-            { std::lock_guard<std::mutex> guard(lock); if(cancelled.load()) break; active=ctx.get(); }
-            struct Reset { ~Reset(){ std::lock_guard<std::mutex> guard(lock); active=nullptr; } } reset;
-            sd_image_t *result=nullptr; int n=0;
-            bool ok=generate_image(ctx.get(),&g,&result,&n);
+
+        // stable-diffusion.cpp reduces img2img to floor(steps * strength)
+        // sampler steps. Track that effective denominator explicitly so the
+        // loader cannot relabel the whole edit as "Loading weights…".
+        const float bounded_strength = std::max(0.f, std::min(1.f, strength));
+        const int effective_steps = has_init_image
+            ? std::max(1, static_cast<int>(static_cast<float>(want) * bounded_strength))
+            : want;
+        requested.store(effective_steps);
+        step.store(0); total.store(effective_steps);
+        phase.store(PHASE_LOADING);
+        sampling_started.store(false);
+        sd_set_log_callback(log_callback, nullptr);
+        sd_set_progress_callback(progress, nullptr);
+
+        const int attempts = preferCpu ? 1 : 2;
+        for(int attempt=0; attempt<attempts && !cancelled.load(); ++attempt) {
+            const std::string backend = (preferCpu || attempt) ? "CPU" : "GPU";
+            if(backend == "CPU") c.backend="CPU";
+            const std::string key = context_key(paths, taesd, w, h, backend);
+            sd_ctx_t *ctx = nullptr;
+            if (!take_cached_context(key, &ctx)) {
+                // Model, TAESD or context settings changed: release the old
+                // context before loading the replacement to avoid double RAM.
+                clear_cached_context();
+                phase.store(PHASE_LOADING);
+                ctx = new_sd_ctx(&c);
+                if (!ctx) continue;
+                cache_context(key, ctx);
+            }
+
+            if(cancelled.load()) {
+                clear_cached_context();
+                break;
+            }
+            set_active(ctx);
+            if(cancelled.load()) {
+                clear_active(ctx);
+                clear_cached_context();
+                break;
+            }
+            phase.store(PHASE_LOADING);
+            step.store(0);
+            total.store(effective_steps);
+            sampling_started.store(true);
+            sd_image_t *result=nullptr;
+            int n=0;
+            const bool ok=generate_image(ctx,&g,&result,&n);
+            clear_active(ctx);
             auto cleanup=[n](sd_image_t *p){ if(p) free_sd_images(p,n); };
             std::unique_ptr<sd_image_t,decltype(cleanup)> owned(result,cleanup);
-            if(cancelled.load()) break;
-            if(!ok || n!=1 || !result || !result->data) continue;
+            if(cancelled.load()) {
+                clear_cached_context();
+                break;
+            }
+            if(!ok || n!=1 || !result || !result->data) {
+                clear_cached_context();
+                continue;
+            }
             if(result->width!=(uint32_t)w || result->height!=(uint32_t)h || result->channel!=3)
                 throw std::runtime_error("Unexpected output layout");
             auto out=env->NewByteArray(w*h*3);
-            if(out) env->SetByteArrayRegion(out,0,w*h*3,reinterpret_cast<jbyte*>(result->data));
+            if(!out) throw std::runtime_error("Could not allocate the generated image");
+            env->SetByteArrayRegion(out,0,w*h*3,reinterpret_cast<jbyte*>(result->data));
+            if(cancelled.load()) {
+                clear_cached_context();
+                throw std::runtime_error("Cancelled");
+            }
             phase.store(PHASE_DONE);
             return out;
         }
         phase.store(PHASE_IDLE);
-        throw std::runtime_error(cancelled.load()?"Cancelled":"Image generation failed. Check model slots or reduce resolution.");
+        std::string message;
+        if (cancelled.load()) {
+            message = "Cancelled";
+        } else {
+            message = error_text();
+            if (message.empty())
+                message = "Image generation failed. Check model slots or reduce resolution.";
+        }
+        throw std::runtime_error(message);
     } catch(const std::exception &e) {
+        {
+            std::lock_guard<std::mutex> guard(active_lock);
+            active = nullptr;
+        }
+        clear_cached_context();
         phase.store(PHASE_IDLE);
-        if(!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/lang/IllegalStateException"),e.what());
+        std::string message = cancelled.load() ? "Cancelled" : e.what();
+        if (!cancelled.load()) {
+            const std::string logged = error_text();
+            if(!logged.empty()) message = logged;
+        }
+        set_last_error(message);
+        if(!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/lang/IllegalStateException"),message.c_str());
         return nullptr;
     }
 }

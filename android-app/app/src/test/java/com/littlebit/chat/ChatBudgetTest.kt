@@ -49,4 +49,10 @@ class ChatBudgetTest {
         assertTrue(ChatBudget.trimmedNotice(1).contains("1 earlier message trimmed"))
         assertTrue(ChatBudget.trimmedNotice(3).contains("3 earlier messages trimmed"))
     }
+
+    @Test
+    fun `legacy trimmed notice is recognized without matching ordinary system messages`() {
+        assertTrue(ChatBudget.isTrimmedNotice(ChatBudget.trimmedNotice(7)))
+        assertFalse(ChatBudget.isTrimmedNotice("System instructions"))
+    }
 }

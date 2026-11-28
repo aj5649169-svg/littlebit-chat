@@ -15,4 +15,6 @@ data class ChatMessage(
     val backend: String = "",
     val sources: List<String> = emptyList(),
     val searchQuery: String = "",
+    /** Stable storage timestamp; zero means "not assigned yet". */
+    val createdAt: Long = 0L,
 )

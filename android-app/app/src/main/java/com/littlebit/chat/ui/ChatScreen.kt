@@ -138,6 +138,7 @@ fun ChatScreen(
     }
     val totalItemCount =
         (if (vm.chatError != null) 1 else 0) +
+            (if (vm.hasOlderMessages) 1 else 0) +
             vm.currentMessages.size +
             (if (vm.streamActive) 1 else 0) +
             (if (vm.currentMessages.isEmpty() && !vm.streamActive) 1 else 0) + 1
@@ -236,14 +237,25 @@ fun ChatScreen(
                     }
                 }
             }
+            if (vm.hasOlderMessages) {
+                item(key = "older-messages") {
+                    TextButton(
+                        onClick = {
+                            autoScrollEnabled = false
+                            vm.loadEarlierMessages()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Load earlier messages") }
+                }
+            }
             items(
                 count = vm.currentMessages.size,
-                key = { index -> index },
+                key = { index -> vm.messageKey(index) },
             ) { index ->
                 val message = vm.currentMessages[index]
                 MessageRow(
                     message = message,
-                    messageKey = "${vm.currentSession?.id}:$index",
+                    messageKey = vm.messageKey(index),
                     actions = { buzz(); if (vm.streamActive) autoScrollEnabled = false; actionIndex = index },
                     isLast = index == vm.currentMessages.size - 1,
                     showStats = index == vm.currentMessages.size - 1 && !vm.streamActive,

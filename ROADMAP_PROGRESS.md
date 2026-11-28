@@ -17,8 +17,8 @@ GitHub Actions run, and a clean merge before the next version starts.
 | 0 | `chore/skills-setup` | — | — | OpenCode | **merged** (#7, `9c1e9be`) |
 | 1 | `release/v1.3.2-trust-patch` | 1.3.2 | 14 | OpenCode | **merged** (#8, `c0cae93`) |
 | 2 | `release/v1.3.3-studio-templates` | 1.3.3 | 15 | OpenCode | **merged** (#11, `925d8d0`) |
-| 3 | `release/v1.3.4-sampler-suite` | 1.3.4 | 16 | OpenCode | **in progress** |
-| 4 | `release/v1.3.5-sqlite-storage` | 1.3.5 | 17 | OpenCode | not started |
+| 3 | `release/v1.3.4-sampler-suite` | 1.3.4 | 16 | OpenCode | **merged** (#12, `550bfe5`) |
+| 4 | `release/v1.3.5-sqlite-storage` | 1.3.5 | 17 | OpenCode | **in progress** |
 | 5 | `release/v1.3.6-variants-summaries` | 1.3.6 | 18 | OpenCode | not started |
 | 6 | `release/v1.3.7-character-cards` | 1.3.7 | 19 | OpenCode | not started |
 | 7 | `release/v1.3.8-lorebooks-prompt` | 1.3.8 | 20 | OpenCode | not started |
@@ -36,6 +36,8 @@ GitHub Actions run, and a clean merge before the next version starts.
   `versionName = "1.3.2"`.
 - `main` after v1.3.3 (PR #11): `925d8d05c1f7bf9f47949bfc55c7e751571ef2f7` —
   `versionCode = 15`, `versionName = "1.3.3"`.
+- `main` after v1.3.4 (PR #12): `550bfe544fac19fec811be30d30cf36c0fc7fda8` —
+  `versionCode = 16`, `versionName = "1.3.4"`.
 - `third_party/llama.cpp` pinned at `6aee508`; `stable-diffusion.cpp` pinned at
   `2988060`. `scripts/apply-patches.sh` is never modified.
 
@@ -106,7 +108,7 @@ Also shipped in 1.3.3:
 - Tests: `ImageProgressTest`, `ImageModelGuardTest`, `ChatTemplateTest`,
   `StopStringsTest`, `ThinkBlocksTest` additions.
 
-## Phase 3 — v1.3.4 "Full sampler suite" (in progress, code 16)
+## Phase 3 — v1.3.4 "Full sampler suite" (merged, code 16)
 
 Fixed exact-22-slot `jdoubleArray` sampler contract (expanded from 16 because 22
 independent values are required; index map documented), canonical
@@ -118,7 +120,7 @@ explicit seed `0xFFFFFFFF` remains deterministic despite upstream's random
 sentinel. One "Sampler suite" group in Advanced settings. **Defaults reproduce
 v1.3.3 output exactly.**
 
-## Phase 4 — v1.3.5 "SQLite storage" (code 17)
+## Phase 4 — v1.3.5 "SQLite storage" (in progress, code 17)
 
 `SQLiteOpenHelper` + WAL (`synchronous=NORMAL`): `chats`, `messages`,
 `sources`, index `(chat_id, ordinal)`. Migration parses `chats.json` in one
@@ -165,8 +167,7 @@ empty/loading/error per screen, 48 dp targets, M3 semantic roles).
 
 ## Next action
 
-1. Finish `release/v1.3.4-sampler-suite`, open PR to `main`, wait for a green
-   GitHub Actions run, merge, and record the merge SHA here.
-2. After the v1.3.4 merge, provide only the read-only SQLite/WAL pre-audit for
-   `release/v1.3.5-sqlite-storage`; do not implement or start that release
-   without a new instruction.
+1. Finish `release/v1.3.5-sqlite-storage`: implement SQLite/WAL storage and
+   the Image Studio stability pack, then open a PR to `main`.
+2. Require a green GitHub Actions run and no blocking CodeRabbit findings
+   before merging and recording the merge SHA here.

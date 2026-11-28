@@ -1,164 +1,305 @@
 package com.littlebit.chat.data
 
-import com.littlebit.chat.engine.ReplyTiming
+import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.littlebit.chat.data.db.ChatDao
+import com.littlebit.chat.data.db.ChatDb
+import com.littlebit.chat.data.db.ChatRecord
+import com.littlebit.chat.data.db.ChatSql
+import com.littlebit.chat.data.db.JsonToDb
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
-import org.json.JSONArray
-import org.json.JSONObject
 
-class ChatSession(val id: String, title: String, updatedAt: Long, val messages: MutableList<ChatMessage>, pinned: Boolean = false) {
+class ChatSession(
+    val id: String,
+    title: String,
+    updatedAt: Long,
+    val messages: MutableList<ChatMessage>,
+    pinned: Boolean = false,
+    createdAt: Long = updatedAt,
+    assistantId: String = "",
+    link: String = "",
+) {
     var title by mutableStateOf(title)
     var updatedAt by mutableStateOf(updatedAt)
     var pinned by mutableStateOf(pinned)
+    var createdAt by mutableStateOf(createdAt)
+    var assistantId by mutableStateOf(assistantId)
+    var link by mutableStateOf(link)
 
     /** Messages dropped from the start of this chat to stay inside [ChatBudget]. */
-    var trimmed: Int = 0
+    var trimmed by mutableStateOf(0)
+
+    /** Ordinal of the first message currently loaded in [messages]. */
+    var oldestOrdinal by mutableStateOf(0)
+
+    /** True when an older page exists in SQLite but is not loaded yet. */
+    var hasOlderMessages by mutableStateOf(false)
+
+    /** Total number of stored messages, including pages not loaded in memory. */
+    var totalMessages by mutableStateOf(messages.size)
 }
 
 /**
- * JSON chat history with guarded writes and recoverable streaming drafts.
+ * SQLite/WAL-backed chat history.
  *
- * Writes stream one message at a time so a long chat never needs the whole
- * history encoded as a single `String`. Reads refuse a file above
- * [ChatBudget.MAX_FILE_BYTES] and keep only the newest
- * [ChatBudget.MAX_MESSAGES_PER_CHAT] messages per chat, both with a visible,
- * recoverable message instead of an OOM kill.
+ * The legacy `chats.json` file is migrated once in a single database
+ * transaction and then renamed to `chats.json.bak`. New writes only touch the
+ * normalized `chats`, `messages` and `sources` tables. The newest page is
+ * loaded first; older pages can be prepended without rewriting the whole chat.
  */
-class ChatStore(private val file: File) {
+class ChatStore(
+    context: Context,
+    private val file: File,
+) {
     val sessions = mutableStateListOf<ChatSession>()
     @Volatile var lastError: String? = null
         private set
 
-    /** True when the history file was refused for size; the UI offers export. */
+    /** True when a legacy history file was refused for size and no database exists yet. */
     @Volatile var oversized: Boolean = false
         private set
+
+    private val parentFile = file.absoluteFile.parentFile ?: File(".")
+    private val databaseFile = File(parentFile, ChatSql.DATABASE_NAME)
+    private val helper = ChatDb(context, databaseFile)
+    private val dao = ChatDao(helper)
+
+    init {
+        if (!parentFile.exists()) parentFile.mkdirs()
+    }
 
     @Synchronized
     fun load() {
         sessions.clear()
         oversized = false
-        if (!file.exists()) return
-        if (ChatBudget.isOversized(file.length())) {
-            oversized = true
-            lastError = ChatBudget.overLimitMessage(file.length())
-            Log.e("LittleBitChatStore", lastError!!)
-            return
-        }
+        lastError = null
         try {
-            val root = JSONObject(file.readText())
-            val arr = root.optJSONArray("chats") ?: return
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
+            migrateLegacyIfNeeded()
+            val records = dao.listChats()
+            for (record in records) {
+                val page = dao.page(record.id, beforeOrdinal = null, limit = PAGE_SIZE)
+                val total = dao.countMessages(record.id)
                 val messages = mutableStateListOf<ChatMessage>()
-                val rows = o.optJSONArray("messages") ?: JSONArray()
-                for (j in 0 until rows.length()) {
-                    val m = rows.getJSONObject(j)
-                    if (m.getString("role") == "assistant" && m.getString("content").isBlank()) continue
-                    messages.add(ChatMessage(m.getString("role"), m.getString("content"), m.optBoolean("fast"), m.optBoolean("cutOff"),
-                        m.optJSONObject("timing")?.let { t -> ReplyTiming(t.getInt("promptTokens"), t.getDouble("promptMs"),
-                            t.getInt("tokens"), t.getDouble("genMs"), t.getDouble("firstMs"), t.getInt("used"), t.getInt("capacity")) },
-                        m.optString("backend"), m.optJSONArray("sources")?.let { links -> List(links.length()) { links.getString(it) } }.orEmpty(),
-                        m.optString("searchQuery")))
-                }
-                val dropped = ChatBudget.trimmedCount(messages.size)
-                val kept = if (dropped > 0) {
-                    messages.drop(dropped).toMutableList<ChatMessage>().also {
-                        it.add(0, ChatMessage("system", ChatBudget.trimmedNotice(dropped)))
-                    }
-                } else {
-                    messages
-                }
-                sessions.add(ChatSession(
-                    id = o.getString("id"),
-                    title = o.optString("title", "New chat"),
-                    updatedAt = o.optLong("updatedAt", 0L),
-                    messages = kept, pinned = o.optBoolean("pinned"),
-                ).also { it.trimmed = o.optInt("trimmed", dropped) })
+                page.forEach { messages.add(ChatSql.toChatMessage(it)) }
+                sessions.add(
+                    ChatSession(
+                        id = record.id,
+                        title = record.title,
+                        updatedAt = record.updatedAt,
+                        messages = messages,
+                        pinned = record.pinned,
+                        createdAt = record.createdAt,
+                        assistantId = record.assistantId,
+                        link = record.link,
+                    ).also {
+                        it.trimmed = record.trimmed
+                        it.oldestOrdinal = page.firstOrNull()?.ordinal ?: 0
+                        it.hasOlderMessages = dao.countMessagesBefore(record.id, it.oldestOrdinal) > 0
+                        it.totalMessages = total
+                    },
+                )
             }
             sessions.sortByDescending { it.updatedAt }
-            lastError = null
         } catch (t: Throwable) {
             lastError = "Could not read chat history: ${t.message ?: t.javaClass.simpleName}"
             Log.e("LittleBitChatStore", lastError!!, t)
         }
     }
 
-    /**
-     * Streams the history to `<file>.tmp` and renames it into place. Peak heap
-     * is one encoded message plus the writer buffer, not the whole document.
-     */
+    /** Persists chat metadata. Message rows are updated by [replaceMessages]. */
     @Synchronized
     fun save(): Boolean {
         if (oversized) {
             lastError = ChatBudget.overLimitMessage(file.length())
             return false
         }
-        val parent = file.parentFile ?: file.absoluteFile.parentFile
-        val tmp = File(parent, file.name + ".tmp")
         return try {
-            if (!parent.exists() && !parent.mkdirs()) throw IllegalStateException("Could not create chat history directory.")
-            tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
-                ChatJson.writeHeader(writer)
-                sessions.forEachIndexed { index, session ->
-                    ChatJson.writeSeparator(writer, index == 0)
-                    ChatJson.writeSession(writer, session.id, session.title, session.updatedAt,
-                        session.pinned, session.trimmed, session.messages)
-                }
-                ChatJson.writeFooter(writer)
-            }
-            try {
-                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-            } catch (_: Exception) {
-                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
+            sessions.forEach { dao.upsertChat(recordOf(it)) }
             lastError = null
             true
         } catch (t: Throwable) {
-            tmp.delete()
             lastError = "Could not save chat history: ${t.message ?: t.javaClass.simpleName}"
             Log.e("LittleBitChatStore", lastError!!, t)
             false
         }
     }
 
+    /** Stores a recoverable streaming draft for the currently loaded message range. */
     @Synchronized
     fun persistDraft(session: ChatSession, visible: List<ChatMessage>, partial: String) {
-        session.messages.clear()
-        session.messages.addAll(visible)
-        if (partial.isNotEmpty()) session.messages.add(ChatMessage("assistant", partial, cutOff = true))
+        val draft = buildList {
+            addAll(visible)
+            if (partial.isNotEmpty()) add(ChatMessage("assistant", partial, cutOff = true))
+        }
         session.updatedAt = System.currentTimeMillis()
-        save()
+        replaceMessages(session, draft)
     }
 
     @Synchronized
     fun create(): ChatSession {
-        val session = ChatSession(UUID.randomUUID().toString(), "New chat", System.currentTimeMillis(), mutableStateListOf())
+        val now = System.currentTimeMillis()
+        val session = ChatSession(
+            id = UUID.randomUUID().toString(),
+            title = "New chat",
+            updatedAt = now,
+            messages = mutableStateListOf(),
+            createdAt = now,
+        )
+        dao.upsertChat(recordOf(session))
         sessions.add(0, session)
-        save()
         return session
     }
 
     @Synchronized
     fun delete(id: String) {
         sessions.removeAll { it.id == id }
-        save()
+        dao.deleteChat(id)
     }
 
     @Synchronized
     fun touch(session: ChatSession) {
         if (session.title == "New chat") {
             val first = session.messages.firstOrNull { it.role == "user" }?.content
-            if (!first.isNullOrBlank()) session.title = first.trim().split(Regex("\\s+"), limit = 7).take(6).joinToString(" ").take(80)
+            if (!first.isNullOrBlank()) {
+                session.title = first.trim().split(Regex("\\s+"), limit = 7).take(6).joinToString(" ").take(80)
+            }
         }
         session.updatedAt = System.currentTimeMillis()
         sessions.sortByDescending { it.updatedAt }
-        save()
+        dao.upsertChat(recordOf(session))
+    }
+
+    /**
+     * Replaces the loaded suffix while preserving older SQLite pages.
+     *
+     * Returns the retained loaded range after the global message budget is
+     * applied. The caller keeps its observable list in sync with this result.
+     */
+    @Synchronized
+    fun replaceMessages(session: ChatSession, messages: List<ChatMessage>): List<ChatMessage> {
+        val now = System.currentTimeMillis()
+        val stamped = messages.map { message ->
+            if (message.createdAt > 0L) message else message.copy(createdAt = now)
+        }
+        val result = dao.replaceMessages(session.id, session.oldestOrdinal, stamped)
+        session.messages.clear()
+        session.messages.addAll(result.messages)
+        session.oldestOrdinal = result.plan.retainedIncomingStart
+        session.trimmed += result.plan.dropped
+        dao.upsertChat(recordOf(session))
+        session.totalMessages = dao.countMessages(session.id)
+        session.hasOlderMessages = dao.countMessagesBefore(session.id, session.oldestOrdinal) > 0
+        return result.messages
+    }
+
+    /** Prepends one older page to [ChatSession.messages]. */
+    @Synchronized
+    fun loadEarlier(session: ChatSession, limit: Int = PAGE_SIZE): List<ChatMessage> {
+        if (!session.hasOlderMessages) return emptyList()
+        val before = session.oldestOrdinal.toLong()
+        val rows = dao.page(session.id, before, limit)
+        if (rows.isEmpty()) {
+            session.hasOlderMessages = false
+            return emptyList()
+        }
+        val older = rows.map { ChatSql.toChatMessage(it) }
+        session.messages.addAll(0, older)
+        session.oldestOrdinal = rows.first().ordinal
+        session.hasOlderMessages = dao.countMessagesBefore(session.id, session.oldestOrdinal) > 0
+        session.totalMessages = dao.countMessages(session.id)
+        return older
+    }
+
+    /** Explicit paginated access for callers that do not use [ChatSession]. */
+    fun page(chatId: String, beforeOrdinal: Long?, limit: Int = PAGE_SIZE): List<ChatMessage> =
+        dao.page(chatId, beforeOrdinal, limit).map { ChatSql.toChatMessage(it) }
+
+    /** Every stored message, used to build a complete model context without loading old UI pages. */
+    fun allMessages(chatId: String): List<ChatMessage> =
+        dao.allMessages(chatId).map { ChatSql.toChatMessage(it) }
+
+    /** Stored messages strictly before [ordinal]. */
+    fun messagesBefore(chatId: String, ordinal: Int): List<ChatMessage> =
+        dao.messagesBefore(chatId, ordinal).map { ChatSql.toChatMessage(it) }
+
+    /** Stored messages through [ordinal], inclusive. */
+    fun messagesThrough(chatId: String, ordinal: Int): List<ChatMessage> =
+        dao.messagesThrough(chatId, ordinal).map { ChatSql.toChatMessage(it) }
+
+    /** Chat ids whose complete stored history contains [query]. */
+    fun searchChatIds(query: String): Set<String> = dao.searchChatIds(query)
+
+    fun containsMessage(chatId: String, query: String): Boolean = dao.chatContainsText(chatId, query)
+
+    fun close() {
+        helper.close()
+    }
+
+    /** Legacy-compatible JSON export containing every stored chat and message. */
+    @Synchronized
+    fun exportJson(): String {
+        val encoded = dao.listChats().map { chat ->
+            ChatJson.EncodedSession(
+                id = chat.id,
+                title = chat.title,
+                updatedAt = chat.updatedAt,
+                pinned = chat.pinned,
+                trimmed = chat.trimmed,
+                messages = dao.allMessages(chat.id).map { ChatSql.toChatMessage(it) },
+            )
+        }
+        return ChatJson.encode(encoded)
+    }
+
+    private fun migrateLegacyIfNeeded() {
+        if (!file.exists()) return
+        if (ChatBudget.isOversized(file.length())) {
+            if (dao.listChats().isEmpty()) {
+                oversized = true
+                lastError = ChatBudget.overLimitMessage(file.length())
+                Log.e("LittleBitChatStore", lastError!!)
+            }
+            return
+        }
+
+        val result = dao.migrateLegacy(file.readText())
+        if (result is JsonToDb.Result.Failure) {
+            throw IllegalStateException(result.message)
+        }
+        archiveLegacyFile()
+    }
+
+    /** Renames only after the migration transaction has committed successfully. */
+    private fun archiveLegacyFile() {
+        val backup = File(parentFile, file.name + ".bak")
+        try {
+            try {
+                Files.move(
+                    file.toPath(),
+                    backup.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: Exception) {
+                Files.move(file.toPath(), backup.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (t: Throwable) {
+            // The database is already committed and remains authoritative. A
+            // later load retries the idempotent migration before trying again.
+            Log.e("LittleBitChatStore", "Could not archive migrated chat history.", t)
+        }
+    }
+
+    private fun recordOf(session: ChatSession): ChatRecord = ChatSql.fromChatSession(session)
+
+    companion object {
+        const val PAGE_SIZE = 50
     }
 }

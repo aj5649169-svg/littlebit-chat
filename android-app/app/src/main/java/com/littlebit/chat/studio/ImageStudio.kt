@@ -45,7 +45,6 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
     val resolver = context.contentResolver
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
-    var qwen by remember { mutableStateOf(false) }
     var stage by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<Weight?>(null) }
     var pendingSlot by remember { mutableIntStateOf(0) }
@@ -56,6 +55,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
     // Persisted studio state lives on the ViewModel so navigating back never
     // wipes the prompt or kills an active run.
     val st = vm.studioState
+    var qwen by remember { mutableStateOf(st.qwen) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
@@ -68,7 +68,10 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                     }
                     if (existing != null) {
                         st.slots[index] = weight.copy(file = existing)
-                        if (index == 0 && weight.name.contains("turbo", true)) st.steps = if (qwen) 8 else 4
+                        if (index == 0 && weight.name.contains("turbo", true) && !qwen) {
+                            st.fastPreset = true
+                            st.steps = 4
+                        }
                     } else {
                         pendingSlot = index
                         pending = weight
@@ -118,7 +121,14 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
         }
     }
 
-    DisposableEffect(Unit) { onDispose { if (vm.studioBusy) SdNative.cancel() } }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (vm.studioNativeLoaded) {
+                if (vm.studioBusy) SdNative.cancel()
+                SdNative.unload()
+            }
+        }
+    }
     LaunchedEffect(vm.studioBusy) {
         while (vm.studioBusy) {
             stage = SdNative.status()
@@ -173,7 +183,10 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                             }
                         }.onSuccess { file ->
                             st.slots[pendingSlot] = weight.copy(file = file)
-                            if (pendingSlot == 0 && weight.name.contains("turbo", true)) st.steps = if (qwen) 8 else 4
+                            if (pendingSlot == 0 && weight.name.contains("turbo", true) && !qwen) {
+                                st.fastPreset = true
+                                st.steps = 4
+                            }
                             pending = null
                             error = ""
                         }.onFailure {
@@ -215,8 +228,10 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                         enabled = !vm.busy,
                         onClick = {
                             qwen = mode
+                            st.qwen = mode
                             for (i in st.slots.indices) st.slots[i] = null
-                            st.steps = if (mode) 8 else 20
+                            st.fastPreset = false
+                            st.steps = if (mode) 8 else 15
                         },
                         label = { Text(label) },
                     )
@@ -299,16 +314,17 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                         )
                     }
                     Text(
-                        "taesd.safetensors (madebyollin/taesd, MIT, ~9.8 MB) cuts VAE decoding to " +
-                            "about 1–3 s with lower RAM. Off, or without a staged file, Image Studio " +
-                            "decodes with the tiled full VAE.",
+                        "The full madebyollin/taesd encoder+decoder model (MIT, ~9.8 MB) cuts " +
+                            "VAE decoding to about 1–3 s with lower RAM. Decoder-only files " +
+                            "(~4.9 MB) are used for text-to-image, while photo edits fall back " +
+                            "to the tiled full VAE.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp),
                     )
                     if (vm.settings.taesdEnabled && st.taesd == null) {
                         Text(
-                            "No taesd.safetensors staged — falling back to tiled full VAE.",
+                            "No ${TaesdModel.FILE_NAME} staged — falling back to tiled full VAE.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.padding(top = 4.dp),
@@ -316,15 +332,15 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         TextButton(enabled = !vm.busy, onClick = { taesdPick.launch(arrayOf("*/*")) }) {
-                            Text(if (st.taesd == null) "Select taesd.safetensors" else "Replace")
+                            Text(if (st.taesd == null) "Select TAESD model" else "Replace")
                         }
                         TextButton(enabled = !vm.busy, onClick = {
                             runCatching {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TaesdModel.URL)))
                             }.onFailure {
-                                taesdError = "No browser app available. Download taesd.safetensors elsewhere and select it here."
+                                taesdError = "No browser app available. Download the full TAESD model elsewhere and select it here."
                             }
-                        }) { Text("Get taesd.safetensors (${TaesdModel.DISPLAY_SIZE})") }
+                        }) { Text("Get full TAESD (${TaesdModel.DISPLAY_SIZE})") }
                         if (st.taesd != null) {
                             TextButton(enabled = !vm.busy, onClick = {
                                 ImageModelStaging.delete(requireNotNull(st.taesd))
@@ -426,12 +442,44 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                     }
                 }
             }
+            if (!qwen) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilterChip(
+                        selected = !st.fastPreset,
+                        enabled = !vm.busy,
+                        onClick = {
+                            st.fastPreset = false
+                            st.steps = 15
+                        },
+                        label = { Text("Standard SD 1.5 · 15") },
+                    )
+                    FilterChip(
+                        selected = st.fastPreset,
+                        enabled = !vm.busy,
+                        onClick = {
+                            st.fastPreset = true
+                            st.steps = 4
+                        },
+                        label = { Text("SD-Turbo / LCM · 4") },
+                    )
+                    Text(
+                        if (st.fastPreset) "CFG 1.5" else "CFG 7.0",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             Text("Steps · ${st.steps}")
             LittleBitSlider(
                 value = st.steps.toFloat(),
                 onValueChange = { st.steps = it.roundToInt() },
                 valueRange = 1f..40f,
                 steps = 38,
+                enabled = !st.fastPreset,
                 display = st.steps.toString(),
                 contentDescription = "Steps",
             )
@@ -476,9 +524,21 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                         val count = st.steps
                         val denoise = st.strength
                         val number = st.seed.toLongOrNull() ?: -1L
-                        val taesdPath = st.taesd?.absolutePath?.takeIf { vm.settings.taesdEnabled }
-                        vm.renderImage {
-                            generate(paths, input, mask, p, n, w, h, count, denoise, number, taesdPath)
+                        val taesdDecision = TaesdGuard.evaluate(
+                            sizeBytes = st.taesd?.length(),
+                            hasInitImage = st.source != null,
+                            enabled = vm.settings.taesdEnabled,
+                        )
+                        val taesdPath = st.taesd?.absolutePath?.takeIf {
+                            vm.settings.taesdEnabled && taesdDecision.useTaesd
+                        }
+                        val turbo = !qwen && st.fastPreset
+                        vm.renderImage(taesdDecision.notice) {
+                            generate(
+                                paths, input, mask, p, n, w, h, count, denoise, number,
+                                turbo = turbo,
+                                taesdPath = taesdPath,
+                            )
                         }
                     },
                 ) { Text(if (vm.isLoaded) "Unload chat model & generate" else "Generate") }
