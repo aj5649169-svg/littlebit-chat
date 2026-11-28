@@ -23,7 +23,7 @@ class PngTextChunkTest {
             0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
         )
         val ihdr = chunk(PngTextChunk.IHDR, byteArrayOf(0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0))
-        val raw = byteArrayOf(0, 0xFF, 0x00, 0x00)
+        val raw = byteArrayOf(0, 0xFF.toByte(), 0x00, 0x00)
         val deflater = Deflater(Deflater.BEST_COMPRESSION)
         deflater.setInput(raw)
         deflater.finish()
