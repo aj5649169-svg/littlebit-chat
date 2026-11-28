@@ -61,11 +61,11 @@ fun hapticAction(): () -> Unit {
     return { if (enabled) feedback.performHapticFeedback(HapticFeedbackType.LongPress) }
 }
 
-private fun shareMarkdown(context: Context, session: ChatSession) {
+private fun shareMarkdown(context: Context, vm: ChatViewModel, session: ChatSession) {
     val dir = File(context.cacheDir, "exports/${session.id}").apply { mkdirs() }
     val title = session.title.replace(Regex("[^\\p{L}\\p{N} _-]"), "").take(64).ifBlank { "Chat" }
     val file = File(dir, "$title.md")
-    file.writeText(ChatExport.markdown(session.title, session.messages.toList()))
+    file.writeText(ChatExport.markdown(session.title, vm.fullMessages(session.id)))
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.exports", file)
     val intent = Intent(Intent.ACTION_SEND).setType("text/markdown")
         .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -87,7 +87,7 @@ fun HistoryMenu(vm: ChatViewModel, session: ChatSession) {
                     open = false
                     when (item) {
                         "Pin", "Unpin" -> vm.pin(session.id)
-                        "Export Markdown" -> runCatching { shareMarkdown(context, session) }.onFailure {
+                        "Export Markdown" -> runCatching { shareMarkdown(context, vm, session) }.onFailure {
                             android.widget.Toast.makeText(context, it.message, android.widget.Toast.LENGTH_LONG).show()
                         }
                         else -> action = item

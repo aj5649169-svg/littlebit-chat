@@ -41,4 +41,16 @@ object ChatBudget {
     fun trimmedNotice(count: Int): String =
         "… $count earlier message${if (count == 1) "" else "s"} trimmed to keep history in memory. " +
             "Export before continuing very long chats."
+
+    private val TRIMMED_NOTICE = Regex(
+        "^… (\\d+) earlier messages? trimmed to keep history in memory\\. " +
+            "Export before continuing very long chats\\.$",
+    )
+
+    /** Number of turns described by a synthetic legacy trim marker. */
+    fun trimmedNoticeCount(content: String): Int? =
+        TRIMMED_NOTICE.matchEntire(content)?.groupValues?.get(1)?.toIntOrNull()
+
+    /** True for the synthetic marker written by the legacy JSON store. */
+    fun isTrimmedNotice(content: String): Boolean = trimmedNoticeCount(content) != null
 }

@@ -38,23 +38,58 @@ object ImageProgress {
         return value.coerceIn(0L, 100L).toInt()
     }
 
-    fun label(phase: Int, step: Int, total: Int, requested: Int): String = when (phase) {
-        PHASE_LOADING ->
-            if (total > 0) "Loading weights… ${percent(step, total)}%" else "Loading weights…"
+    /**
+     * Steps actually executed by stable-diffusion.cpp for this request.
+     *
+     * Text-to-image runs every requested step. An img2img/inpainting request
+     * starts at `steps * strength`, so its sampler callback has a smaller
+     * denominator than the original request.
+     */
+    fun effectiveSteps(steps: Int, hasInitImage: Boolean, strength: Float): Int {
+        val requested = steps.coerceAtLeast(1)
+        if (!hasInitImage) return requested
+        val scaled = (requested * strength.coerceIn(0f, 1f)).toInt()
+        return scaled.coerceAtLeast(1)
+    }
 
-        PHASE_SAMPLING -> {
-            // Defensive: if the native denominator does not match what we asked
-            // for, this is the tensor loader and must not read as a step.
-            if (requested > 0 && total != requested) {
-                "Loading weights…"
-            } else {
+    /**
+     * Classifies one native progress callback.
+     *
+     * A sampler callback is identified by its requested-step denominator. A
+     * different denominator during sampling is a lazy tensor load, so the UI
+     * must return to [PHASE_LOADING] until the sampler reports again. VAE tile
+     * callbacks keep the decode phase even though their denominator differs.
+     */
+    fun callbackPhase(currentPhase: Int, step: Int, total: Int, requested: Int): Int = when (currentPhase) {
+        PHASE_VAE -> PHASE_VAE
+        PHASE_SAMPLING -> when {
+            requested > 0 && total == requested -> PHASE_SAMPLING
+            requested > 0 -> PHASE_LOADING
+            else -> PHASE_SAMPLING
+        }
+        PHASE_LOADING -> when {
+            requested > 0 && total == requested -> PHASE_SAMPLING
+            requested > 0 -> PHASE_LOADING
+            else -> PHASE_LOADING
+        }
+        else -> currentPhase
+    }
+
+    fun label(phase: Int, step: Int, total: Int, requested: Int): String =
+        when (callbackPhase(phase, step, total, requested)) {
+            PHASE_LOADING -> when {
+                requested > 0 && total != requested -> "Loading weights…"
+                total > 0 -> "Loading weights… ${percent(step, total)}%"
+                else -> "Loading weights…"
+            }
+
+            PHASE_SAMPLING -> {
                 val denom = if (requested > 0) requested else total
                 if (denom <= 0) "Sampling…" else "Step ${step.coerceIn(1, denom)} / $denom"
             }
-        }
 
-        PHASE_VAE -> "Decoding VAE…"
-        PHASE_DONE -> "Done"
-        else -> "Ready"
-    }
+            PHASE_VAE -> "Decoding VAE…"
+            PHASE_DONE -> "Done"
+            else -> "Ready"
+        }
 }

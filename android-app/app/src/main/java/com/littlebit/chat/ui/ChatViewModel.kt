@@ -63,7 +63,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     val diagnosticFile = File(app.filesDir, "inference-stage.txt")
     private val engine: LlmEngine = LlamaEngine(diagnosticFile.path)
     val settings = SettingsStore(app)
-    private val store = ChatStore(File(app.filesDir, "chats/chats.json"))
+    private val store = ChatStore(app, File(app.filesDir, "chats/chats.json"))
 
     // ------------------------------------------------ assistants & context notes
     private val assistantStore = AssistantStore(app)
@@ -140,6 +140,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var studioNote by mutableStateOf<String?>(null)
         private set
 
+    /** True after libsd_jni has been loaded by an Image Studio render. */
+    var studioNativeLoaded by mutableStateOf(false)
+        private set
+
     /** Persisted Image Studio state: navigating back never wipes the prompt or kills an active run. */
     val studioState = StudioState()
 
@@ -154,15 +158,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { com.littlebit.chat.studio.SdNative.cancel() }
     }
 
-    fun renderImage(render: () -> android.graphics.Bitmap) {
+    fun renderImage(notice: String? = null, render: () -> android.graphics.Bitmap) {
         if (busy) return
         studioBusy = true
         studioError = null
         // stable-diffusion.cpp and llama.cpp cannot share the device's RAM on a
         // phone, so the chat model is unloaded first. `settings.lastModelPath`
         // is deliberately left intact for a one-tap reload when Chat reopens.
-        studioNote = if (engine.isLoaded) "Freed chat model RAM — generating…" else null
-        try { com.littlebit.chat.studio.SdNative.prepare() } catch (e: LinkageError) {
+        val ramNote = if (engine.isLoaded) "Freed chat model RAM — generating…" else null
+        val notes = listOfNotNull(ramNote, notice).joinToString(" ")
+        studioNote = if (notes.isBlank()) null else notes
+        try {
+            com.littlebit.chat.studio.SdNative.prepare()
+            studioNativeLoaded = true
+        } catch (e: LinkageError) {
             studioBusy = false; studioNote = null; studioError = e.message; return
         }
         viewModelScope.launch(inference) {
@@ -176,11 +185,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: Exception) {
                 // Native cancel surfaces as IllegalStateException("Cancelled").
-                studioError = e.message?.takeIf { it != "Cancelled" }
-                if (e.message == "Cancelled") studioNote = "Cancelled — RAM freed."
+                if (e.message == "Cancelled") {
+                    studioError = null
+                    studioNote = "Cancelled — RAM freed."
+                } else {
+                    val nativeError = runCatching {
+                        com.littlebit.chat.studio.SdNative.lastError()
+                    }.getOrNull()?.trim().orEmpty()
+                    studioError = nativeError.ifBlank {
+                        e.message?.takeIf { it.isNotBlank() } ?: "Image generation failed."
+                    }
+                }
             } finally {
                 studioBusy = false
-                if (studioNote?.startsWith("Freed chat model RAM") == true) studioNote = null
+                if (notice == null && studioNote?.startsWith("Freed chat model RAM") == true) studioNote = null
             }
         }
     }
@@ -445,12 +463,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun fork(index: Int) {
         if (busy || index !in currentMessages.indices) return
         val source = currentSession ?: return
-        val slice = ChatExport.forkSlice(currentMessages.toList(), index)
+        val sourceOrdinal = source.oldestOrdinal + index
+        val storedSlice = store.messagesThrough(source.id, sourceOrdinal)
+        val slice = storedSlice.ifEmpty { ChatExport.forkSlice(currentMessages.toList(), index) }
         if (slice.isEmpty()) return
         cancelPrewarm()
         val branch = store.create()
         branch.title = ChatExport.forkTitle(source.title)
-        branch.messages.addAll(slice)
+        branch.trimmed = source.trimmed
+        store.replaceMessages(branch, slice)
         store.touch(branch)
         activate(branch)
     }
@@ -461,6 +482,37 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         cancelPrewarm()
         syncActiveToStore()
         store.sessions.firstOrNull { it.id == id }?.let(::activate)
+    }
+
+    /** True when SQLite contains an older page that is not currently in memory. */
+    val hasOlderMessages: Boolean get() = currentSession?.hasOlderMessages == true
+
+    /** Prepends one older SQLite page and returns the number of messages added. */
+    fun loadEarlierMessages(): Int {
+        val session = currentSession ?: return 0
+        if (!session.hasOlderMessages) return 0
+        val older = store.loadEarlier(session)
+        if (older.isNotEmpty()) currentMessages.addAll(0, older)
+        return older.size
+    }
+
+    /** Complete stored history for exports, independent of the loaded UI page. */
+    fun fullMessages(sessionId: String): List<ChatMessage> = store.allMessages(sessionId)
+
+    /**
+     * Stable identity for a loaded message.
+     *
+     * The UI list is a contiguous SQLite ordinal range, so prepending an older
+     * page changes list indexes but not the existing messages' ordinals.
+     */
+    fun messageKey(index: Int): String {
+        val session = currentSession ?: return "message:$index"
+        return "${session.id}:${session.oldestOrdinal + index}"
+    }
+
+    /** Searches every stored page on a worker thread; title matches stay on the UI side. */
+    suspend fun searchContentSessionIds(query: String): Set<String> = withContext(Dispatchers.IO) {
+        store.searchChatIds(query)
     }
 
     fun deleteChat(id: String) {
@@ -523,8 +575,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun syncActiveToStore() {
         val s = currentSession ?: return
         try {
-            s.messages.clear()
-            s.messages.addAll(currentMessages)
+            val retained = store.replaceMessages(s, currentMessages.toList())
+            if (retained != currentMessages.toList()) {
+                currentMessages.clear()
+                currentMessages.addAll(retained)
+            }
             store.touch(s)
             store.lastError?.let { chatError = it }
         } catch (t: Throwable) {
@@ -974,8 +1029,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             sendCloud(text, replaceFrom)
             return
         }
+        val session = currentSession
+        val storedPrior = session?.let { chatSession ->
+            if (replaceFrom != null) {
+                val targetOrdinal = chatSession.oldestOrdinal + replaceFrom
+                store.messagesBefore(chatSession.id, targetOrdinal)
+            } else {
+                store.allMessages(chatSession.id)
+            }
+        }.orEmpty()
+        val prior = storedPrior.ifEmpty {
+            replaceFrom?.let { currentMessages.take(it) } ?: currentMessages.toList()
+        }
         val query = if (com.littlebit.chat.BuildConfig.WEB_SEARCH && searchOnce && !calc) {
-            SearchQueryBuilder.build(input, currentMessages.filter { it.role == "user" }.map { it.content })
+            SearchQueryBuilder.build(input, prior.filter { it.role == "user" }.map { it.content })
         } else ""
         searchOnce = false
         val draft = speculative?.takeIf { query.isEmpty() && it.prompt == text }
@@ -1004,8 +1071,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     syncActiveToStore()
                 } else engineMutex.withLock {
                     val matched = draft?.takeIf { it.tokens > 0 && it.formatted.isNotEmpty() &&
-                        it.sampling == samplingParams() && !settings.clock && cacheSession == currentSession?.id && cacheSystem == settings.systemPrompt }
-                    val prior = replaceFrom?.let { currentMessages.take(it) } ?: currentMessages.toList()
+                        it.sampling == samplingParams() && !settings.clock && cacheSession == currentSession?.id &&
+                        cacheSystem == settings.systemPrompt && replaceFrom == null && prior.size == currentMessages.size }
                     val sources = if (query.isBlank()) emptyList() else {
                         searchQuery = query
                         try { withContext(Dispatchers.IO) { com.littlebit.chat.web.Search.fetch(query, settings.searchProvider, settings.searxUrl) } }
@@ -1064,7 +1131,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 cancelPrewarmSuspend()
                 engineMutex.withLock {
-                    val prompt = formatPrompt(user.content, currentMessages.take(index - 1), user.fast, previous.content)
+                    val session = currentSession
+                    val userOrdinal = session?.oldestOrdinal?.plus(index - 1)
+                    val storedPrior = session?.let { chatSession ->
+                        userOrdinal?.let { store.messagesBefore(chatSession.id, it) }
+                    }.orEmpty()
+                    val prior = storedPrior.ifEmpty { currentMessages.take(index - 1) }
+                    val prompt = formatPrompt(user.content, prior, user.fast, previous.content)
                     generateReply(prompt, null, previous.content, index)
                 }
             } catch (e: Exception) { chatError = e.message } finally { endTurn() }
@@ -1494,7 +1567,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { engineMutex.withLock { releaseModel(); draftName = null } }
         runCatching { draftFd?.close() }
         draftFd = null
+        if (studioNativeLoaded) runCatching { com.littlebit.chat.studio.SdNative.unload() }
         inference.close()
+        store.close()
         super.onCleared()
     }
 
@@ -1596,8 +1671,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         for (chat in parsed.chats) {
             val session = store.create()
             session.title = chat.title
-            session.messages.clear()
-            session.messages.addAll(chat.messages)
+            store.replaceMessages(session, chat.messages)
             store.touch(session)
             if (first == null) first = session
         }
@@ -1680,7 +1754,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             KvCacheStore.tempFile(dir, session.id).delete()
             return
         }
-        val tag = KvCacheStore.conversationTag(currentMessages.map { it.role to it.content })
+        val tag = KvCacheStore.conversationTag(store.allMessages(session.id).map { it.role to it.content })
         val meta = KvCacheMeta(
             chatId = session.id,
             modelFingerprint = modelFingerprint(),
@@ -1749,6 +1823,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Standard edition only: stream an OpenAI-compatible reply into the chat. */
     private fun sendCloud(text: String, replaceFrom: Int?) {
         val preset = CloudPreset.byLabel(settings.cloudPreset)
+        val session = currentSession
+        val storedHistory = session?.let { chatSession ->
+            if (replaceFrom != null) {
+                val targetOrdinal = chatSession.oldestOrdinal + replaceFrom
+                store.messagesBefore(chatSession.id, targetOrdinal)
+            } else {
+                store.allMessages(chatSession.id)
+            }
+        }.orEmpty()
+        val historyMessages = storedHistory.ifEmpty {
+            replaceFrom?.let { currentMessages.take(it) } ?: currentMessages.toList()
+        }
         if (preset.needsKey && !cloudHasKey()) {
             chatError = "Add an API key in Settings → Cloud API before using Cloud mode."
             return
@@ -1793,7 +1879,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         append(com.littlebit.chat.plugins.PluginRegistry.timeContext())
                     }
                 }
-                val history = currentMessages.dropLast(1).map { it.role to ThinkBlocks.strip(it.content) }
+                val history = historyMessages.map { it.role to ThinkBlocks.strip(it.content) }
                 val request = CloudRequest(
                     endpoint = settings.cloudEndpoint,
                     model = settings.cloudModel.trim(),

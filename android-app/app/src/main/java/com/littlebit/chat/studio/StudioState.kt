@@ -25,11 +25,14 @@ class StudioState {
     var prompt by mutableStateOf("")
     var negative by mutableStateOf("")
     var seed by mutableStateOf("-1")
-    var steps by mutableIntStateOf(20)
+    var steps by mutableIntStateOf(15)
     var strength by mutableFloatStateOf(.75f)
     var brush by mutableFloatStateOf(.04f)
     var shape by mutableStateOf(512 to 512)
     var qwen by mutableStateOf(false)
+
+    /** SD-Turbo/LCM (4 steps, CFG 1.5) versus Standard SD 1.5 (15 steps, CFG 7). */
+    var fastPreset by mutableStateOf(false)
 
     /** Which slot the next document pick targets. */
     var slot by mutableIntStateOf(0)

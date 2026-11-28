@@ -282,13 +282,22 @@ private fun DrawerContent(
         Spacer(Modifier.height(4.dp))
 
         var query by remember { mutableStateOf("") }
+        var contentMatches by remember { mutableStateOf(emptySet<String>()) }
+        val sessions = vm.sortedSessions
+        val sessionVersion = sessions.joinToString("\u0000") { session ->
+            "${session.id}\u0001${session.updatedAt}\u0001${session.title}"
+        }
+        LaunchedEffect(query, sessionVersion) {
+            contentMatches = emptySet()
+            if (query.isNotBlank()) contentMatches = vm.searchContentSessionIds(query)
+        }
         androidx.compose.material3.OutlinedTextField(query, { query = it }, singleLine = true,
             shape = RoundedCornerShape(24.dp), label = { Text("Search chats") }, modifier = Modifier.fillMaxWidth())
         LazyColumn(Modifier.weight(1f, fill = false)) {
             val today = java.time.LocalDate.now()
             val zone = java.time.ZoneId.systemDefault()
-            val groups = vm.sortedSessions.filter { s ->
-                s.title.contains(query, true) || s.messages.any { it.content.contains(query, true) }
+            val groups = sessions.filter { session ->
+                session.title.contains(query, ignoreCase = true) || session.id in contentMatches
             }.groupBy {
                 val date = java.time.Instant.ofEpochMilli(it.updatedAt).atZone(zone).toLocalDate()
                 when {
