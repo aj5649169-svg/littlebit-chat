@@ -321,6 +321,24 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
             item { SettingPanel("Background behavior") {
                 Choices("Thinking budget", listOf("Off","256","512","1024","Unlimited"), settings.thinkingBudget) { settings.thinkingBudget = it; vm.invalidateDraft() }
                 SwitchRow("Generation notification", "Show speed and Stop during replies", settings.notifyGeneration) { settings.notifyGeneration = it }
+                SwitchRow(
+                    "Auto-summarize long chats",
+                    "Fold old turns into notes near 80% of context",
+                    settings.autoSummarize,
+                ) { settings.autoSummarize = it }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(enabled = !vm.busy, onClick = { vm.summarizeChat(force = true) }) {
+                        Text("Summarize this chat now")
+                    }
+                    val covered = vm.currentSession?.summarizedUntilOrdinal ?: -1
+                    if (covered >= 0) {
+                        Text(
+                            "Summarized $covered messages",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 Choices("Auto-unload in background", listOf("Off","After 1 min","Immediately"), settings.unloadPolicy) { settings.unloadPolicy = it }
                 Choices("Unload idle model", listOf("Off","2 min","5 min","10 min"), settings.idleUnload) {
                     settings.idleUnload = it

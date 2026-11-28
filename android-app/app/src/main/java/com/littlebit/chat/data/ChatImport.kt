@@ -1,6 +1,7 @@
 package com.littlebit.chat.data
 
 import com.littlebit.chat.net.JsonScan
+import java.util.UUID
 
 sealed interface ChatImportResult {
     data class Success(val chats: List<ImportedChat>) : ChatImportResult
@@ -49,8 +50,18 @@ object ChatImport {
     }
 
     private fun messages(body: String): List<ChatMessage> {
-        val roles = JsonScan.allStringValues(body, "role")
-        val contents = JsonScan.allStringValues(body, "content")
+        // Per-message objects are preferred: only this shape can carry swipes.
+        val objects = arrayBodies(body, "messages")
+        if (objects.isNotEmpty()) {
+            val parsed = ArrayList<ChatMessage>(objects.size)
+            for (objectBody in objects) {
+                parseMessage(objectBody)?.let { parsed.add(it) }
+            }
+            if (parsed.isNotEmpty()) return capped(parsed)
+        }
+        val trimmed = stripArray(body, "variants")
+        val roles = JsonScan.allStringValues(trimmed, "role")
+        val contents = JsonScan.allStringValues(trimmed, "content")
         if (roles.isEmpty() || contents.isEmpty()) return emptyList()
         val paired = ArrayList<ChatMessage>(minOf(roles.size, contents.size))
         for (index in 0 until minOf(roles.size, contents.size)) {
@@ -65,7 +76,82 @@ object ChatImport {
             paired.add(ChatMessage(role, content))
         }
         // Keep the newest turns, matching the in-memory budget.
-        return if (paired.size > MAX_IMPORT_MESSAGES) paired.takeLast(MAX_IMPORT_MESSAGES) else paired
+        return capped(paired)
+    }
+
+    private fun capped(messages: List<ChatMessage>): List<ChatMessage> =
+        if (messages.size > MAX_IMPORT_MESSAGES) messages.takeLast(MAX_IMPORT_MESSAGES) else messages
+
+    /** One message object of our own export, swipes included. */
+    private fun parseMessage(objectBody: String): ChatMessage? {
+        val withoutSwipes = stripArray(objectBody, "variants")
+        val role = JsonScan.stringField(withoutSwipes, "role")?.lowercase() ?: return null
+        if (role !in ROLES) return null
+        val content = JsonScan.stringField(withoutSwipes, "content") ?: return null
+        if (content.isBlank()) return null
+        if (role == "system" && ChatBudget.isTrimmedNotice(content)) return null
+        val variants = parseVariants(objectBody)
+        val active = (JsonScan.intField(objectBody, "activeVariant") ?: 0)
+            .coerceAtLeast(0)
+            .coerceAtMost((variants.size - 1).coerceAtLeast(0))
+        return ChatMessage(
+            role = role,
+            content = content,
+            fast = JsonScan.booleanField(withoutSwipes, "fast") ?: false,
+            cutOff = JsonScan.booleanField(withoutSwipes, "cutOff") ?: false,
+            id = JsonScan.stringField(objectBody, "id")?.takeIf { it.isNotBlank() }
+                ?: UUID.randomUUID().toString(),
+            variants = variants,
+            activeVariant = active,
+        )
+    }
+
+    private fun parseVariants(objectBody: String): List<ReplyVariant> {
+        val bodies = arrayBodies(objectBody, "variants")
+        if (bodies.isEmpty()) return emptyList()
+        val out = ArrayList<ReplyVariant>(bodies.size)
+        for (body in bodies) {
+            val content = JsonScan.stringField(body, "content") ?: continue
+            out.add(
+                ReplyVariant(
+                    id = JsonScan.stringField(body, "id")?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+                    content = content,
+                    timingJson = objectJson(body, "timing"),
+                    createdAt = JsonScan.longField(body, "createdAt") ?: 0L,
+                ),
+            )
+        }
+        return out
+    }
+
+    /** Body of a top-level `"key":{ … }` object, or null when absent/invalid. */
+    private fun objectJson(body: String, key: String): String? {
+        val marker = "\"$key\""
+        val at = body.indexOf(marker)
+        if (at < 0) return null
+        var index = at + marker.length
+        while (index < body.length && body[index].isWhitespace()) index++
+        if (index >= body.length || body[index] != ':') return null
+        index++
+        while (index < body.length && body[index].isWhitespace()) index++
+        if (index >= body.length || body[index] != '{') return null
+        val end = matchBracket(body, index) ?: return null
+        return body.substring(index, end + 1)
+    }
+
+    /** Copy of [body] with one top-level `"key":[ … ]` array removed. */
+    private fun stripArray(body: String, key: String): String {
+        val marker = "\"$key\""
+        val at = body.indexOf(marker)
+        if (at < 0) return body
+        var index = at + marker.length
+        while (index < body.length && body[index].isWhitespace()) index++
+        if (index >= body.length || body[index] != ':') return body
+        index++
+        while (index < body.length && body[index].isWhitespace()) index++
+        if (index >= body.length || body[index] != '[') return body
+        val end = matchBracket(body, index) ?: return body
+        return body.removeRange(index, end + 1)
     }
 
     private fun defaultTitle(messages: List<ChatMessage>): String {

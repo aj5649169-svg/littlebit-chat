@@ -36,6 +36,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -259,6 +261,7 @@ fun ChatScreen(
                     actions = { buzz(); if (vm.streamActive) autoScrollEnabled = false; actionIndex = index },
                     isLast = index == vm.currentMessages.size - 1,
                     showStats = index == vm.currentMessages.size - 1 && !vm.streamActive,
+                    index = index,
                     vm = vm,
                 )
                 if (message.sources.isNotEmpty() || message.searchQuery.isNotBlank()) {
@@ -299,6 +302,7 @@ private fun MessageRow(
     actions: () -> Unit,
     isLast: Boolean,
     showStats: Boolean,
+    index: Int,
     vm: ChatViewModel,
 ) {
     val isUser = message.role == "user"
@@ -317,7 +321,7 @@ private fun MessageRow(
                 fontSize = vm.settings.font.sp,
             )
         } else {
-            val split = remember(message.content) { ThinkBlocks.split(message.content) }
+            val split = remember(message.visibleContent) { ThinkBlocks.split(message.visibleContent) }
             Column(
                 modifier = Modifier
                     .fillMaxWidth().padding(horizontal = 6.dp, vertical = 10.dp),
@@ -330,11 +334,22 @@ private fun MessageRow(
                         if (split.answer.isNotBlank()) MarkdownText(split.answer)
                     }
                 }
+                // Swipe picker: only once a reply has been regenerated, and only
+                // on the live reply where regenerate is reachable.
+                if (isLast && message.hasSwipes) {
+                    VariantSwitcher(
+                        active = message.activeVariant + 1,
+                        total = message.variantCount,
+                        enabled = !vm.busy,
+                        onPrevious = { vm.prevVariant(index) },
+                        onNext = { vm.nextVariant(index) },
+                    )
+                }
                 if (isLast && showStats) {
                     val clipboard = LocalClipboardManager.current
                     val buzz = hapticAction()
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { buzz(); clipboard.setText(AnnotatedString(message.content)) }) {
+                        IconButton(onClick = { buzz(); clipboard.setText(AnnotatedString(message.visibleContent)) }) {
                             Icon(Icons.Default.ContentCopy, "Copy reply", Modifier.size(18.dp))
                         }
                         IconButton(enabled = !vm.busy, onClick = { buzz(); vm.regenerate(vm.currentMessages.lastIndex) }) {
@@ -347,7 +362,7 @@ private fun MessageRow(
                                 Icon(Icons.Default.Stop, "Stop reading aloud", Modifier.size(18.dp))
                             }
                         } else {
-                            IconButton(onClick = { buzz(); vm.speak(messageKey, message.content) }) {
+                            IconButton(onClick = { buzz(); vm.speak(messageKey, message.visibleContent) }) {
                                 Icon(Icons.Default.VolumeUp, "Read reply aloud", Modifier.size(18.dp))
                             }
                         }
@@ -357,6 +372,60 @@ private fun MessageRow(
                 }
                 message.timing?.let { Telemetry(vm, it, message.backend) }
             }
+        }
+    }
+}
+
+/**
+ * `< 1 / 3 >` swipe picker. Deliberately quiet: a hairline pill, 36.dp targets
+ * and no chrome, so it never competes with the reply it switches.
+ */
+@Composable
+private fun VariantSwitcher(
+    active: Int,
+    total: Int,
+    enabled: Boolean,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+) {
+    if (total < 2) return
+    Row(
+        modifier = Modifier
+            .padding(top = 2.dp, bottom = 4.dp)
+            .background(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(16.dp),
+            )
+            .padding(horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(
+            onClick = onPrevious,
+            enabled = enabled && active > 1,
+            modifier = Modifier.size(36.dp),
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                contentDescription = "Previous reply",
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Text(
+            text = "$active / $total",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+        IconButton(
+            onClick = onNext,
+            enabled = enabled && active < total,
+            modifier = Modifier.size(36.dp),
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Next reply",
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }

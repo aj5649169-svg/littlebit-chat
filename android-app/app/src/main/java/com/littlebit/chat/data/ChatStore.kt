@@ -36,6 +36,12 @@ class ChatSession(
     /** Messages dropped from the start of this chat to stay inside [ChatBudget]. */
     var trimmed by mutableStateOf(0)
 
+    /** Rolling summary injected into the prompt; null until one is produced. */
+    var summaryText by mutableStateOf<String?>(null)
+
+    /** Messages already folded into [summaryText]; -1 when never summarized. */
+    var summarizedUntilOrdinal by mutableStateOf(ChatSummary.NO_SUMMARY)
+
     /** Ordinal of the first message currently loaded in [messages]. */
     var oldestOrdinal by mutableStateOf(0)
 
@@ -100,6 +106,8 @@ class ChatStore(
                         link = record.link,
                     ).also {
                         it.trimmed = record.trimmed
+                        it.summaryText = record.summaryText
+                        it.summarizedUntilOrdinal = record.summarizedUntilOrdinal
                         it.oldestOrdinal = page.firstOrNull()?.ordinal ?: 0
                         it.hasOlderMessages = dao.countMessagesBefore(record.id, it.oldestOrdinal) > 0
                         it.totalMessages = total
@@ -129,6 +137,22 @@ class ChatStore(
             Log.e("LittleBitChatStore", lastError!!, t)
             false
         }
+    }
+
+    /**
+     * Folds a produced summary into the stored one.
+     *
+     * [foldedCount] counts the turns the summary now covers. A blank
+     * [produced] leaves the previous notes untouched so a refused generation
+     * never erases usable history context.
+     */
+    @Synchronized
+    fun setSummary(session: ChatSession, produced: String, foldedCount: Int) {
+        val merged = ChatSummary.mergeSummary(session.summaryText.orEmpty(), produced).trim()
+        session.summaryText = merged.ifBlank { null }
+        session.summarizedUntilOrdinal =
+            if (merged.isBlank()) ChatSummary.NO_SUMMARY else foldedCount.coerceAtLeast(0)
+        dao.upsertChat(recordOf(session))
     }
 
     /** Stores a recoverable streaming draft for the currently loaded message range. */

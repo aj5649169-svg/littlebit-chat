@@ -29,6 +29,8 @@ class ChatDao(private val helper: ChatDb) {
             ChatSql.Chats.TRIMMED,
             ChatSql.Chats.ASSISTANT_ID,
             ChatSql.Chats.LINK,
+            ChatSql.Chats.SUMMARY_TEXT,
+            ChatSql.Chats.SUMMARIZED_UNTIL,
         ),
         null,
         null,
@@ -48,6 +50,9 @@ class ChatDao(private val helper: ChatDb) {
                     trimmed = cursor.getInt(cursor.getColumnIndexOrThrow(ChatSql.Chats.TRIMMED)),
                     assistantId = cursor.getString(cursor.getColumnIndexOrThrow(ChatSql.Chats.ASSISTANT_ID)),
                     link = cursor.getString(cursor.getColumnIndexOrThrow(ChatSql.Chats.LINK)),
+                    summaryText = cursor.getString(cursor.getColumnIndexOrThrow(ChatSql.Chats.SUMMARY_TEXT)),
+                    summarizedUntilOrdinal =
+                        cursor.getInt(cursor.getColumnIndexOrThrow(ChatSql.Chats.SUMMARIZED_UNTIL)),
                 ),
             )
         }
@@ -249,6 +254,9 @@ class ChatDao(private val helper: ChatDb) {
                     createdAt = createdAt,
                 )
                 db.insertOrThrow(ChatSql.Messages.TABLE, null, messageValues(record))
+                record.variants.forEach { variant ->
+                    db.insertOrThrow(ChatSql.Variants.TABLE, null, variantValues(variant))
+                }
                 record.sources.forEach { source ->
                     db.insertWithOnConflict(
                         ChatSql.Sources.TABLE,
@@ -298,6 +306,7 @@ class ChatDao(private val helper: ChatDb) {
                     searchQuery = cursor.getString(cursor.getColumnIndexOrThrow(ChatSql.Messages.SEARCH_QUERY)),
                     timingJson = cursor.getString(cursor.getColumnIndexOrThrow(ChatSql.Messages.TIMING_JSON)),
                     createdAt = cursor.getLong(cursor.getColumnIndexOrThrow(ChatSql.Messages.CREATED_AT)),
+                    activeVariant = cursor.getInt(cursor.getColumnIndexOrThrow(ChatSql.Messages.ACTIVE_VARIANT)),
                 ),
             )
         }
@@ -318,7 +327,39 @@ class ChatDao(private val helper: ChatDb) {
                 byMessage.getOrPut(messageId) { mutableListOf() }.add(cursor.getString(1))
             }
         }
-        return rows.map { row -> row.copy(sources = byMessage[row.id].orEmpty()) }
+        return attachVariants(rows.map { row -> row.copy(sources = byMessage[row.id].orEmpty()) })
+    }
+
+    /** Loads swipes for [rows] in one query, ordered by swipe ordinal. */
+    private fun attachVariants(rows: List<MessageRecord>): List<MessageRecord> {
+        if (rows.isEmpty()) return rows
+        val placeholders = rows.joinToString(",") { "?" }
+        val byMessage = linkedMapOf<String, MutableList<VariantRecord>>()
+        db.rawQuery(
+            "${ChatSql.SELECT_VARIANTS} WHERE ${ChatSql.Variants.MESSAGE_ID} IN ($placeholders) " +
+                "ORDER BY ${ChatSql.Variants.MESSAGE_ID} ASC, ${ChatSql.Variants.ORDINAL} ASC",
+            rows.map { it.id }.toTypedArray(),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val row = VariantRecord(
+                    id = cursor.getString(cursor.getColumnIndexOrThrow(ChatSql.Variants.ID)),
+                    messageId = cursor.getString(cursor.getColumnIndexOrThrow(ChatSql.Variants.MESSAGE_ID)),
+                    ordinal = cursor.getInt(cursor.getColumnIndexOrThrow(ChatSql.Variants.ORDINAL)),
+                    content = cursor.getString(cursor.getColumnIndexOrThrow(ChatSql.Variants.CONTENT)),
+                    timingJson = cursor.getString(cursor.getColumnIndexOrThrow(ChatSql.Variants.TIMING_JSON)),
+                    createdAt = cursor.getLong(cursor.getColumnIndexOrThrow(ChatSql.Variants.CREATED_AT)),
+                )
+                byMessage.getOrPut(row.messageId) { mutableListOf() }.add(row)
+            }
+        }
+        if (byMessage.isEmpty()) return rows
+        return rows.map { row ->
+            val stored = byMessage[row.id]
+            if (stored == null) row else row.copy(
+                variants = stored,
+                activeVariant = row.activeVariant.coerceIn(0, (stored.size - 1).coerceAtLeast(0)),
+            )
+        }
     }
 
     private fun messageColumns(): Array<String> = arrayOf(
@@ -333,6 +374,7 @@ class ChatDao(private val helper: ChatDb) {
         ChatSql.Messages.SEARCH_QUERY,
         ChatSql.Messages.TIMING_JSON,
         ChatSql.Messages.CREATED_AT,
+        ChatSql.Messages.ACTIVE_VARIANT,
     )
 
     private fun chatValues(chat: ChatRecord): ContentValues = ContentValues().apply {
@@ -359,6 +401,31 @@ class ChatDao(private val helper: ChatDb) {
         if (message.timingJson == null) putNull(ChatSql.Messages.TIMING_JSON)
         else put(ChatSql.Messages.TIMING_JSON, message.timingJson)
         put(ChatSql.Messages.CREATED_AT, message.createdAt)
+        put(ChatSql.Messages.ACTIVE_VARIANT, message.activeVariant.coerceAtLeast(0))
+    }
+
+    private fun variantValues(variant: VariantRecord): ContentValues = ContentValues().apply {
+        put(ChatSql.Variants.ID, variant.id)
+        put(ChatSql.Variants.MESSAGE_ID, variant.messageId)
+        put(ChatSql.Variants.ORDINAL, variant.ordinal)
+        put(ChatSql.Variants.CONTENT, variant.content)
+        if (variant.timingJson == null) putNull(ChatSql.Variants.TIMING_JSON)
+        else put(ChatSql.Variants.TIMING_JSON, variant.timingJson)
+        put(ChatSql.Variants.CREATED_AT, variant.createdAt)
+    }
+
+    /** Stores the rolling summary in its own transaction-free upsert. */
+    fun upsertSummary(chatId: String, summaryText: String?, summarizedUntilOrdinal: Int) {
+        val values = ContentValues().apply {
+            put(ChatSql.Chats.SUMMARY_TEXT, summaryText?.takeIf { it.isNotBlank() })
+            put(ChatSql.Chats.SUMMARIZED_UNTIL, summarizedUntilOrdinal)
+        }
+        db.update(
+            ChatSql.Chats.TABLE,
+            values,
+            "${ChatSql.Chats.ID} = ?",
+            arrayOf(chatId),
+        )
     }
 
     private fun sourceValues(messageId: String, url: String): ContentValues = ContentValues().apply {

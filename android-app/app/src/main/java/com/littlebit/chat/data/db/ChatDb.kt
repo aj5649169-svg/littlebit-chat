@@ -36,8 +36,21 @@ class ChatDb(
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // v1 is the first schema. Future versions get their own explicit migration.
-        throw IllegalStateException("No chat database migration from $oldVersion to $newVersion")
+        // v1 is the first real schema; v2 adds swipe variants and the rolling
+        // summary columns additively. Each step is one transaction so a failure
+        // rolls the whole version back and the previous schema stays readable.
+        if (oldVersion < 2) {
+            db.beginTransaction()
+            try {
+                ChatSql.UPGRADE_STATEMENTS.forEach { db.execSQL(it) }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+        if (oldVersion >= 2) {
+            throw IllegalStateException("No chat database migration from $oldVersion to $newVersion")
+        }
     }
 
     override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {

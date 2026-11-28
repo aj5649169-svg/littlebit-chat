@@ -15,7 +15,7 @@ import com.littlebit.chat.net.JsonScan
  */
 object ChatSql {
 
-    const val DATABASE_VERSION = 1
+    const val DATABASE_VERSION = 2
     const val DATABASE_NAME = "chats.db"
 
     const val PRAGMA_FOREIGN_KEYS = "PRAGMA foreign_keys=ON"
@@ -32,6 +32,18 @@ object ChatSql {
         const val TRIMMED = "trimmed"
         const val ASSISTANT_ID = "assistant_id"
         const val LINK = "link"
+        const val SUMMARY_TEXT = "summary_text"
+        const val SUMMARIZED_UNTIL = "summarized_until_ordinal"
+    }
+
+    object Variants {
+        const val TABLE = "variants"
+        const val ID = "id"
+        const val MESSAGE_ID = "message_id"
+        const val ORDINAL = "ordinal"
+        const val CONTENT = "content"
+        const val TIMING_JSON = "timing_json"
+        const val CREATED_AT = "created_at"
     }
 
     object Messages {
@@ -47,6 +59,7 @@ object ChatSql {
         const val SEARCH_QUERY = "search_query"
         const val TIMING_JSON = "timing_json"
         const val CREATED_AT = "created_at"
+        const val ACTIVE_VARIANT = "active_variant"
     }
 
     object Sources {
@@ -97,10 +110,47 @@ object ChatSql {
     val CREATE_MESSAGES_INDEX =
         "CREATE INDEX IF NOT EXISTS idx_messages_chat_ordinal ON messages(chat_id, ordinal)"
 
+    val CREATE_VARIANTS = """
+        CREATE TABLE IF NOT EXISTS variants (
+            id TEXT PRIMARY KEY NOT NULL,
+            message_id TEXT NOT NULL,
+            ordinal INTEGER NOT NULL,
+            content TEXT NOT NULL,
+            timing_json TEXT,
+            created_at INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
+        )
+    """.trimIndent()
+
+    val CREATE_VARIANTS_INDEX =
+        "CREATE INDEX IF NOT EXISTS idx_variants_message_ordinal ON variants(message_id, ordinal)"
+
+    /**
+     * v1 -> v2, applied in [ChatDb.onUpgrade]. Every statement is additive, so
+     * an existing history is never dropped or rewritten. SQLite ignores a
+     * duplicate column name only if the statement is not replayed, so the
+     * upgrade runs exactly once per version step and is idempotent per run.
+     */
+    val UPGRADE_STATEMENTS: List<String> = listOf(
+        "ALTER TABLE ${Chats.TABLE} ADD COLUMN ${Chats.SUMMARY_TEXT} TEXT",
+        // -1 mirrors [com.littlebit.chat.data.ChatSummary.NO_SUMMARY]; the schema file
+        // stays free of data-layer imports.
+        "ALTER TABLE ${Chats.TABLE} ADD COLUMN ${Chats.SUMMARIZED_UNTIL} INTEGER NOT NULL DEFAULT -1",
+        "ALTER TABLE ${Messages.TABLE} ADD COLUMN ${Messages.ACTIVE_VARIANT} INTEGER NOT NULL DEFAULT 0",
+        CREATE_VARIANTS,
+        CREATE_VARIANTS_INDEX,
+    )
+
     val SELECT_CHATS = """
-        SELECT id, title, created_at, updated_at, pinned, trimmed, assistant_id, link
+        SELECT id, title, created_at, updated_at, pinned, trimmed, assistant_id, link,
+               summary_text, summarized_until_ordinal
         FROM chats
         ORDER BY pinned DESC, updated_at DESC
+    """.trimIndent()
+
+    val SELECT_VARIANTS = """
+        SELECT id, message_id, ordinal, content, timing_json, created_at
+        FROM variants
     """.trimIndent()
 
     val SELECT_MESSAGES = """
@@ -192,6 +242,16 @@ object ChatSql {
         sources = row.sources,
         searchQuery = row.searchQuery,
         createdAt = row.createdAt,
+        id = row.id,
+        variants = row.variants.map { variant ->
+            ReplyVariant(
+                id = variant.id,
+                content = variant.content,
+                timingJson = variant.timingJson,
+                createdAt = variant.createdAt,
+            )
+        },
+        activeVariant = row.activeVariant.coerceIn(0, (row.variants.size - 1).coerceAtLeast(0)),
     )
 
     fun toMessageRecord(
@@ -213,7 +273,22 @@ object ChatSql {
         timingJson = timingJson(message.timing),
         createdAt = createdAt,
         sources = message.sources,
+        variants = toVariantRecords(message, messageId = id),
+        activeVariant = message.activeVariant.coerceIn(0, (message.variants.size - 1).coerceAtLeast(0)),
     )
+
+    /** Swipe rows for one message, re-keyed to the stored message id. */
+    fun toVariantRecords(message: ChatMessage, messageId: String): List<VariantRecord> =
+        message.variants.mapIndexed { index, variant ->
+            VariantRecord(
+                id = variant.id.ifBlank { "$messageId#$index" },
+                messageId = messageId,
+                ordinal = index,
+                content = variant.content,
+                timingJson = variant.timingJson,
+                createdAt = variant.createdAt,
+            )
+        }
 
     fun fromChatSession(session: ChatSession): ChatRecord = ChatRecord(
         id = session.id,
@@ -224,6 +299,8 @@ object ChatSql {
         trimmed = session.trimmed,
         assistantId = session.assistantId,
         link = session.link,
+        summaryText = session.summaryText,
+        summarizedUntilOrdinal = session.summarizedUntilOrdinal,
     )
 
     fun toChatSession(chat: ChatRecord, messages: List<ChatMessage>): ChatSession =
@@ -236,7 +313,11 @@ object ChatSql {
             createdAt = chat.createdAt,
             assistantId = chat.assistantId,
             link = chat.link,
-        ).also { it.trimmed = chat.trimmed }
+        ).also {
+            it.trimmed = chat.trimmed
+            it.summaryText = chat.summaryText
+            it.summarizedUntilOrdinal = chat.summarizedUntilOrdinal
+        }
 }
 
 /** Result of planning a loaded-range replacement. */
@@ -258,9 +339,13 @@ data class ChatRecord(
     val trimmed: Int,
     val assistantId: String = "",
     val link: String = "",
+    /** Rolling summary text injected into the prompt; null until one exists. */
+    val summaryText: String? = null,
+    /** Messages already folded into [summaryText]; -1 when never summarized. */
+    val summarizedUntilOrdinal: Int = -1,
 )
 
-/** One persisted message row plus its ordered source links. */
+/** One persisted message row plus its ordered source links and swipe variants. */
 data class MessageRecord(
     val id: String,
     val chatId: String,
@@ -274,4 +359,18 @@ data class MessageRecord(
     val timingJson: String? = null,
     val createdAt: Long = 0L,
     val sources: List<String> = emptyList(),
+    /** Swipes, in ordinal order. Empty for a reply that was never regenerated. */
+    val variants: List<VariantRecord> = emptyList(),
+    /** Index into [variants] of the visible swipe. */
+    val activeVariant: Int = 0,
+)
+
+/** One persisted swipe row. */
+data class VariantRecord(
+    val id: String,
+    val messageId: String,
+    val ordinal: Int,
+    val content: String,
+    val timingJson: String? = null,
+    val createdAt: Long = 0L,
 )

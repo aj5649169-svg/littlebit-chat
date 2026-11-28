@@ -1,5 +1,7 @@
 package com.littlebit.chat.data
 
+import com.littlebit.chat.data.db.ChatSql
+
 /**
  * Streaming encoder for `chats.json`.
  *
@@ -52,6 +54,7 @@ object ChatJson {
 
     fun writeMessage(out: Appendable, message: ChatMessage) {
         out.append('{')
+        out.append("\"id\":").append(com.littlebit.chat.net.JsonScan.quote(message.id))
         if (message.sources.isNotEmpty()) {
             out.append("\"sources\":[")
             message.sources.forEachIndexed { index, link ->
@@ -69,6 +72,36 @@ object ChatJson {
         out.append(",\"content\":").append(com.littlebit.chat.net.JsonScan.quote(message.content))
         message.timing?.let { timing ->
             out.append(",\"backend\":").append(com.littlebit.chat.net.JsonScan.quote(message.backend))
+            out.append(",\"timing\":{\"promptTokens\":").append(timing.promptTokens.toString())
+                .append(",\"promptMs\":").append(timing.promptMs.toString())
+                .append(",\"tokens\":").append(timing.tokens.toString())
+                .append(",\"genMs\":").append(timing.genMs.toString())
+                .append(",\"firstMs\":").append(timing.firstMs.toString())
+                .append(",\"used\":").append(timing.used.toString())
+                .append(",\"capacity\":").append(timing.capacity.toString())
+                .append('}')
+        }
+        // Swipes are only written once a reply has actually been regenerated,
+        // so pre-swipe exports stay byte-identical to the v1.3.5 format.
+        if (message.variants.size > 1) {
+            out.append(",\"variants\":[")
+            message.variants.forEachIndexed { index, variant ->
+                if (index > 0) out.append(',')
+                writeVariant(out, variant)
+            }
+            out.append("]")
+            out.append(",\"activeVariant\":").append(message.activeVariant.toString())
+        }
+        out.append('}')
+    }
+
+    private fun writeVariant(out: Appendable, variant: ReplyVariant) {
+        out.append('{')
+        out.append("\"id\":").append(com.littlebit.chat.net.JsonScan.quote(variant.id))
+        out.append(",\"content\":").append(com.littlebit.chat.net.JsonScan.quote(variant.content))
+        out.append(",\"createdAt\":").append(variant.createdAt.toString())
+        val timing = ChatSql.timingFromJson(variant.timingJson)
+        if (timing != null) {
             out.append(",\"timing\":{\"promptTokens\":").append(timing.promptTokens.toString())
                 .append(",\"promptMs\":").append(timing.promptMs.toString())
                 .append(",\"tokens\":").append(timing.tokens.toString())

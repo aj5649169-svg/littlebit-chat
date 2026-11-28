@@ -6,6 +6,11 @@ import java.util.Base64
  * An assistant is an optional, user-visible persona. It stays a thin wrapper
  * around the existing system prompt, with optional per-assistant sampling and
  * thinking overrides so the chat, pre-warm and KV paths need no special cases.
+ *
+ * [linkedCharacterId] ties the assistant to a [com.littlebit.chat.character.CharacterCard];
+ * selecting it applies that card's description/personality/scenario and its
+ * template, sampler preset and staged model. Every link field defaults to
+ * blank so an assistant stored before links existed keeps working.
  */
 data class Assistant(
     val id: String,
@@ -14,7 +19,13 @@ data class Assistant(
     val temperature: Double? = null,
     val maxTokens: Int? = null,
     val preferThinkMode: Boolean? = null,
-)
+    val linkedCharacterId: String = "",
+    val templateId: String = "",
+    val samplerPresetId: String = "",
+    val modelUri: String = "",
+) {
+    val hasCharacterLink: Boolean get() = linkedCharacterId.isNotBlank()
+}
 
 object Assistants {
 
@@ -58,6 +69,10 @@ object AssistantCodec {
                 assistant.temperature?.toString().orEmpty(),
                 assistant.maxTokens?.toString().orEmpty(),
                 assistant.preferThinkMode?.toString().orEmpty(),
+                assistant.linkedCharacterId,
+                assistant.templateId,
+                assistant.samplerPresetId,
+                assistant.modelUri,
             ),
         )
     }
@@ -74,6 +89,10 @@ object AssistantCodec {
                 temperature = fields.getOrNull(3)?.toDoubleOrNull()?.takeIf { it in 0.0..2.0 },
                 maxTokens = fields.getOrNull(4)?.toIntOrNull()?.takeIf { it in 16..32_768 },
                 preferThinkMode = fields.getOrNull(5)?.toBooleanStrictOrNull(),
+                linkedCharacterId = fields.getOrNull(6).orEmpty(),
+                templateId = fields.getOrNull(7).orEmpty(),
+                samplerPresetId = fields.getOrNull(8).orEmpty(),
+                modelUri = fields.getOrNull(9).orEmpty(),
             )
         }
         .toList()

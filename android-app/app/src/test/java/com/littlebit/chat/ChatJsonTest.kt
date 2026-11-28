@@ -1,5 +1,6 @@
 package com.littlebit.chat
 
+import com.littlebit.chat.data.ChatImport
 import com.littlebit.chat.data.ChatJson
 import com.littlebit.chat.data.ChatMessage
 import com.littlebit.chat.net.JsonScan
@@ -33,7 +34,10 @@ class ChatJsonTest {
         )
         assertTrue(json.startsWith("{\"schema\":${ChatJson.SCHEMA_VERSION},\"chats\":["))
         assertEquals(listOf("First", "Second"), JsonScan.allStringValues(json, "title"))
-        assertEquals(listOf("chat-a", "chat-b"), JsonScan.allStringValues(json, "id"))
+        // Chat ids are session-level; since v1.3.6 each message also carries a
+        // stable row id, so the chat ids are read per session.
+        val sessionBodies = ChatImport.arrayBodies(json, "chats")
+        assertEquals(listOf("chat-a", "chat-b"), sessionBodies.map { JsonScan.stringField(it, "id") })
         assertEquals(listOf("user", "assistant", "user"), JsonScan.allStringValues(json, "role"))
         assertEquals(
             listOf("hi", "hello \"there\"\nnext\tline", "second chat"),
