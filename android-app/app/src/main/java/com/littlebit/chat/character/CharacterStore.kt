@@ -104,7 +104,10 @@ class CharacterStore(context: Context) {
             String(bytes, Charsets.UTF_8)
         }
         if (text.isBlank()) return CharacterJson.Result.Failure("That file is empty.")
-        val parsed = CharacterJson.parse(text)
+        // A partial parse is refused, so a truncated import can never overwrite a
+        // stored card with missing fields.
+        val parsed = runCatching { CharacterJson.parse(text) }
+            .getOrElse { CharacterJson.Result.Failure("Could not read that card: ${it.message}") }
         if (parsed !is CharacterJson.Result.Success) return parsed
         val card = parsed.card
         val id = if (card.id.isBlank()) Companion.sanitizeId(name) else card.id

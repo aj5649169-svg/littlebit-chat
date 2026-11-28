@@ -118,6 +118,36 @@ class CharacterCardTest {
     }
 
     @Test
+    fun `a truncated document is refused instead of returning missing fields`() {
+        // Ends mid-object: must not parse into a half-populated card that could
+        // overwrite a stored one on re-import.
+        val truncated = """{"spec":"chara_card_v2","data":{"name":"Elena","description":"A carto"""
+        assertTrue(CharacterJson.parse(truncated) is CharacterJson.Result.Failure)
+        // A closed document still parses, so the refusal is about truncation.
+        val complete = """{"spec":"chara_card_v2","data":{"name":"Elena"}}"""
+        assertTrue(CharacterJson.parse(complete) is CharacterJson.Result.Success)
+        val trailing = """{"spec":"chara_card_v2","data":{"name":"Elena"}} extra"""
+        assertTrue(CharacterJson.parse(trailing) is CharacterJson.Result.Failure)
+        val missingColon = """{"spec" "chara_card_v2"}"""
+        assertTrue(CharacterJson.parse(missingColon) is CharacterJson.Result.Failure)
+        val unclosedString = """{"spec":"chara_card_v2"""
+        assertTrue(CharacterJson.parse(unclosedString) is CharacterJson.Result.Failure)
+    }
+
+    @Test
+    fun `explicit nulls become absent card fields`() {
+        val withNulls = """
+            {"spec":"chara_card_v2","data":{
+              "name":"Elena","description":null,"first_mes":null,"tags":["a",null,"b"]}}
+        """.trimIndent()
+        val card = (CharacterJson.parse(withNulls) as CharacterJson.Result.Success).card
+        assertEquals("Elena", card.name)
+        assertNull(card.systemPrompt)
+        assertEquals("", card.description)
+        assertEquals(listOf("a", "b"), card.tags.filter { it.isNotBlank() })
+    }
+
+    @Test
     fun `a document above the size cap is refused before parsing`() {
         // Building the document just past the cap keeps the assertion honest
         // without a second full parse of the oversized string.

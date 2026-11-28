@@ -11,10 +11,24 @@ package com.littlebit.chat.character
  */
 internal object MiniJson {
 
-    fun parse(text: String): Any? = Reader(text).run {
-        val value = readValue()
-        skipWhitespace()
-        value
+    /**
+     * Parses a whole document, returning null when it is truncated, malformed
+     * or has trailing content. A partial parse must never look like a card:
+     * that is how a truncated export silently erases a stored card's fields.
+     */
+    fun parse(text: String): Any? {
+        val reader = Reader(text)
+        val value = reader.readValue() ?: return null
+        reader.skipWhitespace()
+        return if (reader.atEnd()) denull(value) else null
+    }
+
+    /** Replaces every [NULL_VALUE] sentinel with a real null. */
+    private fun denull(value: Any?): Any? = when (value) {
+        NULL_VALUE -> null
+        is Map<*, *> -> value.mapValues { denull(it.value) }
+        is List<*> -> value.map { denull(it) }
+        else -> value
     }
 
     fun stringOrEmpty(value: Any?): String = if (value is String) value else ""
@@ -34,14 +48,23 @@ internal object MiniJson {
     private class Reader(private val text: String) {
         private var index = 0
 
+        fun atEnd(): Boolean = index >= text.length
+
         fun skipWhitespace() {
             while (index < text.length && text[index].isWhitespace()) index++
         }
 
+        /**
+         * Reads one value. Returns null only when nothing could be consumed: a
+         * literal JSON `null` is a legitimate value and is returned as null
+         * after consuming the token, so callers tell "absent" from "invalid" by
+         * whether the reader advanced.
+         */
         fun readValue(): Any? {
             skipWhitespace()
-            if (index >= text.length) return null
-            return when (val c = text[index]) {
+            if (atEnd()) return null
+            val before = index
+            val value = when (val c = text[index]) {
                 '{' -> readObject()
                 '[' -> readArray()
                 '"' -> readString()
@@ -49,9 +72,10 @@ internal object MiniJson {
                 'n' -> readNull()
                 else -> if (c == '-' || c.isDigit()) readNumber() else null
             }
+            return if (value == null && index == before) null else value
         }
 
-        private fun readObject(): Map<String, Any?> {
+        private fun readObject(): Any? {
             val out = LinkedHashMap<String, Any?>()
             index++
             skipWhitespace()
@@ -61,13 +85,16 @@ internal object MiniJson {
             }
             while (index < text.length) {
                 skipWhitespace()
-                if (index >= text.length || text[index] != '"') return out
-                val key = readString()
+                if (atEnd() || text[index] != '"') return null
+                val key = readString() ?: return null
                 skipWhitespace()
-                if (index < text.length && text[index] == ':') {
-                    index++
-                    out[key] = readValue()
-                }
+                if (atEnd() || text[index] != ':') return null
+                index++
+                val before = index
+                val value = readValue()
+                // A value that consumed nothing means the document ended here.
+                if (value == null && index == before) return null
+                out[key] = value
                 skipWhitespace()
                 if (index < text.length && text[index] == ',') {
                     index++
@@ -77,12 +104,12 @@ internal object MiniJson {
                     index++
                     return out
                 }
-                return out
+                return null
             }
-            return out
+            return null
         }
 
-        private fun readArray(): List<Any?> {
+        private fun readArray(): Any? {
             val out = ArrayList<Any?>()
             index++
             skipWhitespace()
@@ -91,7 +118,10 @@ internal object MiniJson {
                 return out
             }
             while (index < text.length) {
-                out.add(readValue())
+                val before = index
+                val value = readValue()
+                if (value == null && index == before) return null
+                out.add(value)
                 skipWhitespace()
                 if (index < text.length && text[index] == ',') {
                     index++
@@ -101,12 +131,12 @@ internal object MiniJson {
                     index++
                     return out
                 }
-                return out
+                return null
             }
-            return out
+            return null
         }
 
-        private fun readString(): String {
+        private fun readString(): String? {
             val out = StringBuilder()
             index++
             while (index < text.length) {
@@ -140,17 +170,22 @@ internal object MiniJson {
                     }
                 }
             }
-            return out.toString()
+            return null
         }
 
-        private fun readBoolean(): Any = when {
+        private fun readBoolean(): Any? = when {
             text.startsWith("true", index) -> { index += 4; true }
             text.startsWith("false", index) -> { index += 5; false }
             else -> { index++; false }
         }
 
+        /** Consumes the `null` token; a literal null is returned as null. */
         private fun readNull(): Any? {
-            if (text.startsWith("null", index)) index += 4
+            if (text.startsWith("null", index)) {
+                index += 4
+                return NULL_VALUE
+            }
+            index++
             return null
         }
 
@@ -159,9 +194,12 @@ internal object MiniJson {
             if (index < text.length && (text[index] == '-' || text[index] == '+')) index++
             while (index < text.length && (text[index].isDigit() || text[index] in ".eE+-")) index++
             val raw = text.substring(start, index)
-            return raw.toDoubleOrNull()
+            return if (raw.isEmpty()) null else raw.toDoubleOrNull()
         }
     }
+
+    /** Placeholder that turns a literal JSON `null` back into a Kotlin null. */
+    internal object NULL_VALUE
 }
 
 /** Escapes [value] for a JSON string literal, escape control characters. */

@@ -36,7 +36,9 @@ object CharacterJson {
                 "Card is ${json.length / (1024 * 1024)} MB, above the 2 MB limit.",
             )
         }
-        val root = MiniJson.parse(json) as? Map<*, *> ?: return Result.Failure("Not a character card.")
+        // A truncated or trailing-content document parses to null and fails here.
+        val root = runCatching { MiniJson.parse(json) }.getOrNull() as? Map<*, *>
+            ?: return Result.Failure("Not a character card.")
         val spec = (root["spec"] as? String)?.takeIf { it.isNotBlank() } ?: SPEC_DEFAULT
 
         return when (spec) {
