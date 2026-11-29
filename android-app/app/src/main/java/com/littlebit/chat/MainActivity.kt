@@ -96,6 +96,9 @@ class MainActivity : ComponentActivity() {
     override fun onStop() { if (!isChangingConfigurations) chat.backgrounded(); super.onStop() }
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
+        // The activity is already running: replacing the stored intent first
+        // keeps a later restart from replaying an older selection.
+        setIntent(intent)
         chat.receiveText(intent)
     }
     override fun onCreate(savedInstanceState: Bundle?) {

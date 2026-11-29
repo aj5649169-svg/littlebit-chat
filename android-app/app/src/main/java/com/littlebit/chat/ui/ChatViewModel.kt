@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.littlebit.chat.data.Assistant
@@ -35,6 +36,14 @@ import com.littlebit.chat.data.RamDialogPlan
 import com.littlebit.chat.data.NotesStore
 import com.littlebit.chat.data.ChatSummary
 import com.littlebit.chat.data.SettingsStore
+import com.littlebit.chat.data.lore.Lorebook
+import com.littlebit.chat.data.lore.LorebookJson
+import com.littlebit.chat.data.lore.LorebookStore
+import com.littlebit.chat.data.lore.LoreScanner
+import com.littlebit.chat.data.prompt.AssembledPrompt
+import com.littlebit.chat.data.prompt.AuthorNote
+import com.littlebit.chat.data.prompt.PromptAssembler
+import com.littlebit.chat.data.SharedIntents
 import com.littlebit.chat.engine.*
 import com.littlebit.chat.studio.ImageProgress
 import com.littlebit.chat.studio.StudioState
@@ -51,6 +60,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.snapshotFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -72,9 +87,127 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     val settings = SettingsStore(app)
     private val store = ChatStore(app, File(app.filesDir, "chats/chats.json"))
 
+    // ---------------------------------------------------- immutable UI contract
+    // Derived state, not a parallel store: the snapshot values below are read
+    // from the same snapshot state the screens already render, so behaviour is
+    // unchanged while every screen gains a stable, complete contract.
+    val uiState: StateFlow<ChatUiState> = combine(
+        currentMessagesFlow(), inputFlow(), busyFlow(), sessionFlow(),
+    ) { messages, input, busy, session -> snapshotOf(messages, input, busy, session) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = snapshotOf(emptyList(), "", false, null),
+        )
+
+    /** Routes one [ChatAction] to the existing behaviour. */
+    fun dispatch(action: ChatAction) {
+        when (action) {
+            ChatAction.OpenChat -> Unit
+            ChatAction.OpenHistory -> Unit
+            ChatAction.OpenModelHub -> Unit
+            ChatAction.OpenSettings -> Unit
+            ChatAction.OpenImageStudio -> Unit
+            ChatAction.OpenAssistants -> Unit
+            ChatAction.OpenLorebooks -> Unit
+            ChatAction.OpenPromptInspector -> Unit
+            is ChatAction.UpdateInput -> input = action.text
+            ChatAction.Send -> send()
+            ChatAction.StopGeneration -> stopGeneration()
+            is ChatAction.Regenerate -> regenerate(action.index)
+            is ChatAction.ContinueReply -> continueReply(action.index)
+            is ChatAction.PreviousVariant -> prevVariant(action.index)
+            is ChatAction.NextVariant -> nextVariant(action.index)
+            is ChatAction.SelectVariant -> selectVariant(action.index, action.variant)
+            is ChatAction.EditMessage -> editMessage(action.index, action.content)
+            is ChatAction.RemoveMessage -> removeMessage(action.index)
+            ChatAction.DismissError -> chatError = null
+            ChatAction.NewChat -> createChat()
+            is ChatAction.OpenSession -> openSessionById(action.id)
+            ChatAction.LoadOlderMessages -> loadEarlierMessages()
+            ChatAction.SummarizeChat -> summarizeChat(force = true)
+            ChatAction.UnloadModel -> unloadModel()
+            ChatAction.ReloadLastModel -> reloadLastModel()
+            is ChatAction.QuickSwitchModel -> loadModelFromUri(android.net.Uri.parse(action.uri))
+            ChatAction.DismissUnloadBanner -> Unit
+            is ChatAction.ImportSharedText -> input = action.text
+            is ChatAction.ImportChatJson -> importChat(action.text)
+            is ChatAction.ImportSillyTavern -> importSillyTavern(action.text)
+            is ChatAction.ImportOpenAi -> importOpenAiConversations(action.text)
+            is ChatAction.ImportCharacter -> importCharacter(action.bytes, action.name)
+            is ChatAction.LinkCharacter -> linkCharacter(action.assistantId, action.characterId)
+            is ChatAction.DeleteCharacter -> deleteCharacter(action.id)
+            is ChatAction.ImportLorebook -> importLorebook(action.bytes, action.name)
+            is ChatAction.SelectLorebook -> Unit
+            is ChatAction.SetAuthorNote -> setAuthorNote(action.text, action.depth)
+            is ChatAction.SelectAssistant -> selectAssistant(action.id)
+            is ChatAction.SelectTemplate -> settings.chatTemplate = action.id
+        }
+    }
+
+    private fun snapshotOf(
+        messages: List<ChatMessage>,
+        inputValue: String,
+        busy: Boolean,
+        session: ChatSession?,
+    ) = ChatUiState(
+        messages = messages,
+        input = inputValue,
+        busy = busy,
+        streaming = streamActive,
+        stream = rawStream,
+        isPrefilling = isPrefilling,
+        promptProgress = promptProgress,
+        promptDecoded = promptDecoded,
+        chatError = chatError,
+        sessions = store.sessions.toList(),
+        activeSessionId = session?.id,
+        activeSessionTitle = session?.title.orEmpty(),
+        activeSummary = session?.summaryText,
+        summarizedUntil = session?.summarizedUntilOrdinal ?: -1,
+        assistants = assistants,
+        activeAssistantId = activeAssistantId,
+        characters = characters,
+        activeCharacterId = activeCharacter()?.id,
+        modelLoaded = isLoaded,
+        modelName = modelInfo?.description,
+        usedTokens = used,
+        contextCapacity = capacity,
+        lastTps = lastTps,
+        lastTokens = lastTokens,
+        fastMode = fastMode,
+        cloudMode = settings.cloudMode,
+        searchQuery = searchQuery,
+        sources = listOfNotNull(session?.messages?.lastOrNull()?.sources?.takeIf { it.isNotEmpty() }).flatten(),
+        notes = notes,
+        systemPrompt = settings.systemPrompt,
+        persona = settings.persona,
+        attachments = if (attachment != null) 1 else 0,
+        unloadBannerVisible = false,
+        swipesVisible = messages.lastOrNull()?.hasSwipes == true,
+    )
+
+    private fun currentMessagesFlow(): Flow<List<ChatMessage>> =
+        snapshotFlow { currentMessages.toList() }.distinctUntilChanged()
+
+    /** Opens one stored chat, replacing the currently loaded message list. */
+    fun openSessionById(id: String) {
+        val session = store.sessions.firstOrNull { it.id == id } ?: return
+        activate(session)
+    }
+
+    private fun inputFlow(): Flow<String> = snapshotFlow { input }.distinctUntilChanged()
+
+    private fun busyFlow(): Flow<Boolean> =
+        snapshotFlow { busy || isGenerating || streamActive }.distinctUntilChanged()
+
+    private fun sessionFlow(): Flow<ChatSession?> =
+        snapshotFlow { currentSession }.distinctUntilChanged()
+
     // ------------------------------------------------ assistants & context notes
     private val assistantStore = AssistantStore(app)
     private val characterStore = CharacterStore(app)
+    private val lorebookStore = LorebookStore(app)
     private val notesStore = NotesStore(app)
     var assistants by mutableStateOf<List<Assistant>>(emptyList())
         private set
@@ -259,12 +392,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     fun dismissShared() { sharedText = null }
     fun receiveText(intent: android.content.Intent?) {
-        val key = when (intent?.action) {
-            android.content.Intent.ACTION_SEND -> android.content.Intent.EXTRA_TEXT
-            android.content.Intent.ACTION_PROCESS_TEXT -> android.content.Intent.EXTRA_PROCESS_TEXT
-            else -> return
-        }
-        if (intent.type == "text/plain") sharedText = intent.getCharSequenceExtra(key)?.take(32000)?.toString()?.takeIf { it.isNotBlank() }
+        if (intent == null) return
+        // `type` is often null for a text selection and no filter on it at all:
+        // rejecting a non-`text/plain` type dropped real selections.
+        val extracted = SharedIntents.extract(
+            action = intent.action,
+            type = intent.type,
+            extraText = intent.getCharSequenceExtra(android.content.Intent.EXTRA_TEXT)?.toString(),
+            processText = intent.getCharSequenceExtra(android.content.Intent.EXTRA_PROCESS_TEXT)?.toString(),
+        )
+        if (extracted !is SharedIntents.Result.Text) return
+        val text = extracted.text.take(SharedIntents.MAX_CHARS).takeIf { it.isNotBlank() } ?: return
+        // A selection the user just made replaces the leftover draft.
+        if (SharedIntents.shouldReplaceDraft(extracted.action)) input = text
+        sharedText = text
     }
     private var backgroundJob: Job? = null
     fun foregrounded() { backgroundJob?.cancel() }
@@ -356,6 +497,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         assistants = loadedAssistants
         activeAssistantId = active
         notes = notesStore.load()
+        // The Author's Note is stored with the settings so it survives a restart.
+        if (settings.authorNote.isNotBlank() || settings.authorNoteDepth != authorNote.depth) {
+            setAuthorNote(settings.authorNote, settings.authorNoteDepth)
+        }
+        lorebookStore.load()
         if (active != null) applyAssistant(loadedAssistants.firstOrNull { it.id == active }, persist = false)
         if (cloudClient.supported) cloudMode = settings.cloudMode
         refreshKvCacheSize()
@@ -1224,6 +1370,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         /** Summaries are capped so one generation cannot run for the whole turn budget. */
         const val SUMMARY_MAX_TOKENS = 512
         val SUMMARY_TEMPERATURE = 0.2
+
+        /** Author's Note cap, generous enough for real editorial placement. */
+        const val MAX_NOTE_CHARS = 8 * 1024
     }
     fun continueReply(index: Int) {
         if (busy || !isLoaded || index != currentMessages.lastIndex) return
@@ -1822,6 +1971,70 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             ?: return null
         if (linked.isBlank()) return null
         return characterStore.find(linked)
+    }
+
+    // ------------------------------------------------------- lorebooks & notes
+    val lorebooks: List<Lorebook> get() = lorebookStore.books.toList()
+
+    /** Author's Note text and depth, persisted with the settings. */
+    var authorNote by mutableStateOf(AuthorNote())
+        private set
+
+    fun loadLorebooks() = lorebookStore.load()
+
+    fun setAuthorNote(text: String, depth: Int = authorNote.depth) {
+        authorNote = AuthorNote(text = text.take(MAX_NOTE_CHARS), depth = PromptAssembler.normalizeDepth(depth))
+        settings.authorNote = authorNote.text
+        settings.authorNoteDepth = authorNote.depth
+        invalidateDraft()
+    }
+
+    fun importLorebook(bytes: ByteArray, name: String) {
+        when (val result = lorebookStore.importBytes(bytes, name)) {
+            is LorebookJson.Result.Success -> chatError = null
+            is LorebookJson.Result.Failure -> chatError = result.message
+        }
+    }
+
+    fun deleteLorebook(id: String) = lorebookStore.delete(id)
+
+    /**
+     * Assembles the prompt through [PromptAssembler], so local and cloud turns
+     * share one path and the KV hash covers lore and the Author's Note.
+     */
+    fun assemblePrompt(userText: String, prior: List<ChatMessage>): AssembledPrompt {
+        val session = currentSession
+        val book = activeLorebook()
+        val history = if (book != null && !book.enabled) emptyList() else store.allMessages(session?.id.orEmpty())
+        val matches = book?.let {
+            LoreScanner.scan(it, history.map(::historyLine))
+        }.orEmpty()
+        return PromptAssembler.assemble(
+            systemPrompt = settings.systemPrompt,
+            characterCard = activeCharacter(),
+            userPersona = settings.persona,
+            userName = settings.persona,
+            loreMatches = matches,
+            authorNote = authorNote,
+            chatSummary = session?.summaryText,
+            history = if (prior.isEmpty()) history else prior,
+            userText = userText,
+            fast = fastMode,
+            chatTemplate = settings.chatTemplate,
+            customTemplate = settings.customTemplate,
+            modelDefaultRenderer = { system, turns ->
+                engine.formatChat(system, turns.map { it.role to it.content }, thinking = !fastMode)
+            },
+        )
+    }
+
+    private fun activeLorebook(): Lorebook? =
+        settings.activeLorebookId.takeIf { it.isNotBlank() }?.let { lorebookStore.find(it) }
+
+    private fun historyLine(message: ChatMessage): String = if (message.fast) {
+        ThinkBlocks.withNoThink(message.content, modelInfo?.architecture)
+    } else {
+        ThinkBlocks.strip(message.content)
     }
 
     // ------------------------------------------------------------ context notes

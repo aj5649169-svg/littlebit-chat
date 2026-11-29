@@ -159,6 +159,15 @@ class SettingsStore(context: Context) {
 
     /** Folds older turns into a rolling summary at ~80% of context. */
     var autoSummarize by flag("auto_summarize", true)
+
+    /** Author's Note text, injected at [authorNoteDepth] from the bottom. */
+    var authorNote by label("author_note", "")
+
+    /** Depth from the bottom of history for [authorNote]. */
+    var authorNoteDepth by number("author_note_depth", 4)
+
+    /** Lorebook applied to new turns, blank for none. */
+    var activeLorebookId by label("active_lorebook", "")
     var benchmarkHistory by label("benchmarks", "[]")
     var customPrompt by label("custom_prompt", systemPrompt)
     var persona by label("persona", if (systemPrompt == DEFAULT_SYSTEM_PROMPT) "Concise" else "Custom")

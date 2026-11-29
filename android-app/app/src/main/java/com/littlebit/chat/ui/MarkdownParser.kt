@@ -1,0 +1,315 @@
+package com.littlebit.chat.ui
+
+/**
+ * Single-pass Markdown reader for streamed replies.
+ *
+ * Replaces the previous per-character re-parse: an accumulating reply used to be
+ * re-rendered from scratch on every token, which is quadratic in reply length
+ * and shows up as a stutter on long generations.
+ *
+ * The parser is pure Kotlin and pure value data, so it is unit-testable and
+ * free to construct on the composable thread.
+ */
+object MarkdownParser {
+
+    /** One rendered block. */
+    sealed interface Block {
+        data class Paragraph(val text: String) : Block
+        data class Heading(val level: Int, val text: String) : Block
+        data class Bullet(val items: List<ListItem>) : Block
+        data class Numbered(val items: List<ListItem>) : Block
+        data class TaskList(val items: List<ListItem>) : Block
+        data class CodeBlock(val language: String, val code: String) : Block
+        data class Quote(val text: String) : Block
+        data class Rule(val text: String) : Block
+    }
+
+    /** One list row: `- item`, `1. item`, `- [x] item`. */
+    data class ListItem(val text: String, val checked: Boolean? = null)
+
+    /** Inline spans for one block, already split into runs. */
+    sealed interface Span {
+        data class Plain(val text: String) : Span
+        data class Bold(val text: String) : Span
+        data class Italic(val text: String) : Span
+        data class Strike(val text: String) : Span
+        data class InlineCode(val text: String) : Span
+        data class Link(val url: String, val label: String) : Span
+    }
+
+    /** Splits [markdown] into blocks. One pass, no regex backtracking. */
+    fun parse(markdown: String): List<Block> {
+        val blocks = ArrayList<Block>()
+        val lines = markdown.split('\n')
+        var index = 0
+        while (index < lines.size) {
+            val line = lines[index]
+            val trimmed = line.trimEnd()
+            if (trimmed.isBlank()) {
+                index++
+                continue
+            }
+            if (trimmed.trimStart().startsWith("```")) {
+                val fence = trimmed.trimStart().takeWhile { it == '`' }.length
+                val language = trimmed.trimStart().drop(fence).trim()
+                val code = ArrayList<String>()
+                index++
+                while (index < lines.size) {
+                    val body = lines[index].trimEnd()
+                    if (body.trimStart().startsWith("`".repeat(fence))) {
+                        index++
+                        break
+                    }
+                    code.add(body)
+                    index++
+                }
+                blocks.add(Block.CodeBlock(language, code.joinToString("\n")))
+                continue
+            }
+            if (isRule(trimmed)) {
+                blocks.add(Block.Rule(""))
+                index++
+                continue
+            }
+            val heading = headingLevel(trimmed)
+            if (heading > 0) {
+                blocks.add(Block.Heading(heading, trimmed.drop(heading).trimStart()))
+                index++
+                continue
+            }
+            if (trimmed.trimStart().startsWith("> ")) {
+                val quote = ArrayList<String>()
+                while (index < lines.size && lines[index].trimEnd().trimStart().startsWith("> ")) {
+                    quote.add(lines[index].trimEnd().trimStart().removePrefix("> "))
+                    index++
+                }
+                blocks.add(Block.Quote(quote.joinToString("\n")))
+                continue
+            }
+            if (isBullet(trimmed) || isNumbered(trimmed)) {
+                val items = ArrayList<ListItem>()
+                val numbered = isNumbered(trimmed)
+                val tasks = ArrayList<Boolean?>()
+                while (index < lines.size) {
+                    val body = lines[index].trimEnd()
+                    if (isBullet(body) || isNumbered(body)) {
+                        val marker = if (isBullet(body)) body.trimStart().drop(1)
+                        else body.trimStart().dropWhile { !it.isWhitespace() }
+                        val raw = marker.trimStart()
+                        val task = taskState(raw)
+                        if (task != null) tasks.add(task) else tasks.add(null)
+                        items.add(ListItem(raw.removePrefix("[ ] ").removePrefix("[x] ").removePrefix("[X] ").trim()))
+                        index++
+                    } else {
+                        break
+                    }
+                }
+                val block = when {
+                    tasks.all { it != null } && tasks.isNotEmpty() -> Block.TaskList(items)
+                    numbered -> Block.Numbered(items)
+                    else -> Block.Bullet(items)
+                }
+                blocks.add(block)
+                continue
+            }
+            // Paragraph: everything up to the next blank line or block start.
+            val paragraph = ArrayList<String>()
+            while (index < lines.size) {
+                val body = lines[index].trimEnd()
+                if (body.isBlank() || body.trimStart().startsWith("```") || isRule(body) ||
+                    headingLevel(body) > 0 || isBullet(body) || isNumbered(body) ||
+                    body.trimStart().startsWith("> ")
+                ) {
+                    break
+                }
+                paragraph.add(body)
+                index++
+            }
+            if (paragraph.isNotEmpty()) blocks.add(Block.Paragraph(paragraph.joinToString("\n")))
+        }
+        return blocks
+    }
+
+    /**
+     * Splits [markdown] into `stable` text and `tail` text.
+     *
+     * The split is the last blank line outside an open code fence, so the
+     * already-finished blocks can be memoized and only the tail re-parses.
+     */
+    fun splitStablePrefix(markdown: String): Pair<String, String> {
+        if (markdown.isEmpty()) return "" to ""
+        val lines = markdown.split('\n')
+        var fence: String? = null
+        var lastBlankOutside = -1
+        for (index in lines.indices) {
+            val trimmed = lines[index].trimStart()
+            if (fence == null && trimmed.startsWith("```")) {
+                fence = trimmed
+                continue
+            }
+            if (fence != null && trimmed.startsWith(fence)) {
+                fence = null
+                continue
+            }
+            if (fence == null && lines[index].isBlank()) lastBlank = index
+        }
+        if (lastBlankOutside < 0) return "" to markdown
+        val stable = lines.subList(0, lastBlankOutside).joinToString("\n")
+        val tail = lines.subList(lastBlankOutside, lines.size).joinToString("\n")
+        return stable to tail
+    }
+
+    /**
+     * Blocks for [markdown] with stable-prefix memoization.
+     *
+     * The finished blocks are keyed by their source text, so a growing stream
+     * only re-parses the tail that [splitStablePrefix] hands back.
+     */
+    fun parseStream(markdown: String, memo: MutableMap<String, List<Block>>): List<Block> {
+        val (stable, tail) = splitStablePrefix(markdown)
+        if (stable.isEmpty()) return parse(tail)
+        val cached = memo[stable]
+        if (cached != null) return cached + parse(tail)
+        val parsed = parse(stable)
+        if (memo.size > MAX_MEMO) memo.clear()
+        memo[stable] = parsed
+        return parsed + parse(tail)
+    }
+
+    /** Bounded cache size keeps the memo from growing without limit. */
+    const val MAX_MEMO = 32
+
+    private var lastBlank = 0
+
+    /** True when [markdown] ends inside an unterminated code fence. */
+    fun isInsideFence(markdown: String): Boolean {
+        var fence: String? = null
+        for (raw in markdown.split('\n')) {
+            val trimmed = raw.trimStart()
+            if (fence == null && trimmed.startsWith("```")) {
+                fence = trimmed
+                continue
+            }
+            if (fence != null && trimmed.startsWith(fence)) fence = null
+        }
+        return fence != null
+    }
+
+    private fun isRule(line: String): Boolean {
+        val trimmed = line.trim()
+        if (trimmed.length < 3) return false
+        val char = trimmed[0]
+        return (char == '-' || char == '*' || char == '_') && trimmed.all { it == char }
+    }
+
+    private fun headingLevel(line: String): Int {
+        val trimmed = line.trimStart()
+        var count = 0
+        while (count < trimmed.length && trimmed[count] == '#') count++
+        return if (count in 1..6 && count < trimmed.length && trimmed[count] == ' ') count else 0
+    }
+
+    private fun isBullet(line: String): Boolean {
+        val trimmed = line.trimStart()
+        if (trimmed.length < 2) return false
+        if (trimmed[0] != '-' && trimmed[0] != '*' && trimmed[0] != '+') return false
+        return trimmed[1] == ' '
+    }
+
+    private fun isNumbered(line: String): Boolean {
+        val trimmed = line.trimStart()
+        var index = 0
+        while (index < trimmed.length && trimmed[index].isDigit()) index++
+        return index > 0 && index + 1 < trimmed.length && trimmed[index] == '.' && trimmed[index + 1] == ' '
+    }
+
+    private fun taskState(text: String): Boolean? = when {
+        text.startsWith("[ ] ") -> false
+        text.startsWith("[x] ") || text.startsWith("[X] ") -> true
+        else -> null
+    }
+
+    /**
+     * Splits [text] into inline spans: `**bold**`, `*italic*`, `~~strike~~`,
+     * `` `code` `` and bare autolinks. Unclosed markers stay literal.
+     */
+    fun spans(text: String): List<Span> {
+        if (text.isEmpty()) return emptyList()
+        val out = ArrayList<Span>()
+        val plain = StringBuilder()
+        var index = 0
+        fun flush() {
+            if (plain.isNotEmpty()) {
+                out.add(Span.Plain(plain.toString()))
+                plain.clear()
+            }
+        }
+        while (index < text.length) {
+            val rest = text.length - index
+            val c = text[index]
+            if (c == '`') {
+                val close = text.indexOf('`', index + 1)
+                if (close > index + 1) {
+                    flush()
+                    out.add(Span.InlineCode(text.substring(index + 1, close)))
+                    index = close + 1
+                    continue
+                }
+            }
+            if (rest >= 4 && text.startsWith("**", index)) {
+                val close = text.indexOf("**", index + 2)
+                if (close > index + 2) {
+                    flush()
+                    out.add(Span.Bold(text.substring(index + 2, close)))
+                    index = close + 2
+                    continue
+                }
+            }
+            if (rest >= 2 && text.startsWith("~~", index)) {
+                val close = text.indexOf("~~", index + 2)
+                if (close > index + 2) {
+                    flush()
+                    out.add(Span.Strike(text.substring(index + 2, close)))
+                    index = close + 2
+                    continue
+                }
+            }
+            if (c == '*' && rest >= 2 && text[index + 1] != ' ') {
+                val close = text.indexOf('*', index + 1)
+                if (close > index + 1) {
+                    flush()
+                    out.add(Span.Italic(text.substring(index + 1, close)))
+                    index = close + 1
+                    continue
+                }
+            }
+            if (c == 'h' || c == 'H') {
+                val link = matchUrl(text, index)
+                if (link != null) {
+                    flush()
+                    out.add(link)
+                    index += link.label.length + link.url.length
+                    continue
+                }
+            }
+            plain.append(c)
+            index++
+        }
+        flush()
+        return out
+    }
+
+    /** Matches a bare `https://…` or `http://…` autolink at [index]. */
+    private fun matchUrl(text: String, index: Int): Span.Link? {
+        val prefix = if (text.startsWith("https://", index)) "https://" else
+            if (text.startsWith("http://", index)) "http://" else return null
+        var end = index + prefix.length
+        while (end < text.length && !text[end].isWhitespace() && text[end] !in "<>\"'") end++
+        if (end <= index + prefix.length) return null
+        val url = text.substring(index, end)
+        // Trailing sentence punctuation is not part of the link.
+        val cleaned = url.trimEnd('.', ',', '!', '?', ')', ']', ';')
+        if (cleaned.length <= prefix.length) return null
+        return Span.Link(url = cleaned, label = cleaned)
+    }
+}
