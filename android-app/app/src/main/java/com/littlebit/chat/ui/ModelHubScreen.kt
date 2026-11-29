@@ -473,8 +473,8 @@ fun ModelHubScreen(
                 for (tier in ModelsCatalog.TIER_ORDER) {
                     val group = catalog.filter {
                         val matchesCrisp = when (crispFilter) {
-                            "3B–4B Fast" -> it.sizeGB <= 4.5 && it.tier != "Image"
-                            "8B Heavy" -> it.sizeGB > 4.5 && it.tier != "Image"
+                            "3B–4B Fast" -> it.tier == "Compact" || it.tier == "0.55-Bit (LittleBit)"
+                            "8B Heavy" -> it.tier == "8B spotlight" || it.tier == "Large 2-bit"
                             "Vision" -> it.tier == "Image"
                             else -> true
                         }

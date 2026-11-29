@@ -333,9 +333,9 @@ fun MarkdownText(
     val codeBg = MaterialTheme.colorScheme.surfaceVariant
     Column(modifier = modifier, verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
         for ((index, block) in blocks.withIndex()) {
-            // Stable key: finished blocks keep their slot while the last block
-            // grows, so only that block is re-measured per streamed token.
-            key(index, block) { RenderBlock(block, color, codeBg) }
+            // Key by position, not content: the growing tail must keep its
+            // composition slot so a table's horizontal scroll is not reset.
+            key(index) { RenderBlock(block, color, codeBg) }
         }
     }
 }

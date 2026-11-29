@@ -29,6 +29,12 @@ std::atomic<int> phase{PHASE_IDLE};
 // emits loading callbacks again; those must never rewind a run that already
 // sampled or decoded.
 std::atomic<int> phase_floor{PHASE_IDLE};
+// Phase of the current attempt, separate from the monotonic display phase.
+// A CPU retry starts at LOADING even when the failed GPU attempt reached VAE.
+std::atomic<int> attempt_phase{PHASE_IDLE};
+std::atomic<int> sampling_step{0};
+std::atomic<int> tile_step{0};
+std::atomic<int> tile_total{0};
 std::atomic<int> step{0};
 std::atomic<int> total{0};
 std::atomic<int> requested{0};
@@ -92,9 +98,10 @@ std::string label() {
             return "Step " + std::to_string(shown) + " / " + std::to_string(denom);
         }
         case PHASE_VAE:
-            // At decode entry the sampler leaves step == total == requested.
-            // That one snapshot is not a tile count; later tile callbacks are.
-            if (tt > 0 && tt <= 256 && !(st == tt && tt == rq)) {
+            // Only decode callbacks from the current attempt are tiles. A
+            // retry's sampler callbacks keep the phase floor at VAE but must
+            // not be labeled as tile progress.
+            if (attempt_phase.load() == PHASE_VAE && tt > 0 && tt <= 256 && !(st == tt && tt == rq)) {
                 const int shown = st < 0 ? 0 : (st > tt ? tt : st);
                 return "Decoding VAE… " + std::to_string(shown) + "/" + std::to_string(tt);
             }
@@ -107,33 +114,39 @@ std::string label() {
 }
 
 void progress(int n, int all, float, void *) {
-    const int current_phase = phase_floor.load();
+    const int current_attempt = attempt_phase.load();
     const int rq = requested.load();
-    if (current_phase == PHASE_VAE) {
+    if (current_attempt == PHASE_VAE) {
         // VAE tiling has its own denominator. Keep the decode phase and expose
         // its tile count, but never treat the loader's 686-tensor denominator
         // as tile progress.
         if (all > 0 && all <= 256 && !(n == all && all == rq)) {
-            step.store(n);
+            tile_step.store(n);
+            tile_total.store(all);
+            step.store(tile_step.load());
             total.store(all);
         }
         phase.store(PHASE_VAE);
         return;
     }
     if (sampling_started.load() && samplerDenominator(all, rq)) {
-        step.store(n);
+        // Keep the highest sampling step across a GPU -> CPU retry. A retry
+        // starts at step 1, but the UI must not rewind to it.
+        int prior = sampling_step.load();
+        while (n > prior && !sampling_step.compare_exchange_weak(prior, n)) {}
+        step.store(std::max(sampling_step.load(), n));
         total.store(all);
-        advancePhase(n >= all ? PHASE_VAE : PHASE_SAMPLING);
+        const bool decode = n >= all;
+        attempt_phase.store(decode ? PHASE_VAE : PHASE_SAMPLING);
+        advancePhase(decode ? PHASE_VAE : PHASE_SAMPLING);
         return;
     }
     // A lazy tensor load can run during the first diffusion pass. Once this
-    // render reached sampling, a retry or lazy load must not rewind progress.
-    if (current_phase >= PHASE_SAMPLING) {
-        phase.store(current_phase);
-        return;
-    }
+    // attempt reached sampling, a lazy load must not rewind its label.
+    if (current_attempt >= PHASE_SAMPLING) return;
     step.store(n);
     total.store(all);
+    attempt_phase.store(PHASE_LOADING);
     advancePhase(PHASE_LOADING);
 }
 
@@ -258,6 +271,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_littlebit_chat_studio_SdNative_prepar
     requested.store(0);
     phase.store(PHASE_LOADING);
     phase_floor.store(PHASE_LOADING);
+    attempt_phase.store(PHASE_LOADING);
+    sampling_step.store(0);
+    tile_step.store(0);
+    tile_total.store(0);
     set_last_error("");
 }
 
@@ -394,19 +411,29 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
         // sampler steps. Track that effective denominator explicitly so the
         // loader cannot relabel the whole edit as "Loading weights…".
         const float bounded_strength = std::max(0.f, std::min(1.f, strength));
-        const int effective_steps = has_init_image
+        // Qwen image edits pass the photo as ref_images, not init_image, so the
+        // sampler does not apply its img2img reduction for that path.
+        const int effective_steps = (has_init_image && !qwen)
             ? std::max(1, static_cast<int>(static_cast<float>(want) * bounded_strength))
             : want;
         requested.store(effective_steps);
         step.store(0); total.store(effective_steps);
         phase.store(PHASE_LOADING);
         phase_floor.store(PHASE_LOADING);
+        attempt_phase.store(PHASE_LOADING);
+        sampling_step.store(0);
+        tile_step.store(0);
+        tile_total.store(0);
         sampling_started.store(false);
         sd_set_log_callback(log_callback, nullptr);
         sd_set_progress_callback(progress, nullptr);
 
         const int attempts = preferCpu ? 1 : 2;
         for(int attempt=0; attempt<attempts && !cancelled.load(); ++attempt) {
+            // Each attempt classifies loader/sampler callbacks independently,
+            // while phase_floor keeps the displayed phase monotonic.
+            attempt_phase.store(PHASE_LOADING);
+            sampling_started.store(false);
             const std::string backend = (preferCpu || attempt) ? "CPU" : "GPU";
             if(backend == "CPU") c.backend="CPU";
             const std::string key = context_key(paths, taesd, w, h, backend);

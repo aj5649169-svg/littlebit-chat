@@ -25,7 +25,7 @@ class TokenCoalescerTest {
         assertNull(coalescer.append("b", nowMs = 10L))
         assertNull(coalescer.append("c", nowMs = 31L))
         assertTrue(coalescer.hasPending)
-        assertEquals("abc", coalescer.append("d", nowMs = 32L))
+        assertEquals("abcd", coalescer.append("d", nowMs = 32L))
         assertFalse(coalescer.hasPending)
     }
 

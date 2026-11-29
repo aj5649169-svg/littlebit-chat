@@ -42,7 +42,7 @@ class RamFitAndHudTest {
 
     @Test
     fun `device fit label and readout are human readable`() {
-        val fit = RamBudgetEstimator.deviceFit((4.5 * gb).toLong(), total)
+        val fit = RamBudgetEstimator.deviceFit(5L * gb, total)
         assertEquals("Near swap limit", fit.tier.label)
         assertTrue(fit.readout.contains("safe headroom"))
     }

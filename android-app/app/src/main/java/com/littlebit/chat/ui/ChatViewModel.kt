@@ -474,8 +474,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     val sortedSessions get() = sessions.sortedWith(compareByDescending<ChatSession> { it.pinned }.thenByDescending { it.updatedAt })
     val isCurrentSessionPersisted: Boolean get() = currentSession?.let { store.isPersisted(it.id) } ?: false
 
-    /** History rows only; an unsaved draft is not a conversation. */
-    fun isSessionPersisted(id: String): Boolean = store.isPersisted(id)
     fun rename(id: String, name: String) {
         if (name.isBlank()) return
         val target = sessions.find { it.id == id } ?: currentSession?.takeIf { it.id == id } ?: return

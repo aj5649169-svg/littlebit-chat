@@ -396,9 +396,9 @@ private fun DrawerContent(
     var contentMatches by remember { mutableStateOf(emptySet<String>()) }
     var moreTools by rememberSaveable { mutableStateOf(false) }
     var showAllChats by rememberSaveable { mutableStateOf(false) }
-    // A draft that has never been persisted is not history. Filtering it here
-    // is what removes the ghost "New chat" rows from every fresh launch.
-    val sessions = vm.sortedSessions.filter { vm.isSessionPersisted(it.id) }
+    // The store already keeps an unsaved draft out of this collection, so no
+    // ghost "New chat" row can reach the history list.
+    val sessions = vm.sortedSessions
     val sessionVersion = sessions.joinToString("\u0000") { session ->
         "${session.id}\u0001${session.updatedAt}\u0001${session.title}"
     }

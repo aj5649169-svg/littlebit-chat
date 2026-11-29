@@ -65,9 +65,11 @@ object ImageProgress {
      * starts at `steps * strength`, so its sampler callback has a smaller
      * denominator than the original request.
      */
-    fun effectiveSteps(steps: Int, hasInitImage: Boolean, strength: Float): Int {
+    fun effectiveSteps(steps: Int, hasInitImage: Boolean, strength: Float, qwen: Boolean = false): Int {
         val requested = steps.coerceAtLeast(1)
-        if (!hasInitImage) return requested
+        // Qwen image edits use ref_images, not init_image, so the sampler
+        // keeps the full step count for that path.
+        if (!hasInitImage || qwen) return requested
         val scaled = (requested * strength.coerceIn(0f, 1f)).toInt()
         return scaled.coerceAtLeast(1)
     }

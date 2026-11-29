@@ -39,6 +39,7 @@ class ImageProgressTest {
         assertEquals(15, ImageProgress.effectiveSteps(steps = 20, hasInitImage = true, strength = .75f))
         assertEquals(1, ImageProgress.effectiveSteps(steps = 20, hasInitImage = true, strength = .01f))
         assertEquals(20, ImageProgress.effectiveSteps(steps = 20, hasInitImage = false, strength = .75f))
+        assertEquals(20, ImageProgress.effectiveSteps(steps = 20, hasInitImage = true, strength = .75f, qwen = true))
     }
 
     @Test fun `img2img sampling is distinct from weight loading`() {
