@@ -15,10 +15,10 @@
 - **Root cause:** `formatPrompt` trimmed history strictly by turn count and then asserted `size in 1..(capacity - 4)`. One large paste, a lorebook injection or the 512-token tight-RAM cap therefore produced a raw "exceeds the loaded context" exception, and the composer showed nothing. The reserved headroom was also `min(128, capacity / 8)` = 64 tokens at a 512-token window, which can leave no room for the first decoded token.
 - **Fix:**
   - New pure-Kotlin `data/PromptBudget.kt` — `MAX_REPLY_HEADROOM:18`, `TRUNCATION_MARKER:21`, `replyHeadroom():31 = min(256, contextSize / 4)`, `promptBudget():40 = contextSize − headroom`.
-  - `ui/ChatViewModel.kt:2274` measures the assembled prompt against that budget inside the drop loop; the oldest non-pinned turns are dropped until it fits.
+  - `ui/ChatViewModel.kt:2322` measures the assembled prompt against that budget inside the drop loop; the oldest non-pinned turns are dropped until it fits.
   - When nothing older is left to drop, `fitUserTurn():2355` binary-searches the longest prefix that fits and appends `[...truncated to fit context window]` instead of throwing.
-  - A non-fatal inline notice is published to `contextNotice` (`ui/ChatViewModel.kt:2289`) and rendered as a dismissible pill above the transcript (`ui/ChatScreen.kt:405`).
-- **Evidence:** `data/PromptBudget.kt:18`, `:21`, `:31`, `:40`, `ui/ChatViewModel.kt:2274`, `:2289`, `:2355`, `ui/ChatScreen.kt:405`.
+  - A non-fatal inline notice is published to `contextNotice` (`ui/ChatViewModel.kt:2337`) and rendered as a dismissible pill above the transcript (`ui/ChatScreen.kt:409`).
+- **Evidence:** `data/PromptBudget.kt:18`, `:21`, `:31`, `:40`, `ui/ChatViewModel.kt:2322`, `:2337`, `:2403`, `ui/ChatScreen.kt:409`.
 - **Acceptance:** `test/java/com/littlebit/chat/PromptBudgetTest.kt` — `the 512 token cap keeps enough room for a real answer`, `a normal window is the window minus 256`, `an unknown capacity never truncates`.
 
 ---
@@ -29,9 +29,9 @@
 - **Fix:**
   - `data/ChatSummary.kt:34` `SUMMARY_INPUT_FRACTION = 0.7f`; `inputBudget():43` caps the request at 70 % of the window (floor 64 tokens).
   - `data/ChatSummary.kt:58` `fitTurnsToBudget()` greedily adds newest-first turns while the *measured* prompt fits, and cuts a single oversized turn down to its longest fitting prefix plus `TRUNCATION_MARKER` instead of dropping it.
-  - `ui/ChatViewModel.kt:1968` runs that selection on the inference thread under `engineMutex`, using `engine.promptSize` as the token meter (native tokenizer calls never touch the UI thread).
-  - Failure is now visible: `ui/ChatViewModel.kt:2003` and `:2010` set `COMPACTION_FAILED` ("Context compaction failed — older turns were preserved."), and a successful fold posts how many turns were folded.
-- **Evidence:** `data/ChatSummary.kt:34`, `:43`, `:58`, `ui/ChatViewModel.kt:1968`, `:1979`, `:2003`, `:2010`.
+  - `ui/ChatViewModel.kt:2016` runs that selection on the inference thread under `engineMutex`, using `engine.promptSize` as the token meter (native tokenizer calls never touch the UI thread).
+  - Failure is now visible: `ui/ChatViewModel.kt:2051` and `:2058` set `COMPACTION_FAILED` ("Context compaction failed — older turns were preserved."), and a successful fold posts how many turns were folded.
+- **Evidence:** `data/ChatSummary.kt:34`, `:43`, `:58`, `ui/ChatViewModel.kt:2016`, `:2027`, `:2051`, `:2058`.
 
 ---
 
@@ -39,21 +39,21 @@
 - **Status:** `[x]`
 - **Root cause:** `summarizeChat` returned silently at its `!isLoaded` guard, and `maybeSummarize()` simply did nothing when the model had been unloaded in the background.
 - **Fix:**
-  - Manual compaction with no model now reports through the pure `ChatSummary.compactionBlocker` (`data/ChatSummary.kt:55`), whose `NO_MODEL_MESSAGE` (`:43`) is wired at `ui/ChatViewModel.kt:1938` and aliased as `NO_MODEL_FOR_SUMMARY` (`:2184`) for the in-flight check; a running fold, a busy engine and a too-short chat each report too.
-  - Deferred auto-compaction is recorded per session in a snapshot-backed set, surfaced through `compactionDeferred` (`ui/ChatViewModel.kt:413`), and explained by an inline notice (`maybeSummarize():2163`).
-  - The chat sheet's "Summarize conversation now" is now tappable whenever there are ≥ 4 messages and explains itself when no model is loaded (`ui/ChatScreen.kt:1546`), instead of being disabled into silence.
-- **Evidence:** `data/ChatSummary.kt:43`, `:55`, `ui/ChatViewModel.kt:1938`, `:2184`, `:413`, `:2163`, `ui/ChatScreen.kt:1546`.
+  - Manual compaction with no model now reports through the pure `ChatSummary.compactionBlocker` (`data/ChatSummary.kt:55`), whose `NO_MODEL_MESSAGE` (`:43`) is wired at `ui/ChatViewModel.kt:1990` and aliased as `NO_MODEL_FOR_SUMMARY` (`:2232`) for the in-flight check; a running fold, a busy engine and a too-short chat each report too.
+  - Deferred auto-compaction is recorded per session in a snapshot-backed set, surfaced through `compactionDeferred` (`ui/ChatViewModel.kt:441`), and explained by an inline notice (`maybeSummarize():2163`).
+  - The chat sheet's "Summarize conversation now" is now tappable whenever there are ≥ 4 messages and explains itself when no model is loaded (`ui/ChatScreen.kt:1550`), instead of being disabled into silence.
+- **Evidence:** `data/ChatSummary.kt:43`, `:55`, `ui/ChatViewModel.kt:1990`, `:2232`, `:441`, `:2211`, `ui/ChatScreen.kt:1550`.
 
 ---
 
 ## CTX-04 — Cancellable Compaction, Visible Progress & Easy Access
 - **Status:** `[x]`
 - **Fix:**
-  - `ui/ChatViewModel.kt:2028` `cancelCompaction()` signals `engine.stop()` (the native call is blocking), cancels the fold coroutine, clears `summarizing`/`summaryJob` immediately and posts "Compaction cancelled — older turns were preserved.".
-  - The fold is now an explicit row with a `48.dp` **Cancel**: `ui/ChatScreen.kt:442` (progress, label, Cancel) driven by `isSummarizing` (`ui/ChatViewModel.kt:404`).
-  - A one-tap **Compact chat** appears at ≥ 60 % usage via `canCompactNow` (`ui/ChatViewModel.kt:2159`) in the context notice pill (`ui/ChatScreen.kt:405`), in addition to the Settings entry.
+  - `ui/ChatViewModel.kt:2076` `cancelCompaction()` signals `engine.stop()` (the native call is blocking), cancels the fold coroutine, clears `summarizing`/`summaryJob` immediately and posts "Compaction cancelled — older turns were preserved.".
+  - The fold is now an explicit row with a `48.dp` **Cancel**: `ui/ChatScreen.kt:446` (progress, label, Cancel) driven by `isSummarizing` (`ui/ChatViewModel.kt:432`).
+  - A one-tap **Compact chat** appears at ≥ 60 % usage via `canCompactNow` (`ui/ChatViewModel.kt:2207`) in the context notice pill (`ui/ChatScreen.kt:409`), in addition to the Settings entry.
   - A cancelled fold cannot be persisted afterwards: the write is guarded by `if (summarizing && store.setSummary(...))`.
-- **Evidence:** `ui/ChatViewModel.kt:2028`, `:404`, `:2159`, `ui/ChatScreen.kt:405`, `:442`.
+- **Evidence:** `ui/ChatViewModel.kt:2076`, `:432`, `:2207`, `ui/ChatScreen.kt:409`, `:446`.
 
 ---
 
@@ -65,3 +65,23 @@
 - **Acceptance:** JUnit 4, no Android/Robolectric; run by CI `:app:testOfflineReleaseUnitTest` / `:app:testStandardReleaseUnitTest`.
 - **Evidence:** `test/java/com/littlebit/chat/ChatSummaryTest.kt:117`, `:130`, `:142`, `:169` (CTX-03: no-model refusal, already-running refusal, busy-engine refusal), `test/java/com/littlebit/chat/PromptBudgetTest.kt:1`.
 - **Known limit (stated, not skipped):** "cancel state reset" is ViewModel state (`summarizing`, `summaryJob`), so it has no JVM-testable surface outside Robolectric, which this repo does not use. What *is* proven purely is the branch that reset must clear: `ChatSummary.ALREADY_RUNNING_MESSAGE` is returned whenever `summarizing` is still true (`ChatSummaryTest.kt:177`), so a cancel that failed to clear the flag is caught by that assertion instead of shipping as a silent stuck row.
+
+---
+
+## Verification — this audit pass (static only; CI confirmation **pending**)
+
+- Line anchors in this ledger were recomputed against the current tree after the build fix
+  shifted `ui/ChatScreen.kt`/`ui/ChatViewModel.kt`. CTX-03's no-model refusal now points at
+  the single `ChatSummary.compactionBlocker` call (`ui/ChatViewModel.kt:1990`) instead of the
+  three bare `return`s it replaced.
+- Re-read against the code: 70 % summary input budget (`data/ChatSummary.kt:43`),
+  newest-first fitting with single-turn truncation (`:82`), the assembled-prompt drop loop
+  (`ui/ChatViewModel.kt:2322`), `contextNotice` publishing (`:2337`) and its dismissible pill
+  (`ui/ChatScreen.kt:409`), deferred-compaction tracking (`ui/ChatViewModel.kt:441`),
+  `cancelCompaction` (`:2076`, notice `:2082`), and the `ALREADY_RUNNING_MESSAGE` branch.
+- JVM tests: `ChatSummaryTest` (9 cases), `PromptBudgetTest` (6) and the three
+  `compactionBlocker` cases were re-derived by hand; the 512-token headroom (128 → 384
+  budget), `0.7f` boundary (`358`/`716`/`2867`) and the `length ≤ 40` truncation case all
+  match the implementation exactly.
+- **Not verified here:** a real fold against a loaded model, and Cancel mid-generation, need
+  a device run.

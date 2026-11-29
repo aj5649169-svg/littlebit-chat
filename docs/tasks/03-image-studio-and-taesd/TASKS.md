@@ -14,12 +14,33 @@
 - **Status:** `[x]`
 - **Root cause (Kotlin side):** the stage that ignores `sd_cancel_generation` is a *blocking* native call that owns `engineMutex`, so `cancelImage()` only flipped the atomic flag and returned. When the native step itself hung, `renderImage`'s `finally` never ran: `studioBusy` stayed `true`, `studioState.cancelling` stayed `true`, and the top-bar badge kept rendering `${progressFraction * 100}%`. Nothing could release it short of force-closing the app.
 - **Fix (Kotlin UI recovery + retry safety):**
-  - `ui/ChatViewModel.kt:424` `cancelImage()` keeps signalling `SdNative.cancel()` **and** arms a bounded watchdog (`ui/ChatViewModel.kt:438`, `CANCEL_RELEASE_TIMEOUT_MS = 6s` at `:2198`).
+  - `ui/ChatViewModel.kt:452` `cancelImage()` keeps signalling `SdNative.cancel()` **and** arms a bounded watchdog (`ui/ChatViewModel.kt:466`, `CANCEL_RELEASE_TIMEOUT_MS = 6s` at `:2246`).
   - On timeout it clears `cancelling`, `progress`, `progressFraction`, sets `studioBusy = false` (which clears the top-bar `40%` badge) and sets the inline notice at `ui/ChatViewModel.kt:445`.
-  - Retry is safe by construction: `renderImage()` launches on the single inference dispatcher and takes `engineMutex`, so a new render **queues** behind the stuck native step instead of overlapping it; the watchdog's own job is cancelled on any normal exit (`cancelWatchdog?.cancel()` in the render `finally`).
+  - Retry is safe by construction: `renderImage()` runs on the dedicated `imageThread` and a `studioStuck` guard refuses a new render while the abandoned native call is still inside `sd_ctx`, so two native renders never overlap; the watchdog's own job is cancelled on any normal exit (`cancelWatchdog?.cancel()` in the render `finally`).
   - The "Stopping…" strings at `studio/ImageStudio.kt:912`/`:937` are now transient because the `cancelling` flag they read is guaranteed to be cleared.
 - **Native half (requirement 1).** The JNI already forwards the request to stable-diffusion.cpp's own abort path — `Java_com_littlebit_chat_studio_SdNative_cancel` sets the atomic and calls `cancel_active()` → `sd_cancel_generation(active, SD_CANCEL_ALL)` (`image-runtime/src/main/cpp/sd_jni.cpp:269`, `:290-294`), and `unload` does the same (`:298`). What was missing is the *per-hook* re-arm the folder asks for: the step/tile progress callback only recorded counters, so a cancel that the running step consumed could be missed for the rest of the render. `progress()` now re-arms cancellation at every step/tile hook (`:118-127`, guard at `:124`) by re-issuing `sd_cancel_generation` while the atomic is set. It is deliberately gated on `attempt_phase >= PHASE_SAMPLING` so a loader callback that fires before `set_active()` can never touch a stale context, and the work it does is a pointer read plus a flag write — it never waits for a sampling step.
-- **Evidence:** `ui/ChatViewModel.kt:424`, `:438`, `:445`, `:2198`, `studio/ImageStudio.kt:912`, `:937`, `image-runtime/src/main/cpp/sd_jni.cpp:118`, `:124`, `:269`, `:290`.
+- **Evidence:** `ui/ChatViewModel.kt:452`, `:466`, `:477`, `:2246`, `studio/ImageStudio.kt:912`, `:937`, `image-runtime/src/main/cpp/sd_jni.cpp:118`, `:124`, `:269`, `:290`.
+- **Second pass (this audit) — the part the first pass only half-did:**
+  - *The render no longer holds the chat engine.* `renderImage` used to launch on the
+    shared `inference` thread and take `engineMutex`, so a wedged SD step also silenced
+    Send, model loads and unloads — the STAB-00 "nothing happens" failure, in the image
+    path. It now runs on its own single thread, `imageThread`
+    (`ui/ChatViewModel.kt:119`), and takes `engineMutex` only for the brief
+    `releaseModel()` preamble (`:571`); the blocking `render()` call sits outside it
+    (`:579`). llama.cpp and stable-diffusion.cpp share no native state.
+  - *A timeout can no longer overlap native work.* The watchdog sets `studioStuck`
+    (`ui/ChatViewModel.kt:407`, `:475`) and a new render is refused with an explanation
+    while it is set (`:530`), so two `sd_ctx` operations cannot run at once. The flag
+    clears when the stuck call finally exits (`:618-623`).
+  - *A late result cannot land.* Every run takes a token (`:549`) and only the current
+    token may publish the bitmap or an error (`:580`), so an abandoned render that
+    returns minutes later cannot overwrite the studio.
+  - *Recovery is attempted automatically:* the watchdog also fires `SdNative.unload()`
+    off the UI thread (`:478-481`), which only signals and defers the free.
+  - **Remaining, stated limit:** a driver-wedged step still cannot be *preempted* from
+    Kotlin — no Java thread may kill a native call, and `third_party/` is read-only. What
+    is now guaranteed is the bounded, honest behaviour the folder asked for: the UI comes
+    back, chat keeps working, and no second native render overlaps the stuck one.
 - **Honest scope on "hanging on Step 1":** the native fixes above make Cancel act at the next hook and never strand the UI, but a truly wedged Vulkan driver step (no more callbacks at all) can only be resolved inside upstream `stable-diffusion.cpp`, and the pinned `third_party/` submodule is read-only under `AGENTS.md` §3. That is why the Kotlin watchdog exists as the bounded guarantee: the user always gets the UI back, and the next attempt queues behind the stuck call instead of overlapping it.
 
 ---
@@ -57,3 +78,21 @@
   - `studio/TaesdModel.kt:180` `TAESD_DECODER = Regex("^(?:taesd\\.)?decoder\\.(?:layers\\.)?\\d+\\.")` and the SafeTensors header validation it feeds are intact.
   - Existing JVM coverage: `test/java/com/littlebit/chat/TaesdModelTest.kt` and `TaesdGuardTest.kt` (both untouched).
 - **Evidence:** `studio/TaesdModel.kt:27`, `:35`, `:180`.
+
+---
+
+## Verification — this audit pass (static only; CI confirmation **pending**)
+
+- Line anchors for `ui/ChatViewModel.kt` recomputed after this pass's IMG-00 changes; the
+  watchdog notice now sits at `:477` and the whole IMG-00 block at `:407-481`, `:530`,
+  `:549-580`, `:618-623`.
+- IMG-02 re-read: the mask canvas takes `awaitFirstDown(…, pass = PointerEventPass.Initial)`
+  and consumes every change in the Initial pass (`studio/ImageStudio.kt:487-520`), and the
+  page scroll is disabled while `st.painting` (`:280`).
+- IMG-03 re-read: mask alpha is composited into the same `IntArray` that becomes the output
+  (`studio/ImageInputs.kt:210-216`); the RGB payload passed to `SdNative.render`
+  (`:196-209`, declared `studio/SdNative.kt:14`) is byte-identical in shape and order.
+- IMG-04 unchanged: `studio/TaesdModel.kt:35` URL, `:180` decoder regex, and the untouched
+  `TaesdModelTest`/`TaesdGuardTest`.
+- **Not verified here:** a real render on the Mali device (Step-1 hang, cancel latency,
+  TAESD decode) — device tests listed in the PR report.

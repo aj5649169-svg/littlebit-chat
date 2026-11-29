@@ -63,7 +63,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -366,9 +365,13 @@ fun ChatScreen(
                         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                         touchingList = true
                         try {
-                            do {
+                            // Kotlin does not carry a `do`-body declaration into
+                            // its `while` condition, so the loop is an explicit
+                            // break instead of a do/while.
+                            while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Final)
-                            } while (event.changes.any { it.pressed })
+                                if (event.changes.none { it.pressed }) break
+                            }
                         } finally {
                             touchingList = false
                         }
@@ -1138,13 +1141,6 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.attach(uri)
     }
-    // FEAT-05: the system photo picker needs no storage permission.
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) vm.attachVisionImage(uri)
-    }
-    val projectorPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.importVisionProjector(uri)
-    }
     val sheetState = rememberModalBottomSheetState()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -1181,47 +1177,6 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
                 },
                 trailingIcon = { Icon(Icons.Default.Close, "Remove attachment") },
             )
-        }
-        // FEAT-05: the photo waiting for the next send, removable like any chip.
-        AnimatedVisibility(vm.visionImage != null) {
-            InputChip(
-                selected = true,
-                onClick = vm::clearVisionImage,
-                modifier = Modifier.padding(horizontal = 16.dp),
-                label = {
-                    Column {
-                        Text(
-                            vm.visionImageName ?: "Photo",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            "Sent with this message · vision",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                },
-                trailingIcon = { Icon(Icons.Default.Close, "Remove photo") },
-            )
-        }
-        if (vm.visionImageError != null || vm.visionProjectorError != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    vm.visionImageError ?: vm.visionProjectorError.orEmpty(),
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                TonalPillButton(text = "Dismiss", onClick = vm::dismissVisionError)
-            }
         }
         if (vm.preWarming) {
             Row(
@@ -1421,32 +1376,6 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
                     IconButton(onClick = { showSheet = true }) {
                         Icon(Icons.Default.Add, contentDescription = "Attachments and prompt tools")
                     }
-                    // FEAT-05: one photo per turn, only once the mmproj is bound.
-                    IconButton(
-                        onClick = {
-                            buzz()
-                            if (vm.visionReady) {
-                                photoPicker.launch(
-                                    androidx.activity.result.PickVisualMediaRequest(
-                                        ActivityResultContracts.PickVisualMedia.ImageOnly,
-                                    ),
-                                )
-                            } else {
-                                vm.reportVisionNeedsProjector()
-                            }
-                        },
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            Icons.Default.Image,
-                            contentDescription = if (vm.visionReady) "Attach a photo" else "Photo needs a vision projector",
-                            tint = if (vm.visionReady) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                            },
-                        )
-                    }
                     Surface(
                         onClick = { buzz(); vm.updateFastMode(!vm.fastMode) },
                         shape = RoundedCornerShape(16.dp),
@@ -1604,32 +1533,6 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
                     subtitle = "TXT, MD, JSON, CSV, Kotlin, Python, C++, log",
                     enabled = !vm.busy,
                 ) { showSheet = false; picker.launch(arrayOf("*/*")) }
-                // FEAT-05: the projector is a one-time stage; the photo is per turn.
-                SheetActionRow(
-                    icon = Icons.Default.Image,
-                    title = "Attach a photo (vision)",
-                    subtitle = when {
-                        vm.visionProjectorName != null -> "Projector ready · ${vm.visionProjectorName}"
-                        vm.visionReady -> "Projector ready"
-                        else -> "Stage an mmproj first — tap Vision projector"
-                    },
-                    enabled = !vm.busy && vm.visionReady,
-                ) {
-                    showSheet = false
-                    photoPicker.launch(
-                        androidx.activity.result.PickVisualMediaRequest(
-                            ActivityResultContracts.PickVisualMedia.ImageOnly,
-                        ),
-                    )
-                }
-                SheetActionRow(
-                    icon = Icons.Default.Add,
-                    title = "Vision projector (mmproj)",
-                    subtitle = vm.visionProjectorError
-                        ?: vm.visionProjectorName?.let { "Loaded · $it" }
-                        ?: "The image encoder that matches your model",
-                    enabled = !vm.busy,
-                ) { showSheet = false; projectorPicker.launch(arrayOf("*/*")) }
                 SheetActionRow(
                     icon = Icons.Default.Edit,
                     title = "Author’s Note",

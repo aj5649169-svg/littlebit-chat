@@ -31,9 +31,6 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
 
     @Volatile private var handle: Long = 0
 
-    /** FEAT-05: true while an mmproj is bound to [handle]. */
-    @Volatile private var mmprojReady = false
-
     /**
      * Observable loaded flag for the UI layer.
      *
@@ -184,61 +181,11 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
         val h = handle
         if (h != 0L) {
             clearDraft()
-            // nativeUnload frees the projector with the model.
-            mmprojReady = false
             LlamaJni.nativeUnload(h)
             handle = 0L
             _loaded.value = false
         }
     }
-
-    // ----------------------------------------------------------------------
-    // FEAT-05: vision projector (mmproj)
-    // ----------------------------------------------------------------------
-
-    /** True when a projector that matches the loaded model is ready. */
-    val visionReady: Boolean get() = handle != 0L && mmprojReady
-
-    /** The marker the projector expects in the prompt text. */
-    fun visionMarker(): String = LlamaJni.nativeMediaMarker()
-
-    /**
-     * Binds [path] to the loaded text model. Returns null on success, otherwise
-     * a readable reason (wrong projector for this model, unsupported vision).
-     */
-    @Synchronized fun loadVisionProjector(path: String): String? {
-        requireReady()
-        val h = handle
-        check(h != 0L) { "Load a text model before its vision projector." }
-        val error = LlamaJni.nativeLoadMmproj(h, path)
-        mmprojReady = error == null
-        return error
-    }
-
-    @Synchronized fun releaseVisionProjector() {
-        val h = handle
-        if (h != 0L) LlamaJni.nativeFreeMmproj(h)
-        mmprojReady = false
-    }
-
-    /** Streams a reply with one image attached to [prompt]. */
-    fun generateVision(
-        prompt: String,
-        argb: IntArray,
-        width: Int,
-        height: Int,
-        params: SamplingParams,
-        prefill: (Int, Int) -> Unit,
-        onToken: (String) -> Unit,
-    ): GenerateResult = runGeneration(
-        prompt = prompt,
-        params = params,
-        onToken = onToken,
-        prefill = prefill,
-        argb = argb,
-        imageWidth = width,
-        imageHeight = height,
-    )
 
     /** Signal the native loop to stop at the next token. Safe to call anytime. */
     @Synchronized override fun stop() {
@@ -278,9 +225,6 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
         params: SamplingParams,
         onToken: (String) -> Unit,
         prefill: (Int, Int) -> Unit = { _, _ -> },
-        argb: IntArray? = null,
-        imageWidth: Int = 0,
-        imageHeight: Int = 0,
     ): GenerateResult {
         requireReady()
         check(handle != 0L) { "No model loaded" }
@@ -309,15 +253,12 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
             }
             val stopArray = params.stopStrings.toTypedArray()
             val sampler = params.sampler.toDoubleArray()
-            val status = when {
-                prompt == null -> LlamaJni.nativeContinueGenerate(
+            val status = if (prompt == null) {
+                LlamaJni.nativeContinueGenerate(
                     handle, sampler, params.maxTokens, params.thinkingBudget, stopArray, cb,
                 )
-                argb != null -> LlamaJni.nativeVisionGenerate(
-                    handle, prompt, sampler, params.maxTokens, params.thinkingBudget, stopArray, cb,
-                    argb, imageWidth, imageHeight,
-                )
-                else -> LlamaJni.nativeGenerate(
+            } else {
+                LlamaJni.nativeGenerate(
                     handle, prompt, sampler, params.maxTokens, params.thinkingBudget, stopArray, cb,
                 )
             }
