@@ -36,7 +36,7 @@ class ChatDao(private val helper: ChatDb) {
         null,
         null,
         null,
-        null,
+        "${ChatSql.Chats.PINNED} DESC, ${ChatSql.Chats.UPDATED_AT} DESC",
     ).use { cursor ->
         val chats = ArrayList<ChatRecord>(cursor.count)
         while (cursor.moveToNext()) {

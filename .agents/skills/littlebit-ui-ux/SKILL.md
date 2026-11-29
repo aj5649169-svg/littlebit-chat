@@ -59,6 +59,14 @@ re-tint the logo, glow and active-row highlight together — never one without t
   shade.
 - Retire harsh neon mint-green as a default anywhere it appears.
 
+### Visual Craft & Component Polish Standards
+
+- **Single-line button safety:** Pill buttons, segmented controls, and action chips must never split words mid-token (`maxLines = 1`, `softWrap = false` where supported or `overflow = TextOverflow.Ellipsis` with concise labels).
+- **Strict touch targets & gutters:** Enforce `>= 48.dp` minimum touch target (`minimumInteractiveComponentSize()` or `heightIn(min = 48.dp)`) on every clickable element and `16.dp` horizontal screen gutters across all 8 screens.
+- **Zero raw unstyled text links:** Never drop unstyled clickable text links inside cards or rows; use tonal pill buttons (`#1B1E28` / `surfaceVariant` with hairline top highlight) or clean `...` overflow menus (`DropdownMenu`).
+- **Calm empty states & readable chips:** Every empty state pairs a calm, centered visual anchor with one clear next action; privacy/permission badges map raw Android `android.permission.*` names to concise human-readable chips with single-line ellipsis (never raw wrapping strings).
+- **Consistent elevation & border rhythm:** Layered cards (`#14161D` dark / `#FFFFFF` warm light) share `20.dp` corners (or `16.dp` compact rows), `1.dp` hairline borders (`0.06f` white in dark, `#E7E5E4` in light), and `12.dp` vertical spacing without drop-shadow clutter.
+
 ## 3. Motion — where TO animate
 
 | Moment | Motion |

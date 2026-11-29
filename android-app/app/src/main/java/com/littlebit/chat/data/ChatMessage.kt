@@ -83,4 +83,17 @@ data class ChatMessage(
     /** Selects one swipe, or clears the list when [index] is not stored. */
     fun withVariantAt(index: Int): ChatMessage =
         if (variants.isEmpty() || index !in variants.indices) this else copy(activeVariant = index)
+
+    /** Rewrites the active visible reply text while keeping swipe history intact. */
+    fun withEditedContent(trimmed: String): ChatMessage {
+        if (variants.isEmpty()) return copy(content = trimmed)
+        val slot = activeVariant.coerceIn(variants.indices)
+        val updatedVariants = variants.mapIndexed { idx, variant ->
+            if (idx == slot) variant.copy(content = trimmed) else variant
+        }
+        return copy(
+            content = if (slot == 0) trimmed else content,
+            variants = updatedVariants,
+        )
+    }
 }

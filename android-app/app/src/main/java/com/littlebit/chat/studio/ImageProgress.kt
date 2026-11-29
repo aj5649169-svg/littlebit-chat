@@ -139,38 +139,58 @@ object ImageProgress {
 
         private var weightsLoaded = false
         private var stepLabel: String? = null
+        private var maxFraction = 0f
 
         fun reset() {
             weightsLoaded = false
             stepLabel = null
+            maxFraction = 0f
         }
 
-        fun label(snapshot: Snapshot?): String {
-            val current = snapshot ?: return "Ready"
+        /** Returns `(label, monotonicFraction)` for one polled snapshot. */
+        fun update(snapshot: Snapshot?): Pair<String, Float> {
+            val current = snapshot ?: return "Ready" to 0f
             if (current.phase == PHASE_DONE) {
                 weightsLoaded = true
-                return "Done"
+                maxFraction = 1f
+                return "Done" to 1f
             }
             if (current.phase == PHASE_VAE) {
                 weightsLoaded = true
-                return "Decoding VAE…"
+                maxFraction = maxOf(maxFraction, 0.92f)
+                return "Decoding VAE…" to maxFraction
             }
-            if (current.phase == PHASE_IDLE) return "Ready"
+            if (current.phase == PHASE_IDLE) return "Ready" to maxFraction
             if (isSampling(current.step, current.total, current.requested)) {
                 weightsLoaded = true
-                return samplingLabel(current.step, current.total, current.requested).also { stepLabel = it }
+                val denom = (if (current.requested > 0) current.requested else current.total).coerceAtLeast(1)
+                val step = current.step.coerceIn(1, denom)
+                maxFraction = maxOf(maxFraction, 0.35f + (step.toFloat() / denom) * 0.55f)
+                return samplingLabel(current.step, current.total, current.requested)
+                    .also { stepLabel = it } to maxFraction
             }
             if (weightsFinished(current.step, current.total)) {
                 // new_sd_ctx finished loading the checkpoint.
                 weightsLoaded = true
+                maxFraction = maxOf(maxFraction, 0.32f)
             }
             if (!weightsLoaded) {
-                return if (current.phase == PHASE_SAMPLING) "Loading weights…"
+                val frac = if (current.total > 0) {
+                    (percent(current.step, current.total) / 100f) * 0.30f
+                } else {
+                    0.05f
+                }
+                maxFraction = maxOf(maxFraction, frac)
+                val text = if (current.phase == PHASE_SAMPLING) "Loading weights…"
                 else weightsLabel(current.step, current.total)
+                return text to maxFraction
             }
             // Weights are resident: a lazy load during the first diffusion pass
             // keeps the last step visible, and prompt encoding comes first.
-            return stepLabel ?: ENCODING_LABEL
+            maxFraction = maxOf(maxFraction, 0.33f)
+            return (stepLabel ?: ENCODING_LABEL) to maxFraction
         }
+
+        fun label(snapshot: Snapshot?): String = update(snapshot).first
     }
 }

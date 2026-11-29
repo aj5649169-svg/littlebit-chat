@@ -50,6 +50,9 @@ class StudioState {
     /** Phase-aware progress text from [ImageProgress]; empty when idle. */
     var progress by mutableStateOf("")
 
+    /** Monotonic 0..1 progress fraction from [ImageProgress.Tracker]. */
+    var progressFraction by mutableFloatStateOf(0f)
+
     /** True between pressing Cancel and the native call returning. */
     var cancelling by mutableStateOf(false)
 

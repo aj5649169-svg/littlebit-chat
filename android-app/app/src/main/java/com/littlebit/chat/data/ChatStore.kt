@@ -92,6 +92,10 @@ class ChatStore(
             for (record in records) {
                 val page = dao.page(record.id, beforeOrdinal = null, limit = PAGE_SIZE)
                 val total = dao.countMessages(record.id)
+                if (!DraftChatPolicy.shouldPersist(total, record.title, record.pinned)) {
+                    dao.deleteChat(record.id)
+                    continue
+                }
                 val messages = mutableStateListOf<ChatMessage>()
                 page.forEach { messages.add(ChatSql.toChatMessage(it)) }
                 sessions.add(
@@ -175,16 +179,34 @@ class ChatStore(
         replaceMessages(session, draft)
     }
 
-    @Synchronized
-    fun create(): ChatSession {
+    /** Creates an in-memory blank draft without inserting a ghost row into SQLite. */
+    fun newDraftSession(): ChatSession {
         val now = System.currentTimeMillis()
-        val session = ChatSession(
+        return ChatSession(
             id = UUID.randomUUID().toString(),
-            title = "New chat",
+            title = DraftChatPolicy.DEFAULT_DRAFT_TITLE,
             updatedAt = now,
             messages = mutableStateListOf(),
             createdAt = now,
         )
+    }
+
+    fun isPersisted(id: String): Boolean = sessions.any { it.id == id }
+
+    /** Persists [session] in SQLite and history list once it holds content or custom metadata. */
+    @Synchronized
+    fun ensurePersisted(session: ChatSession, messageCountHint: Int = session.messages.size): Boolean {
+        if (isPersisted(session.id)) return true
+        if (!DraftChatPolicy.shouldPersist(messageCountHint, session.title, session.pinned)) return false
+        dao.upsertChat(recordOf(session))
+        sessions.add(0, session)
+        sessions.sortByDescending { it.updatedAt }
+        return true
+    }
+
+    @Synchronized
+    fun create(): ChatSession {
+        val session = newDraftSession()
         dao.upsertChat(recordOf(session))
         sessions.add(0, session)
         return session
@@ -198,13 +220,15 @@ class ChatStore(
 
     @Synchronized
     fun touch(session: ChatSession) {
-        if (session.title == "New chat") {
+        if (session.title == DraftChatPolicy.DEFAULT_DRAFT_TITLE) {
             val first = session.messages.firstOrNull { it.role == "user" }?.content
             if (!first.isNullOrBlank()) {
                 session.title = first.trim().split(Regex("\\s+"), limit = 7).take(6).joinToString(" ").take(80)
             }
         }
+        if (!DraftChatPolicy.shouldPersist(session.messages.size, session.title, session.pinned)) return
         session.updatedAt = System.currentTimeMillis()
+        if (!isPersisted(session.id)) sessions.add(0, session)
         sessions.sortByDescending { it.updatedAt }
         dao.upsertChat(recordOf(session))
     }
@@ -217,6 +241,12 @@ class ChatStore(
      */
     @Synchronized
     fun replaceMessages(session: ChatSession, messages: List<ChatMessage>): List<ChatMessage> {
+        if (!isPersisted(session.id) &&
+            !DraftChatPolicy.shouldPersist(messages.size, session.title, session.pinned)
+        ) {
+            return emptyList()
+        }
+        ensurePersisted(session, messageCountHint = messages.size)
         val now = System.currentTimeMillis()
         val stamped = messages.map { message ->
             if (message.createdAt > 0L) message else message.copy(createdAt = now)

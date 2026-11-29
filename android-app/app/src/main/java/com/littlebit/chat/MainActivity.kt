@@ -2,44 +2,52 @@ package com.littlebit.chat
 
 import android.os.Bundle
 import android.os.Process
-import java.io.File
-import java.io.PrintWriter
-import java.io.StringWriter
-import kotlin.system.exitProcess
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.clickable
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Notes
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
@@ -49,23 +57,43 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.littlebit.chat.data.ChatSession
+import com.littlebit.chat.data.DraftChatPolicy
+import com.littlebit.chat.ui.AssistantsScreen
 import com.littlebit.chat.ui.ChatScreen
 import com.littlebit.chat.ui.ChatViewModel
+import com.littlebit.chat.ui.HistoryMenu
+import com.littlebit.chat.ui.LittleBitEmblem
+import com.littlebit.chat.ui.LorebooksScreen
+import com.littlebit.chat.ui.ModelApproval
 import com.littlebit.chat.ui.ModelHubScreen
 import com.littlebit.chat.ui.PluginsScreen
+import com.littlebit.chat.ui.PromptInspectorScreen
+import com.littlebit.chat.ui.RamGuardDialog
 import com.littlebit.chat.ui.SettingsScreen
+import com.littlebit.chat.ui.TonalPillButton
+import com.littlebit.chat.ui.modelTitle
 import com.littlebit.chat.ui.theme.LittleBitTheme
+import com.littlebit.chat.ui.theme.LocalReduceMotion
+import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.system.exitProcess
 import kotlinx.coroutines.launch
 
 /**
@@ -94,6 +122,10 @@ class MainActivity : ComponentActivity() {
     private val chat by lazy { androidx.lifecycle.ViewModelProvider(this)[ChatViewModel::class.java] }
     override fun onStart() { super.onStart(); chat.foregrounded() }
     override fun onStop() { if (!isChangingConfigurations) chat.backgrounded(); super.onStop() }
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        chat.onSystemMemoryPressure(level)
+    }
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         // The activity is already running: replacing the stored intent first
@@ -117,6 +149,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         installCrashLogHandler()
         if (savedInstanceState == null) stageSharedText(intent)
@@ -136,14 +169,33 @@ class MainActivity : ComponentActivity() {
             }
             LittleBitTheme(vm.settings) {
                 Surface(modifier = Modifier.fillMaxSize()) {
+                    // The opening mark is a cold-launch moment only: a rotation
+                    // restores the flag and goes straight to Chat.
+                    val launchSplash = remember {
+                        mutableStateOf(savedInstanceState == null)
+                    }
                     RootScaffold(vm)
+                    if (launchSplash.value) {
+                        com.littlebit.chat.ui.LaunchSplashOverlay(
+                            onFinished = { launchSplash.value = false },
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-private enum class AppScreen { CHAT, MODEL_HUB, PLUGINS, SETTINGS, IMAGE_STUDIO, ASSISTANTS }
+private enum class AppScreen {
+    CHAT,
+    MODEL_HUB,
+    IMAGE_STUDIO,
+    ASSISTANTS,
+    LOREBOOKS,
+    PROMPT_INSPECTOR,
+    PLUGINS,
+    SETTINGS,
+}
 
 @Composable
 private fun RootScaffold(vm: ChatViewModel = viewModel()) {
@@ -155,34 +207,68 @@ private fun RootScaffold(vm: ChatViewModel = viewModel()) {
         keyboardController?.hide()
         focusManager.clearFocus()
     }
-    var screen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(AppScreen.CHAT) }
+    var screen by rememberSaveable { mutableStateOf(AppScreen.CHAT) }
+    var lorebookParent by rememberSaveable { mutableStateOf(AppScreen.CHAT) }
+    var handledModelLoadVersion by rememberSaveable {
+        androidx.compose.runtime.mutableIntStateOf(vm.modelLoadSuccessVersion)
+    }
 
     // A successful native model load always returns the user to the shared Chat screen.
     LaunchedEffect(vm.modelLoadSuccessVersion) {
-        if (vm.modelLoadSuccessVersion > 0) {
+        if (vm.modelLoadSuccessVersion > handledModelLoadVersion) {
+            handledModelLoadVersion = vm.modelLoadSuccessVersion
             screen = AppScreen.CHAT
         }
     }
 
-    com.littlebit.chat.ui.ModelApproval(vm)
+    ModelApproval(vm)
+    RamGuardDialog(vm)
+
     vm.sharedText?.let { shared ->
-        androidx.compose.material3.AlertDialog(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            onDismissRequest = { vm.dismissShared() }, title = { Text("Ask LittleBit") },
-            text = { Column { Text(shared.take(180), maxLines = 3, overflow = TextOverflow.Ellipsis)
-                for (task in listOf("Summarize", "Explain", "Fix grammar", "Send as-is")) {
-                    androidx.compose.material3.TextButton(enabled = !vm.busy, onClick = {
-                        screen = AppScreen.CHAT
-                        // Merged with the active draft, never written over it.
-                        vm.acceptSharedText(if (task == "Send as-is") shared else "$task:\n$shared")
-                        vm.dismissShared()
-                    }) { Text(task) }
+        AlertDialog(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.border(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant,
+                RoundedCornerShape(28.dp),
+            ),
+            onDismissRequest = { vm.dismissShared() },
+            title = { Text("Ask LittleBit") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(shared.take(180), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    for (task in listOf("Summarize", "Explain", "Fix grammar", "Send as-is")) {
+                        TonalPillButton(
+                            text = task,
+                            primary = task == "Send as-is",
+                            enabled = !vm.busy,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                screen = AppScreen.CHAT
+                                // Merged with the active draft, never written over it.
+                                vm.acceptSharedText(if (task == "Send as-is") shared else "$task:\n$shared")
+                                vm.dismissShared()
+                            },
+                        )
+                    }
                 }
-            } }, confirmButton = {}, dismissButton = { androidx.compose.material3.TextButton(onClick = vm::dismissShared) { Text("Cancel") } })
+            },
+            confirmButton = {},
+            dismissButton = { TonalPillButton(text = "Cancel", onClick = vm::dismissShared) },
+        )
     }
     val closeDrawer: () -> Unit = { scope.launch { drawerState.close() } }
 
     BackHandler(enabled = drawerState.isOpen || screen != AppScreen.CHAT) {
-        if (drawerState.isOpen) closeDrawer() else { hideIme(); screen = AppScreen.CHAT }
+        if (drawerState.isOpen) {
+            closeDrawer()
+        } else if (screen == AppScreen.LOREBOOKS) {
+            hideIme()
+            screen = lorebookParent
+        } else {
+            hideIme()
+            screen = AppScreen.CHAT
+        }
     }
 
     ModalNavigationDrawer(
@@ -202,14 +288,32 @@ private fun RootScaffold(vm: ChatViewModel = viewModel()) {
                         screen = AppScreen.CHAT
                         closeDrawer()
                     },
-
                     onOpenModelHub = {
                         hideIme()
                         screen = AppScreen.MODEL_HUB
                         closeDrawer()
                     },
-                    onStudio = { hideIme(); screen = AppScreen.IMAGE_STUDIO; closeDrawer() },
-                    onOpenAssistants = { hideIme(); screen = AppScreen.ASSISTANTS; closeDrawer() },
+                    onStudio = {
+                        hideIme()
+                        screen = AppScreen.IMAGE_STUDIO
+                        closeDrawer()
+                    },
+                    onOpenAssistants = {
+                        hideIme()
+                        screen = AppScreen.ASSISTANTS
+                        closeDrawer()
+                    },
+                    onOpenLorebooks = {
+                        hideIme()
+                        lorebookParent = AppScreen.CHAT
+                        screen = AppScreen.LOREBOOKS
+                        closeDrawer()
+                    },
+                    onOpenPromptInspector = {
+                        hideIme()
+                        screen = AppScreen.PROMPT_INSPECTOR
+                        closeDrawer()
+                    },
                     onOpenPlugins = {
                         hideIme()
                         screen = AppScreen.PLUGINS
@@ -230,15 +334,38 @@ private fun RootScaffold(vm: ChatViewModel = viewModel()) {
                 onMenu = { hideIme(); scope.launch { drawerState.open() } },
                 onOpenModelHub = { hideIme(); screen = AppScreen.MODEL_HUB },
                 onOpenSettings = { hideIme(); screen = AppScreen.SETTINGS },
+                onOpenImageStudio = { hideIme(); screen = AppScreen.IMAGE_STUDIO },
             )
             AppScreen.MODEL_HUB -> ModelHubScreen(
                 vm = vm,
                 onBack = { hideIme(); screen = AppScreen.CHAT },
                 onOpenStudio = { hideIme(); screen = AppScreen.IMAGE_STUDIO },
             )
-            AppScreen.ASSISTANTS -> com.littlebit.chat.ui.AssistantsScreen(vm, onBack = { hideIme(); screen = AppScreen.CHAT })
+            AppScreen.IMAGE_STUDIO -> com.littlebit.chat.studio.ImageStudio(vm) {
+                hideIme()
+                screen = AppScreen.CHAT
+            }
+            AppScreen.ASSISTANTS -> AssistantsScreen(
+                vm = vm,
+                onBack = { hideIme(); screen = AppScreen.CHAT },
+                onOpenLorebooks = {
+                    hideIme()
+                    lorebookParent = AppScreen.ASSISTANTS
+                    screen = AppScreen.LOREBOOKS
+                },
+            )
+            AppScreen.LOREBOOKS -> LorebooksScreen(
+                vm = vm,
+                onBack = {
+                    hideIme()
+                    screen = lorebookParent
+                },
+            )
+            AppScreen.PROMPT_INSPECTOR -> PromptInspectorScreen(
+                vm = vm,
+                onBack = { hideIme(); screen = AppScreen.CHAT },
+            )
             AppScreen.PLUGINS -> PluginsScreen(vm, onBack = { hideIme(); screen = AppScreen.CHAT })
-            AppScreen.IMAGE_STUDIO -> com.littlebit.chat.studio.ImageStudio(vm) { screen = AppScreen.CHAT }
             AppScreen.SETTINGS -> SettingsScreen(vm = vm, onBack = { hideIme(); screen = AppScreen.CHAT })
         }
     }
@@ -250,33 +377,50 @@ private fun DrawerContent(
     selected: AppScreen,
     onNewChat: () -> Unit,
     onOpenChat: (String) -> Unit,
-
     onOpenModelHub: () -> Unit,
     onStudio: () -> Unit,
     onOpenAssistants: () -> Unit,
+    onOpenLorebooks: () -> Unit,
+    onOpenPromptInspector: () -> Unit,
     onOpenPlugins: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
-        Text("LittleBit Chat", style = MaterialTheme.typography.titleLarge)
-        Text(
-            vm.modelName?.let { "●   " + com.littlebit.chat.ui.modelTitle(it) } ?: "No model loaded",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(10.dp))
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            LittleBitEmblem(size = 34.dp, breathing = vm.isLoaded)
+            Column(Modifier.weight(1f)) {
+                Text("LittleBit Chat", style = MaterialTheme.typography.titleLarge, maxLines = 1)
+                Text(
+                    text = vm.modelName?.let(::modelTitle) ?: if (vm.cloudSupported && vm.cloudMode) "Cloud API" else "No model loaded",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (vm.isLoaded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
 
         Surface(
             onClick = onNewChat,
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.fillMaxWidth(),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Icon(
                     Icons.Default.Add,
@@ -285,21 +429,15 @@ private fun DrawerContent(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "New Chat",
+                    "New chat",
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                     style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
                 )
             }
         }
 
         Spacer(Modifier.height(12.dp))
-        Text(
-            "Chat History",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(4.dp))
-
         var query by remember { mutableStateOf("") }
         var contentMatches by remember { mutableStateOf(emptySet<String>()) }
         val sessions = vm.sortedSessions
@@ -310,9 +448,20 @@ private fun DrawerContent(
             contentMatches = emptySet()
             if (query.isNotBlank()) contentMatches = vm.searchContentSessionIds(query)
         }
-        androidx.compose.material3.OutlinedTextField(query, { query = it }, singleLine = true,
-            shape = RoundedCornerShape(24.dp), label = { Text("Search chats") }, modifier = Modifier.fillMaxWidth())
-        LazyColumn(Modifier.weight(1f, fill = false)) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            singleLine = true,
+            shape = RoundedCornerShape(24.dp),
+            label = { Text("Search chats") },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             val today = java.time.LocalDate.now()
             val zone = java.time.ZoneId.systemDefault()
             val groups = sessions.filter { session ->
@@ -326,62 +475,115 @@ private fun DrawerContent(
                     else -> "Older"
                 }
             }
-            for (label in listOf("Pinned", "Today", "Previous 7 days", "Older")) {
-                val chats = groups[label] ?: continue
-                item(key = "section-$label") {
-                    Text(label, Modifier.padding(start = 14.dp, top = 12.dp), style = MaterialTheme.typography.labelMedium)
-                }
-                items(items = chats, key = { it.id }) { session ->
-                    ChatHistoryRow(
-                        session = session,
-                        selected = session.id == vm.currentSession?.id,
-                        onOpen = { onOpenChat(session.id) },
-                        menu = { com.littlebit.chat.ui.HistoryMenu(vm, session) },
+            if (sessions.isEmpty()) {
+                item(key = "history-empty") {
+                    Text(
+                        text = DraftChatPolicy.EMPTY_HISTORY_LABEL,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
                     )
                 }
+            } else if (groups.isEmpty()) {
+                item(key = "history-search-empty") {
+                    Text(
+                        text = "No matching conversations",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                    )
+                }
+            } else {
+                for (label in listOf("Pinned", "Today", "Previous 7 days", "Older")) {
+                    val chats = groups[label] ?: continue
+                    item(key = "section-$label") {
+                        Text(
+                            label,
+                            modifier = Modifier.padding(start = 10.dp, top = 10.dp, bottom = 2.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    items(items = chats, key = { it.id }) { session ->
+                        ChatHistoryRow(
+                            session = session,
+                            selected = selected == AppScreen.CHAT && session.id == vm.currentSession?.id,
+                            onOpen = { onOpenChat(session.id) },
+                            menu = { HistoryMenu(vm, session) },
+                        )
+                    }
+                }
+            }
+
+            item(key = "drawer-divider") {
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                Text(
+                    "Workspace",
+                    modifier = Modifier.padding(start = 10.dp, bottom = 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            item(key = "nav-model-hub") {
+                DrawerNavRow("Model Hub", Icons.Default.FolderOpen, selected == AppScreen.MODEL_HUB, onOpenModelHub)
+            }
+            item(key = "nav-image-studio") {
+                DrawerNavRow("Image Studio", Icons.Default.Image, selected == AppScreen.IMAGE_STUDIO, onStudio)
+            }
+            item(key = "nav-assistants") {
+                DrawerNavRow("Characters & Notes", Icons.Default.Person, selected == AppScreen.ASSISTANTS, onOpenAssistants)
+            }
+            item(key = "nav-lorebooks") {
+                DrawerNavRow("Lorebooks", Icons.Default.Notes, selected == AppScreen.LOREBOOKS, onOpenLorebooks)
+            }
+            item(key = "nav-prompt-inspector") {
+                DrawerNavRow("Prompt Inspector", Icons.Default.Description, selected == AppScreen.PROMPT_INSPECTOR, onOpenPromptInspector)
+            }
+            item(key = "nav-plugins") {
+                DrawerNavRow("Plugins & Tools", Icons.Default.Build, selected == AppScreen.PLUGINS, onOpenPlugins)
+            }
+            item(key = "nav-settings") {
+                DrawerNavRow("Settings", Icons.Default.Settings, selected == AppScreen.SETTINGS, onOpenSettings)
             }
         }
+    }
+}
 
-        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-
-        // Every tool row uses the same leading-icon column and the same
-        // NavigationDrawerItem padding, so the icons line up exactly.
-        NavigationDrawerItem(
-            label = { Text("Model Hub") },
-            selected = selected == AppScreen.MODEL_HUB,
-            onClick = onOpenModelHub,
-            icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
-            modifier = Modifier.padding(androidx.compose.material3.NavigationDrawerItemDefaults.ItemPadding),
-        )
-        NavigationDrawerItem(
-            label = { Text("Image Studio") },
-            selected = selected == AppScreen.IMAGE_STUDIO,
-            onClick = onStudio,
-            icon = { Icon(Icons.Default.Image, contentDescription = null) },
-            modifier = Modifier.padding(androidx.compose.material3.NavigationDrawerItemDefaults.ItemPadding),
-        )
-        NavigationDrawerItem(
-            label = { Text("Assistants & Notes") },
-            selected = selected == AppScreen.ASSISTANTS,
-            onClick = onOpenAssistants,
-            icon = { Icon(Icons.Default.Person, contentDescription = null) },
-            modifier = Modifier.padding(androidx.compose.material3.NavigationDrawerItemDefaults.ItemPadding),
-        )
-        NavigationDrawerItem(
-            label = { Text("Plugins & Tools") },
-            selected = selected == AppScreen.PLUGINS,
-            onClick = onOpenPlugins,
-            icon = { Icon(Icons.Default.Edit, contentDescription = null) },
-            modifier = Modifier.padding(androidx.compose.material3.NavigationDrawerItemDefaults.ItemPadding),
-        )
-        NavigationDrawerItem(
-            label = { Text("Settings") },
-            selected = selected == AppScreen.SETTINGS,
-            onClick = onOpenSettings,
-            icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-            modifier = Modifier.padding(androidx.compose.material3.NavigationDrawerItemDefaults.ItemPadding),
-        )
-        Spacer(Modifier.height(8.dp))
+@Composable
+private fun DrawerNavRow(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
+        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)) else null,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -394,27 +596,71 @@ private fun ChatHistoryRow(
     onOpen: () -> Unit,
     menu: @Composable () -> Unit,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
+    val reduceMotion = LocalReduceMotion.current
+    val primary = MaterialTheme.colorScheme.primary
+    val container = if (selected) primary.copy(alpha = 0.14f) else Color.Transparent
+    val border = if (selected) BorderStroke(1.dp, primary.copy(alpha = 0.55f)) else null
+
+    Surface(
+        onClick = onOpen,
+        shape = RoundedCornerShape(14.dp),
+        color = container,
+        border = border,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onOpen)
-            .padding(start = 10.dp, top = 2.dp, bottom = 2.dp, end = 2.dp),
+            .heightIn(min = 48.dp),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                (if (session.pinned) "★ " else "") + session.title,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                timeFormat.format(Date(session.updatedAt)),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = if (selected) 8.dp else 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+        ) {
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .height(26.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(primary),
+                )
+                Spacer(Modifier.width(8.dp))
+                val dotAlpha = if (reduceMotion) {
+                    0.95f
+                } else {
+                    val pulse by rememberInfiniteTransition(label = "active-chat-dot").animateFloat(
+                        initialValue = 0.45f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 1200, easing = LinearEasing),
+                            repeatMode = RepeatMode.Reverse,
+                        ),
+                        label = "dot",
+                    )
+                    pulse
+                }
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(primary.copy(alpha = dotAlpha)),
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    (if (session.pinned) "★ " else "") + session.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    timeFormat.format(Date(session.updatedAt)),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            menu()
         }
-        menu()
     }
 }

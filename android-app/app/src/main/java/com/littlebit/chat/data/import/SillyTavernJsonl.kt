@@ -50,7 +50,14 @@ object SillyTavernJsonl {
 
         val messages = ArrayList<ChatMessage>(messageLines.size)
         for (line in messageLines) {
-            val role = (line["role"] as? String)?.lowercase() ?: "user"
+            val explicitRole = (line["role"] as? String)?.lowercase()
+            val role = when {
+                explicitRole != null -> explicitRole
+                line["is_system"] == true && line["is_user"] == false -> continue
+                line["is_system"] == true -> "system"
+                line["is_user"] == false -> "assistant"
+                else -> "user"
+            }
             if (role !in ALLOWED_ROLES) continue
             messageFrom(line, role)?.let { messages.add(it) }
         }

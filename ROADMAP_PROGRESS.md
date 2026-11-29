@@ -1,200 +1,52 @@
 # Roadmap Progress
 
-Strict one-version-at-a-time delivery. Each version gets its own branch from
-`origin/main`, its own `versionName`/`versionCode` bump, its own PR, a 100% green
-GitHub Actions run, and a clean merge before the next version starts.
+Strict one-version-at-a-time delivery. Each version builds cleanly from synced `main`,
+keeps native third-party pins intact (`llama.cpp@6aee508`, `stable-diffusion.cpp@2988060`),
+and ships through a 100% green dual-flavor GitHub Actions CI run (`offline` + `standard`).
 
-## Track split (approved)
+## Track split
 
-- **Track A â€” `v1.3.3` â€¦ `v1.3.9` (OpenCode):** backend/engine/storage/core
-  features plus **minimal functional UI hooks** only (one control in an existing
-  settings panel or one label in an existing screen). Full pure-JVM unit tests.
-- **Track B â€” `v1.4.0` (Antigravity):** pure flagship Compose/M3 UI overhaul.
-  Zero JNI changes, zero SQLite schema rewrites, zero new Gradle dependencies.
+- **Track A — `v1.3.3` … `v1.3.9`:** backend/engine/storage/core features, SQLite persistence,
+  swipe variants & summaries, Character Cards V2, Lorebooks, Author's Note, single-pass Markdown,
+  token estimation, `PromptAssembler`, and `ChatUiState`/`ChatAction` contracts with pure-JVM tests.
+- **Track B — `v1.4.0` (Antigravity):** Obsidian-Amber flagship Material 3 UI/UX overhaul across all
+  screens plus `v1.3.5`–`v1.3.9` end-to-end UI polish and lifecycle/memory hardening.
 
-| Phase | Branch | Version | Code | Owner | Status |
-| --- | --- | --- | --- | --- | --- |
-| 0 | `chore/skills-setup` | â€” | â€” | OpenCode | **merged** (#7, `9c1e9be`) |
-| 1 | `release/v1.3.2-trust-patch` | 1.3.2 | 14 | OpenCode | **merged** (#8, `c0cae93`) |
-| 2 | `release/v1.3.3-studio-templates` | 1.3.3 | 15 | OpenCode | **merged** (#11, `925d8d0`) |
-| 3 | `release/v1.3.4-sampler-suite` | 1.3.4 | 16 | OpenCode | **merged** (#12, `550bfe5`) |
-| 4 | `release/v1.3.5-sqlite-storage` | 1.3.5 | 17 | OpenCode | **in progress** |
-| 5 | `release/v1.3.6-variants-summaries` | 1.3.6 | 18 | OpenCode | not started |
-| 6 | `release/v1.3.7-character-cards` | 1.3.7 | 19 | OpenCode | not started |
-| 7 | `release/v1.3.8-lorebooks-prompt` | 1.3.8 | 20 | OpenCode | not started |
-| 8 | `release/v1.3.9-perf-contracts` | 1.3.9 | 21 | OpenCode | not started |
-| 9 | `release/v1.4.0-ui-overhaul` | 1.4.0 | 22 | **Antigravity** | not started |
+| Phase | Branch | Version | Code | Status |
+| --- | --- | --- | --- | --- |
+| 0 | `chore/skills-setup` | — | — | **merged** (#7, `9c1e9be`) |
+| 1 | `release/v1.3.2-trust-patch` | 1.3.2 | 14 | **merged** (#8, `c0cae93`) |
+| 2 | `release/v1.3.3-studio-templates` | 1.3.3 | 15 | **merged** (#11, `925d8d0`) |
+| 3 | `release/v1.3.4-sampler-suite` | 1.3.4 | 16 | **merged** (#12, `550bfe5`) |
+| 4 | `release/v1.3.5-sqlite-storage` | 1.3.5 | 17 | **merged** (`0e04f18`) |
+| 5–8 | `v1.3.6` – `v1.3.9` (core + audit) | 1.3.6–1.3.9 | 18–21 | **completed & audited on `release/v1.4.0-flagship-ui`** |
+| 9 | `release/v1.4.0-flagship-ui` | 1.4.0 | 22 | **in review** (PR #18) |
 
-`versionCode` map: 14â†’1.3.2, **15â†’1.3.3**, 16â†’1.3.4, 17â†’1.3.5, 18â†’1.3.6,
-19â†’1.3.7, 20â†’1.3.8, 21â†’1.3.9, 22â†’1.4.0.
+`versionCode` map: 14→1.3.2, 15→1.3.3, 16→1.3.4, 17→1.3.5, 18→1.3.6,
+19→1.3.7, 20→1.3.8, 21→1.3.9, 22→1.4.0.
 
-## Baseline
+## Baseline & Pins
 
-- `main` before Phase 0: `b1d8e8af79290c36b6d9a35bf2f7e374a79d8ff8`
-- `main` after Phase 0: `9c1e9be489e994011786faf6c555323b9e994620`
-- `main` after v1.3.2 (PR #8): `c0cae93` â€” `versionCode = 14`,
-  `versionName = "1.3.2"`.
-- `main` after v1.3.3 (PR #11): `925d8d05c1f7bf9f47949bfc55c7e751571ef2f7` â€”
-  `versionCode = 15`, `versionName = "1.3.3"`.
-- `main` after v1.3.4 (PR #12): `550bfe544fac19fec811be30d30cf36c0fc7fda8` â€”
-  `versionCode = 16`, `versionName = "1.3.4"`.
-- `third_party/llama.cpp` pinned at `6aee508`; `stable-diffusion.cpp` pinned at
-  `2988060`. `scripts/apply-patches.sh` is never modified.
+- `third_party/llama.cpp` pinned at `6aee508`; `third_party/stable-diffusion.cpp` pinned at `2988060`.
+- `scripts/apply-patches.sh` and `.github/workflows/build-android-apk.yml` remain unmodified.
+- Offline flavor stays 100% air-gapped (verified by `verifyOfflineReleaseManifest` in `build.gradle.kts`).
 
-## Phase 0 â€” skills setup (merged, no app code)
+## Completed Foundations (`v1.3.5` – `v1.3.9`)
 
-- [x] `android/skills` â†’ `adaptive`, `edge-to-edge`, `testing-setup`
-- [x] `chrisbanes/skills` â†’ `compose-performance`, `kotlin-concurrency-and-flow`
-- [x] `rcosteira79/android-skills` â†’ `compose`
-- [x] `.agents/skills/llama-jni-abi/SKILL.md` (in-repo, Markdown only)
-- [x] `ROADMAP_PROGRESS.md`
-- [x] PR #7 green (no workflow run: the APK workflow's path filter excludes
-  `.agents/**` and root Markdown) and merged
+- **SQLite Storage (`v1.3.5`):** `SQLiteOpenHelper` + WAL (`chats`, `messages`, `variants`, `sources`, `lorebooks` tables), `pinned DESC, updated_at DESC` sorting in `ChatDao.listChats()`, and `ChatStore` pagination.
+- **Variants, Edits & Summaries (`v1.3.6`):** `ChatMessage.withEditedContent`, `< 1 / N >` swipe variant persistence (`regenerate` appends variants while hiding the outgoing row during streaming, `continueReply` extends in-place), inline message editing, and `ChatSummary` rolling memory (`summarizedUntilOrdinal`, `"Summarize now"` action).
+- **Character Cards V2, Presets & Importers (`v1.3.7`):** V2/V1 JSON + PNG `tEXt`/`chara` chunks, macro expansion, `Assistant` auto-apply (`templateId`, `samplerPresetId` via `SamplerPresets`, `modelUri`), and unified `ChatImporter.parse` supporting LittleBit JSON, SillyTavern JSONL (swipes → variants), and OpenAI `conversations.json`.
+- **Lorebooks, Author's Note & Single Prompt Path (`v1.3.8`):** `LorebookStore`, `LoreScanner`, `PromptAssembler` as the single prompt & KV `promptHash` builder across local + cloud turns, and Settings-configurable Author's Note + depth.
+- **Markdown, Token Estimator & Contracts (`v1.3.9`):** Memoized `MarkdownText` + `ThinkBlocks.split` in `StreamingRow`, debounced `TokenEstimator.estimate` in composer, `SharedIntents`, and `ChatUiState`/`ChatAction` bindings (`SelectLorebook`, `lorebooks`, `activeLorebookId`).
 
-All skill directories contain `.md` files only. `skills-lock.json` records the
-upstream commits for reproducible reinstall.
+## Flagship Overhaul — `v1.4.0` (`release/v1.4.0-flagship-ui`, Code 22)
 
-## Phase 1 â€” v1.3.2 "Trust & Surface Unfair Advantages" (merged)
-
-Branch `release/v1.3.2-trust-patch`, `versionCode = 14`. Merged as PR #8,
-merge commit `c0cae93`.
-
-1. Model Hub ARM `Q4_0` online-repacking guidance.
-2. LittleBit `Q1_0` demoted to **Advanced Â· conversion** (no prebuilt file).
-3. `ChatBudget` + `ChatJson` OOM guard: 16 MB ceiling, 300 messages per chat,
-   streaming save, recoverable "History too large â€” export first".
-4. Crash log **Copy** / **Report** actions.
-5. `ChatImport` + Settings â†’ *Chat history* â†’ **Import chat JSON**.
-6. KV cache on by default above 1K tokens, "Resumed in Xs (cache hit)".
-7. **Privacy & permissions** row reading the install's real permissions.
-8. 19 new JVM tests (`ChatBudgetTest`, `ChatJsonTest`, `ChatImportTest`).
-
-## Phase 2 â€” v1.3.3 "Image Studio correctness + prompt/engine seams" (merged, code 15)
-
-Live v1.3.2 device bugs fixed here:
-
-- **`Step 1 / 686` when Steps = 1.** `stable-diffusion.cpp@2988060` drives one
-  global `sd_progress_cb_t` from two unrelated producers: tensor loading
-  (`pretty_bytes_progress`, ~686 tensors for an SD1.5 checkpoint) and sampling
-  steps. `sd_jni.cpp` formatted every callback as `"Step n / total"`. Fix:
-  atomic `phase/step/total/requested`, phase-aware labels, denominator always
-  the requested step count.
-- **Hang on `Decoding VAEâ€¦` / freeze on `Cancellingâ€¦`.** `n == total` was
-  treated as VAE for the *loading* callback, and `cancel()` was a no-op while no
-  context existed yet. Fix: explicit phase transitions, cancel flag checked
-  before/after `new_sd_ctx`, honest "Stopping after the current step" text.
-- **`-inpainting` checkpoint without a photo + mask** froze the run. Fix: C++
-  guard throws a readable message; Kotlin mirrors it in `ImageModelGuard` and
-  the Generate button explains the requirement.
-- **Prompt lost on back-navigation during a run.** Prompt/negative/seed/steps/
-  strength/brush/shape/slots move from `remember` into `StudioState` owned by
-  `ChatViewModel`; leaving the screen no longer cancels the render.
-
-Also shipped in 1.3.3:
-
-- `engine/ChatTemplate.kt` written **fresh** (ChatML, Llama 3, Mistral `[INST]`,
-  Gemma, Alpaca, Vicuna, `MODEL_DEFAULT` sentinel, user-editable `CUSTOM`,
-  `byId`, `suggestedFor(architecture)`). The stale `6b849f4` sandbox commit is
-  **not** cherry-picked.
-- `engine/StopStrings.kt` + native `StopFilter` in `runSamplingLoop`
-  (byte-prefix tail holdback, â‰¤8 stops Ã— 64 chars).
-- `nativeCountTokens(text, parseSpecial)`; `nativePromptSize` kept as
-  `parseSpecial = true`.
-- Gemma 4 / Qwen3 thinking-channel normalization, reusing
-  `ThinkBlocks.SHORT_OPEN` / `SHORT_CLOSE` so the Kotlin and C++ tags can never
-  drift (`<`+`think`+`>` and `<`+`/think`+`>`).
-- Settings â†’ *Persona & Prompt*: template selector + custom template.
-  Settings â†’ *Advanced*: stop strings, one per line.
-- Tests: `ImageProgressTest`, `ImageModelGuardTest`, `ChatTemplateTest`,
-  `StopStringsTest`, `ThinkBlocksTest` additions.
-
-## Phase 3 â€” v1.3.4 "Full sampler suite" (merged, code 16)
-
-Fixed exact-22-slot `jdoubleArray` sampler contract (expanded from 16 because 22
-independent values are required; index map documented), canonical
-chain order: penalties â†’ DRY â†’ top_k â†’ typical â†’ top_n_sigma â†’ top_p â†’ min_p â†’
-XTC â†’ temp_ext â†’ mirostat_v2/dist. `engine/SamplerConfig.kt` (pure) for
-round-trip + clamping; mirostat mutually exclusive with typical/top_n_sigma/
-top_p/min_p/xtc. Lossless atomic sampler preferences retain legacy settings;
-explicit seed `0xFFFFFFFF` remains deterministic despite upstream's random
-sentinel. One "Sampler suite" group in Advanced settings. **Defaults reproduce
-v1.3.3 output exactly.**
-
-## Phase 4 â€” v1.3.5 "SQLite storage" (in progress, code 17)
-
-`SQLiteOpenHelper` + WAL (`synchronous=NORMAL`): `chats`, `messages`,
-`sources`, index `(chat_id, ordinal)`. Migration parses `chats.json` in one
-transaction, then renames to `chats.json.bak` (kept until 1.3.6 ships).
-Pagination `page(chatId, beforeOrdinal, 50)`; `ChatSession.messages` stays a
-`MutableList` so the UI is untouched.
-
-## Phase 5 â€” v1.3.6 "Variants + summaries" (code 18)
-
-`ChatMessage.id`, `variants`, `activeVariant`; DB migration v2; regenerate â†’
-add variant; swipe hook on the last assistant row (keyed by `message.id`).
-`ChatSummary` auto-summarises at 80% of context and replaces trimmed turns.
-
-## Phase 6 â€” v1.3.7 "Character Cards V2 + links" (code 19)
-
-V2/V1 card parsing, PNG `tEXt`/`chara` chunks, macros, bulk import
-(SillyTavern JSONL, OpenAI conversations tree â†’ linear). **Character links store
-optional `templateId`, `samplerPresetId` and `modelUri` alongside
-`linkedCharacterId`, so switching character can auto-apply the chat template,
-sampler preset and model.**
-
-## Phase 7 â€” v1.3.8 "Lorebooks + Author's Note" (code 20)
-
-`Lorebook`, `LoreScanner` (keyword + recursive, depth â‰¤ 3, token budget by
-`insertion_order`), `PromptAssembler` becomes the single prompt path. The KV
-cache prompt hash is computed from the **assembled** prompt, not raw messages.
-
-## Phase 8 â€” v1.3.9 "Perf, estimator, PROCESS_TEXT, state contracts" (code 21)
-
-Single-pass `MarkdownText` scanner with per-line memoization + strikethrough /
-nested lists / task lists / autolinks; `TokenEstimator` + debounced composer
-counter; `SharedIntents.extract(...)` fixing `ACTION_PROCESS_TEXT` and
-`onNewIntent`/`setIntent`; `ChatUiState` + `ChatAction` + `StateFlow` derived
-from existing snapshot state (no behaviour change).
-
-## Phase 9 â€” v1.4.0 "UI overhaul" (code 22, Antigravity, UI only)
-
-Pure flagship Compose/M3 pass over Chat, History drawer, Model Hub, Settings,
-Image Studio, Assistants/Characters, Lorebook editor and Prompt inspector.
-Every screen reads `ChatUiState`/`StudioState` and dispatches `ChatAction`; no
-composable touches `ChatViewModel` fields directly, no JNI, no SQL, no schema
-change. Deliverable: `docs/handoff/v1.4.0-ui-spec.md` (tokens, states, actions,
-empty/loading/error per screen, 48 dp targets, M3 semantic roles).
-
-## Done — merged to `main`
-
-| Release | Branch | version | Merge commit |
-| --- | --- | --- | --- |
-| v1.3.5 SQLite storage + Image Studio | `release/v1.3.5-sqlite-storage` | 17 / 1.3.5 | `0e04f18` |
-
-## In flight — v1.3.7 "variants, summaries, characters" (code 19)
-
-`release/v1.3.7-variants-characters` (versionCode 19, versionName 1.3.7)
-combines v1.3.6 (swipe variants + auto-summarization) and v1.3.7 (character
-cards + bulk import).
-
-- `ChatMessage.id`, `variants: List<ReplyVariant>`, `activeVariant`; `swipeTo`,
-  `withVariantShift`, `withVariantAt`, `visibleContent`.
-- SQLite schema v1 → v2 (non-destructive `ALTER TABLE` + new `variants` table
-  with `ON DELETE CASCADE` and its `(message_id, ordinal)` index).
-- `< 1 / N >` switcher on the live reply; `regenerate` keeps the replaced reply
-  as variant 0.
-- `ChatSummary` thresholds and turn selection; auto-fold at ~80% of context
-  with an opt-out toggle and a manual "Summarize this chat now" action.
-- `data/character/`: `CharacterCard` (v2 + v1 flat fallback), `PngTextChunk`
-  (PNG `tEXt` `chara` read/write, CRC32), `CharacterJson`, `Macros`,
-  `CharacterStore`.
-- `Assistant` link fields (`linkedCharacterId`, `templateId`, `samplerPresetId`,
-  `modelUri`) carried by `AssistantCodec` with v1.2.x rows still decoding.
-- `data/import/`: `SillyTavernJsonl` (swipes → variants) and
-  `OpenAiConversations` (parent-pointer walk, cycle-safe, capped).
-
-## Next action
-
-1. Land `release/v1.3.7-variants-characters` through a green CI run, then merge.
-2. Wave 2 (`release/v1.3.9-lore-perf-contracts`, code 21) from synced `main`.
-3. Wave 3 (`release/v1.4.0-flagship-ui`, code 22) with `.agents/skills/littlebit-ui-ux`.
+1. **Brand & Theme Defaults:** Default Warm Amber accent (`0xFFF59E0B`), Obsidian-Amber adaptive launcher icon & pure-Compose `LittleBitEmblem`, Newsreader serif / Plus Jakarta Sans typography, and `LocalReduceMotion` toggle (`Appearance & Motion` + `SettingsStore.reduceMotion`).
+2. **Navigation Drawer & Ghost Draft Fix:** `DraftChatPolicy` keeps fresh `"New chat"` drafts in memory until message/rename/pin and cleans up deletion outcomes without ghost rows (`"No conversations yet"` empty state); drawer features `LittleBitEmblem`, glowing active row indicator, and workspace shortcuts (`Model Hub`, `Image Studio`, `Characters & Notes`, `Lorebooks`, `Prompt Inspector`, `Plugins & Tools`, `Settings`).
+3. **Chat Screen & Latency-Masking UX:**
+   - Top bar `ModelSelectorPill` with luminous prefill sweep opening `QuickModelSwitcherSheet` (Quant, Size, RAM fit, Vulkan/CPU chips, 1-tap `Switch`, `Unload RAM`) + background `Image Studio` status chip.
+   - `EmptyState` with `LittleBitEmblem`, privacy shield badge, single primary Amber CTA (`Open Model Hub`) + secondary `QuietOutlinePill` (`Reload`), and 2×2 starter chips (`>= 48.dp`).
+   - Latency masking: skeleton shimmer wave during prefill, live `"Thinking…"` / `"Thought for X.Xs"` accordion, directional swipe variant transitions, `16.dp` edge gutters, floating `26.dp` pill composer with debounced token badge, `+` Author's Note & Summarize tools, and Send ↔ `Stopping…` spinner morph.
+   - Non-blocking RAM unload banner wired to `MainActivity.onTrimMemory` & `unloadModel`.
+4. **Workspace Screens:** `ModelHubScreen` (RAM-fit overview card, collapsible `Q4_0` & `0.55-Bit` disclosures, tonal pill menus), `ImageStudio` (persistent ViewModel state + monotonic `ImageProgress.Tracker` + `ImageModelGuard`, segmented controls, single-line TAESD pills, lag-free mask canvas), `AssistantsScreen`, `LorebooksScreen`, `PromptInspectorScreen`, `PluginsScreen` (dual-flavor `BuildConfig.WEB_SEARCH` parity), and `SettingsScreen` (5 parallax-animated sub-pages, `BackHandler`, human-readable `PermissionLabels` chips).
+5. **JVM Test Coverage:** `Phase1AuditRegressionTest`, `DraftChatDeletionTest`, and `SettingsSearchTest` verifying persistence/deletion contracts, default `"Amber"` accent, reduce-motion search, sampler presets, prompt assembly, and importers.

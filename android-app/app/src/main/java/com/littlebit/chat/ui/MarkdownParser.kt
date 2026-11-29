@@ -204,8 +204,6 @@ object MarkdownParser {
     /** Bounded cache size keeps the memo from growing without limit. */
     const val MAX_MEMO = 32
 
-    private var lastBlank = 0
-
     /** True when [markdown] ends inside an unterminated code fence. */
     fun isInsideFence(markdown: String): Boolean {
         // Tracks the backtick run, not the opening line: a fence closes on the

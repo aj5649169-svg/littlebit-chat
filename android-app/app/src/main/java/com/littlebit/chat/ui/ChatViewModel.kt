@@ -27,7 +27,7 @@ import com.littlebit.chat.data.ModelFiles
 import com.littlebit.chat.character.CharacterCard
 import com.littlebit.chat.character.CharacterJson
 import com.littlebit.chat.character.CharacterStore
-import com.littlebit.chat.character.Macros
+import com.littlebit.chat.data.import.ChatImporter
 import com.littlebit.chat.data.import.OpenAiConversations
 import com.littlebit.chat.data.import.SillyTavernJsonl
 import com.littlebit.chat.data.Notes
@@ -36,6 +36,7 @@ import com.littlebit.chat.data.RamDialogPlan
 import com.littlebit.chat.data.NotesStore
 import com.littlebit.chat.data.ChatSummary
 import com.littlebit.chat.data.SettingsStore
+import com.littlebit.chat.data.lore.LoreMatch
 import com.littlebit.chat.data.lore.Lorebook
 import com.littlebit.chat.data.lore.LorebookJson
 import com.littlebit.chat.data.lore.LorebookStore
@@ -55,9 +56,11 @@ import com.littlebit.chat.web.SearchQueryBuilder
 import kotlinx.coroutines.asCoroutineDispatcher
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
@@ -94,8 +97,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     // from the same snapshot state the screens already render, so behaviour is
     // unchanged while every screen gains a stable, complete contract.
     val uiState: StateFlow<ChatUiState> = combine(
-        currentMessagesFlow(), inputFlow(), busyFlow(), sessionFlow(),
-    ) { messages, input, busy, session -> snapshotOf(messages, input, busy, session) }
+        currentMessagesFlow(),
+        inputFlow(),
+        busyFlow(),
+        sessionFlow(),
+        snapshotFlow { Triple(unloadBannerReason, settings.activeLorebookId, lorebookStore.books.size) }
+            .distinctUntilChanged(),
+    ) { messages, input, busy, session, _ -> snapshotOf(messages, input, busy, session) }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
@@ -134,7 +142,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             ChatAction.UnloadModel -> unloadModel()
             ChatAction.ReloadLastModel -> reloadLastModel()
             is ChatAction.QuickSwitchModel -> loadModelFromUri(android.net.Uri.parse(action.uri))
-            ChatAction.DismissUnloadBanner -> Unit
+            ChatAction.DismissUnloadBanner -> dismissUnloadBanner()
             is ChatAction.ImportSharedText -> acceptSharedText(action.text)
             is ChatAction.ImportChatJson -> importChat(action.text)
             is ChatAction.ImportSillyTavern -> importSillyTavern(action.text)
@@ -143,7 +151,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             is ChatAction.LinkCharacter -> linkCharacter(action.assistantId, action.characterId)
             is ChatAction.DeleteCharacter -> deleteCharacter(action.id)
             is ChatAction.ImportLorebook -> importLorebook(action.bytes, action.name)
-            is ChatAction.SelectLorebook -> Unit
+            is ChatAction.SelectLorebook -> selectLorebook(action.id)
             is ChatAction.SetAuthorNote -> setAuthorNote(action.text, action.depth)
             is ChatAction.SelectAssistant -> selectAssistant(action.id)
             is ChatAction.SelectTemplate -> settings.chatTemplate = action.id
@@ -174,6 +182,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         activeAssistantId = activeAssistantId,
         characters = characters,
         activeCharacterId = activeCharacter()?.id,
+        lorebooks = lorebooks,
+        activeLorebookId = settings.activeLorebookId.takeIf { it.isNotBlank() },
         modelLoaded = isLoaded,
         modelName = modelInfo?.description,
         usedTokens = used,
@@ -188,7 +198,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         systemPrompt = settings.systemPrompt,
         persona = settings.persona,
         attachments = if (attachment != null) 1 else 0,
-        unloadBannerVisible = false,
+        unloadBannerVisible = unloadBannerReason != null,
     )
 
     private fun currentMessagesFlow(): Flow<List<ChatMessage>> =
@@ -378,12 +388,26 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             studioBusy = false; studioNote = null; studioError = e.message; return
         }
         val job = viewModelScope.launch(inference) {
+            val tracker = ImageProgress.Tracker()
+            tracker.reset()
+            studioState.progress = "Preparing…"
+            studioState.progressFraction = 0.02f
+            val progressPoll = launch(Dispatchers.Main) {
+                while (studioBusy) {
+                    val (label, fraction) = tracker.update(
+                        ImageProgress.of(com.littlebit.chat.studio.SdNative.progress()),
+                    )
+                    studioState.progress = label
+                    studioState.progressFraction = fraction
+                    delay(250)
+                }
+            }
             try {
                 cancelPrewarmSuspend()
                 engineMutex.withLock {
                     releaseModel()
                     modelInfo = null; modelName = null; activeModelPath = null; draftName = null
-                    cacheSession = null; capacity = 0
+                    cacheSession = null; cachePromptHash = null; capacity = 0
                     studioResult = render()
                 }
             } catch (e: CancellationException) {
@@ -408,6 +432,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 studioBusy = false
                 studioState.cancelling = false
+                withContext(NonCancellable) {
+                    progressPoll.cancelAndJoin()
+                }
+                studioState.progress = ""
+                studioState.progressFraction = 0f
                 if (notice == null && studioNote?.startsWith("Freed chat model RAM") == true) studioNote = null
             }
         }
@@ -427,13 +456,32 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     val busy get() = studioBusy || summarizing || isGenerating || benchmarking || loadProgress >= 0f || ramWarning != null
     private var cacheSession: String? = null
     private var cacheSystem: String? = null
+    private var cacheContextSignature: String? = null
+    private var cachePromptHash: String? = null
+    var regeneratingMessageId by mutableStateOf<String?>(null)
+        private set
+    var isStopping by mutableStateOf(false)
+        private set
+    var thinkingStartMs by mutableLongStateOf(0L)
+        private set
+    var lastThinkingSeconds by mutableStateOf<Double?>(null)
+        private set
+    var lastThinkingOwner by mutableStateOf<Pair<String, Int>?>(null)
+        private set
     val sortedSessions get() = sessions.sortedWith(compareByDescending<ChatSession> { it.pinned }.thenByDescending { it.updatedAt })
+    val isCurrentSessionPersisted: Boolean get() = currentSession?.let { store.isPersisted(it.id) } ?: false
     fun rename(id: String, name: String) {
         if (name.isBlank()) return
-        sessions.find { it.id == id }?.let { it.title = name.trim().take(100); store.save() }
+        val target = sessions.find { it.id == id } ?: currentSession?.takeIf { it.id == id } ?: return
+        target.title = name.trim().take(100)
+        store.ensurePersisted(target, messageCountHint = target.messages.size)
+        store.save()
     }
     fun pin(id: String) {
-        sessions.find { it.id == id }?.let { it.pinned = !it.pinned; store.save() }
+        val target = sessions.find { it.id == id } ?: currentSession?.takeIf { it.id == id } ?: return
+        target.pinned = !target.pinned
+        store.ensurePersisted(target, messageCountHint = target.messages.size)
+        store.save()
     }
     fun clearAttachment() { attachmentRequest++; attachment = null; cancelPrewarm() }
     fun attach(uri: Uri) {
@@ -446,8 +494,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             if (request == attachmentRequest) result.onSuccess { attachment = it }.onFailure { chatError = it.message }
         }
     }
-    fun invalidateDraft() { cancelPrewarm(); cacheSession = null }
-    private var activeModelPath: String? = null
+    fun invalidateDraft() {
+        cancelPrewarm()
+        cacheSession = null
+        cacheContextSignature = null
+        cachePromptHash = null
+    }
+    var activeModelPath by mutableStateOf<String?>(null)
+        private set
     var chatError by mutableStateOf<String?>(null)
         private set
     var promptDecoded by mutableStateOf(false)
@@ -501,7 +555,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         backgroundJob = viewModelScope.launch {
             if (settings.unloadPolicy == "After 1 min") delay(60000)
             while (busy) delay(500)
-            if (isLoaded) unloadModel()
+            if (isLoaded) unloadModel(reason = "Model unloaded while in background to save RAM")
         }
     }
 
@@ -667,9 +721,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun createChat() {
         if (busy) return
+        val current = currentSession
+        if (current != null && !store.isPersisted(current.id) && currentMessages.isEmpty()) {
+            invalidateDraft()
+            clearAttachment()
+            input = ""
+            return
+        }
         cancelPrewarm()
         syncActiveToStore()
-        activate(store.create())
+        activate(store.newDraftSession())
     }
 
     /** Clones the conversation through [index] into a new chat and switches to it. */
@@ -681,7 +742,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val slice = storedSlice.ifEmpty { ChatExport.forkSlice(currentMessages.toList(), index) }
         if (slice.isEmpty()) return
         cancelPrewarm()
-        val branch = store.create()
+        val branch = store.newDraftSession()
         branch.title = ChatExport.forkTitle(source.title)
         branch.trimmed = source.trimmed
         store.replaceMessages(branch, slice)
@@ -739,23 +800,48 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (busy) return
         cancelPrewarm()
         val deletingCurrent = currentSession?.id == id
+        val outcome = com.littlebit.chat.data.DraftChatPolicy.afterDelete(
+            persistedIds = store.sessions.map { it.id },
+            deletedId = id,
+            activeId = currentSession?.id,
+        )
         store.delete(id)
         KvCacheStore.discard(kvCacheDir, id)
         if (deletingCurrent) {
             currentSession = null
             currentMessages.clear()
-            store.sessions.firstOrNull()?.let(::activate) ?: activate(store.create())
+            val next = outcome.nextActiveId?.let { nextId -> store.sessions.firstOrNull { it.id == nextId } }
+            activate(next ?: store.newDraftSession())
         }
     }
 
-    // -------------------------------------------------------- idle auto-unload
+    // -------------------------------------------------------- idle / memory auto-unload
+
+    /** Non-null when a model unloaded (manual, idle, background, or memory pressure). */
+    var unloadBannerReason by mutableStateOf<String?>(null)
+        private set
 
     /** Set when the idle timer unloaded the model, so the chat can offer one-tap reload. */
     var idleUnloaded by mutableStateOf(false)
         private set
     private var idleJob: Job? = null
 
-    fun dismissIdleUnloaded() { idleUnloaded = false }
+    fun dismissUnloadBanner() {
+        unloadBannerReason = null
+        idleUnloaded = false
+    }
+
+    fun dismissIdleUnloaded() = dismissUnloadBanner()
+
+    /** Handles Android trim-memory signals without confusing UI_HIDDEN for low RAM. */
+    fun onSystemMemoryPressure(level: Int) {
+        if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return
+        val critical = level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE
+        if (!critical) return
+        if (!isLoaded || busy || isGenerating || benchmarking || studioBusy) return
+        unloadModel(reason = "Model unloaded due to low device RAM")
+    }
 
     fun idleUnloadMinutes(): Int = when (settings.idleUnload) {
         "2 min" -> 2
@@ -775,7 +861,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             if (busy || isGenerating || benchmarking || studioBusy) return@launch
             if (ttsController?.speakingId?.value != null) return@launch
             idleUnloaded = true
-            unloadModel()
+            unloadModel(reason = "Model unloaded after idle timeout to save RAM")
         }
     }
 
@@ -783,6 +869,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         invalidateDraft()
         clearAttachment()
         used = 0; ttft = 0.0; prefill = 0.0; lastTps = 0.0
+        thinkingStartMs = 0L
+        lastThinkingSeconds = null
+        lastThinkingOwner = null
         currentSession = session
         currentMessages.clear()
         currentMessages.addAll(session.messages)
@@ -794,6 +883,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Copy the observable message list back into the persistent session. */
     private fun syncActiveToStore() {
         val s = currentSession ?: return
+        if (!store.isPersisted(s.id) &&
+            !com.littlebit.chat.data.DraftChatPolicy.shouldPersist(currentMessages.size, s.title, s.pinned)
+        ) {
+            return
+        }
         try {
             val retained = store.replaceMessages(s, currentMessages.toList())
             if (retained != currentMessages.toList()) {
@@ -1170,6 +1264,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             copyFallbackAvailable = false
             settings.lastDocumentName = name
             settings.lastModelPath = source
+            unloadBannerReason = null
+            idleUnloaded = false
             modelLoadSuccessVersion += 1
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
@@ -1208,7 +1304,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun unloadModel() {
+    fun unloadModel(reason: String? = "Model unloaded — RAM freed.") {
         if (busy) return
         cancelPrewarm()
         loadProgress = 0f
@@ -1220,7 +1316,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             activeModelPath = null
             lastDirectUri = null
             copyFallbackAvailable = false
-            loadStatus = "Model unloaded — RAM freed."
+            unloadBannerReason = reason
+            loadStatus = reason ?: "Model unloaded — RAM freed."
         }
     }
 
@@ -1250,15 +1347,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         } else sendFrom(null)
     }
 
-    private fun sendFrom(replaceFrom: Int?) {
+    private fun sendFrom(replaceFrom: Int?): Boolean {
         val file = attachment
         val text = listOfNotNull(input.trim().takeIf { it.isNotEmpty() }, file?.prompt).joinToString("\n\n")
         val calc = settings.calculator && file == null && text.startsWith("/calc ")
-        if (text.isBlank() || busy || (!engine.isLoaded && !calc && !(cloudMode && cloudSupported))) return
+        if (text.isBlank() || busy || (!engine.isLoaded && !calc && !(cloudMode && cloudSupported))) return false
         if (cloudMode && cloudSupported && !calc) {
             searchOnce = false
-            sendCloud(text, replaceFrom)
-            return
+            return sendCloud(text, replaceFrom)
         }
         val session = currentSession
         val storedPrior = session?.let { chatSession ->
@@ -1273,7 +1369,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             replaceFrom?.let { currentMessages.take(it) } ?: currentMessages.toList()
         }
         val query = if (com.littlebit.chat.BuildConfig.WEB_SEARCH && searchOnce && !calc) {
-            SearchQueryBuilder.build(input, prior.filter { it.role == "user" }.map { it.content })
+            SearchQueryBuilder.build(input, prior.filter { it.role == "user" }.map { it.visibleContent })
         } else ""
         searchOnce = false
         val draft = speculative?.takeIf { query.isEmpty() && it.prompt == text }
@@ -1301,9 +1397,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     used = 0
                     syncActiveToStore()
                 } else engineMutex.withLock {
-                    val matched = draft?.takeIf { it.tokens > 0 && it.formatted.isNotEmpty() &&
-                        it.sampling == samplingParams() && !settings.clock && cacheSession == currentSession?.id &&
-                        cacheSystem == settings.systemPrompt && replaceFrom == null && prior.size == currentMessages.size }
+                    val matched = draft?.takeIf {
+                        it.tokens > 0 && it.formatted.isNotEmpty() &&
+                            it.sampling == samplingParams() && !settings.clock && cacheSession == currentSession?.id &&
+                            it.promptHash.isNotEmpty() && it.promptHash == assembleForTurn(text, prior).promptHash &&
+                            replaceFrom == null && prior.size == currentMessages.size
+                    }
                     val sources = if (query.isBlank()) emptyList() else {
                         searchQuery = query
                         try { withContext(Dispatchers.IO) { com.littlebit.chat.web.Search.fetch(query, settings.searchProvider, settings.searxUrl) } }
@@ -1326,11 +1425,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 chatError = e.message ?: "Generation failed"
             } finally { endTurn() }
         }
+        return true
     }
 
     fun sendText(text: String) { if (!busy) { input = text; send() } }
     @Volatile private var stopRequested = false
-    fun stopGeneration() { stopRequested = true; engine.stop(); cloudJob?.cancel() }
+    fun stopGeneration() {
+        stopRequested = true
+        isStopping = true
+        engine.stop()
+        cloudJob?.cancel()
+    }
 
     fun removeMessage(index: Int) {
         if (busy || index !in currentMessages.indices) return
@@ -1338,17 +1443,83 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         currentMessages.removeAt(index)
         syncActiveToStore()
     }
-    fun resend(index: Int, replacement: String) {
-        if (busy || !isLoaded || replacement.isBlank() || currentMessages.getOrNull(index)?.role != "user") return
+    fun resend(index: Int, replacement: String): Boolean {
+        if (busy || replacement.isBlank() || currentMessages.getOrNull(index)?.role != "user") return false
+        if (!isLoaded && !(cloudMode && cloudSupported)) return false
+        val previousInput = input
+        input = replacement
+        val started = sendFrom(index)
+        if (!started) {
+            input = previousInput
+            return false
+        }
         invalidateDraft()
         clearAttachment()
-        input = replacement
-        sendFrom(index)
+        return true
     }
+
     fun regenerate(index: Int) {
-        if (index != currentMessages.lastIndex) return
-        val user = currentMessages.indexOfLast { it.role == "user" }
-        if (user >= 0) resend(user, currentMessages[user].content)
+        if (busy || index !in currentMessages.indices || index != currentMessages.lastIndex) return
+        val target = currentMessages[index]
+        if (target.role == "user") {
+            resend(index, target.content)
+            return
+        }
+        val userIndex = currentMessages.subList(0, index).indexOfLast { it.role == "user" }
+        if (userIndex < 0) return
+        val user = currentMessages[userIndex]
+        if (cloudMode && cloudSupported) {
+            sendCloud(user.content, replaceFrom = null, replaceIndex = index)
+            return
+        }
+        if (!isLoaded) return
+        invalidateDraft()
+        clearAttachment()
+        regenerateAssistant(
+            userIndex = userIndex,
+            targetSessionId = currentSession?.id,
+            targetMessageId = target.id,
+            user = user,
+        )
+    }
+
+    private fun regenerateAssistant(
+        userIndex: Int,
+        targetSessionId: String?,
+        targetMessageId: String,
+        user: ChatMessage,
+    ) {
+        val session = currentSession
+        val storedPrior = session?.let { chatSession ->
+            val userOrdinal = chatSession.oldestOrdinal + userIndex
+            store.messagesBefore(chatSession.id, userOrdinal)
+        }.orEmpty()
+        val prior = storedPrior.ifEmpty { currentMessages.take(userIndex) }
+        stopRequested = false
+        regeneratingMessageId = targetMessageId
+        if (settings.notifyGeneration) foreground("Generating…", ::stopGeneration)
+        isGenerating = true
+        viewModelScope.launch(inference) {
+            try {
+                cancelPrewarmSuspend()
+                engineMutex.withLock {
+                    if (stopRequested) return@withLock
+                    val prompt = formatPrompt(user.content, prior, user.fast)
+                    tryWarmKvCache(prior)
+                    generateReply(
+                        prompt = prompt,
+                        draft = null,
+                        targetSessionId = targetSessionId,
+                        targetMessageId = targetMessageId,
+                        appendContinuation = false,
+                    )
+                }
+            } catch (e: Exception) {
+                chatError = e.message ?: "Regeneration failed"
+            } finally {
+                endTurn()
+            }
+        }
     }
 
     /** Steps the visible swipe of the reply at [index]. */
@@ -1374,18 +1545,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Rewrites the message at [index] in place, keeping its swipe history. */
-    fun editMessage(index: Int, content: String) {
-        if (index !in currentMessages.indices || content.isBlank()) return
-        val trimmedContent = content.trim().ifBlank { return }
-        val edited = currentMessages[index].copy(
-            content = trimmedContent,
-            variants = emptyList(),
-            activeVariant = 0,
-        )
-        if (edited == currentMessages[index]) return
+    fun editMessage(index: Int, content: String): Boolean {
+        if (busy || index !in currentMessages.indices || content.isBlank()) return false
+        val trimmedContent = content.trim().ifBlank { return false }
+        val edited = currentMessages[index].withEditedContent(trimmedContent)
+        if (edited == currentMessages[index]) return true
         currentMessages[index] = edited
         invalidateDraft()
         syncActiveToStore()
+        return true
     }
 
     /**
@@ -1401,6 +1569,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (!force && !settings.autoSummarize) return
         val stored = store.allMessages(session.id)
         val turns = ChatSummary.selectTurnsToSummarize(stored)
+            .map { it.copy(content = it.visibleContent) }
         if (turns.isEmpty()) return
         val prompt = ChatSummary.buildSummaryPrompt(session.summaryText.orEmpty(), turns)
         if (prompt.isBlank()) return
@@ -1461,6 +1630,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val previous = currentMessages.getOrNull(index) ?: return
         val user = currentMessages.getOrNull(index - 1) ?: return
         if (!previous.cutOff || user.role != "user") return
+        val targetSessionId = currentSession?.id
+        val targetMessageId = previous.id
         stopRequested = false
         if (settings.notifyGeneration) foreground("Generating…", ::stopGeneration)
         isGenerating = true
@@ -1474,14 +1645,24 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         userOrdinal?.let { store.messagesBefore(chatSession.id, it) }
                     }.orEmpty()
                     val prior = storedPrior.ifEmpty { currentMessages.take(index - 1) }
-                    val prompt = formatPrompt(user.content, prior, user.fast, previous.content)
-                    generateReply(prompt, null, previous.content, index)
+                    val prompt = formatPrompt(user.content, prior, user.fast, previous.visibleContent)
+                    generateReply(
+                        prompt = prompt,
+                        draft = null,
+                        seed = previous.visibleContent,
+                        targetSessionId = targetSessionId,
+                        targetMessageId = targetMessageId,
+                        appendContinuation = true,
+                    )
                 }
             } catch (e: Exception) { chatError = e.message } finally { endTurn() }
         }
     }
-    private     fun endTurn() {
+    private fun endTurn() {
         finishForeground()
+        regeneratingMessageId = null
+        isStopping = false
+        thinkingStartMs = 0L
         rawStream = ""
         streamActive = false
         isPrefilling = false
@@ -1497,52 +1678,63 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // Called with the engine mutex. Trim whole oldest turns in the inference
     // prompt only; the complete conversation remains available in history.
-    private fun formatPrompt(userText: String, prior: List<ChatMessage> = currentMessages.toList(),
-                             fast: Boolean = fastMode || settings.thinkingBudget == "Off", tail: String = "",
-                             grounded: Boolean = false): String {
-        // The offline-refusal and search-grounded clauses are mutually exclusive;
-        // cacheSystem below records the effective prompt, so switching modes
-        // resets the KV prefix before a new turn is formatted.
-        val noteLines = Notes.contextLines(notes, currentSession?.id)
-        // A stored summary rides along as a compact block; it is derived from
-        // raw turns the user already saw, never from untrusted text.
-        val summaryBlock = currentSession?.summaryText
-            ?.takeIf { it.isNotBlank() }
-            ?.let { ChatSummary.promptBlock(it) }
-            .orEmpty()
-        val system = SearchPrompts.withNotes(SearchPrompts.forMode(settings.systemPrompt, grounded), noteLines) +
-            if (settings.clock) "\n" + com.littlebit.chat.plugins.PluginRegistry.timeContext() else "" + summaryBlock
-        val history = prior.map { m ->
-            m.role to when {
-                m.role == "assistant" -> ThinkBlocks.strip(m.content)
-                m.fast -> ThinkBlocks.withNoThink(m.content, modelInfo?.architecture)
-                else -> m.content
-            }
-        }.toMutableList()
-        history.add("user" to if (fast) ThinkBlocks.withNoThink(userText, modelInfo?.architecture) else userText)
+    private fun formatPrompt(
+        userText: String,
+        prior: List<ChatMessage> = currentMessages.toList(),
+        fast: Boolean = fastMode || settings.thinkingBudget == "Off",
+        tail: String = "",
+        grounded: Boolean = false,
+    ): String {
+        val workingPrior = prior.toMutableList()
         var trimmed = false
         while (true) {
-            val prompt = (if (settings.chatTemplate == ChatTemplate.MODEL_DEFAULT.id) {
-                engine.formatChat(system, history, thinking = !fast)
-            } else {
-                ChatTemplate.byId(settings.chatTemplate).render(
-                    system,
-                    history.map { (role, content) -> ChatTemplate.Turn(role, content) },
-                    settings.customTemplate,
-                )
-            }) + tail
+            val assembled = assembleForTurn(
+                userText = userText,
+                prior = workingPrior,
+                fast = fast,
+                grounded = grounded,
+                modelDefaultRenderer = { sys, turns ->
+                    engine.formatChat(sys, turns.map { it.role to it.content }, thinking = !fast)
+                },
+            )
+            val prompt = assembled.text + tail
             val size = engine.promptSize(prompt)
-            if (size <= capacity - minOf(128, capacity / 8) || history.size == 1) {
-                require(size in 1..(capacity - 4)) { "This message exceeds the loaded context. Shorten it or reload with a larger context." }
-                if (trimmed || size >= capacity - 128 || cacheSession != currentSession?.id || cacheSystem != system) {
+            if (size <= capacity - minOf(128, capacity / 8) || workingPrior.isEmpty()) {
+                require(size in 1..(capacity - 4)) {
+                    "This message exceeds the loaded context. Shorten it or reload with a larger context."
+                }
+                // Live KV cache validity tracks template/system/lore-note-summary prefix
+                // configuration, NOT per-turn conversation history (nativeGenerate reuses
+                // the longest common token prefix across turns without engine.reset()).
+                val contextSignature = PromptAssembler.hash(
+                    systemPrompt = assembled.system,
+                    lore = emptyList(),
+                    authorNote = authorNote,
+                    summary = currentSession?.summaryText.orEmpty(),
+                    history = emptyList(),
+                    userText = "",
+                    fast = fast,
+                    template = settings.chatTemplate,
+                )
+                if (
+                    trimmed ||
+                    size >= capacity - 128 ||
+                    cacheSession != currentSession?.id ||
+                    cacheSystem != assembled.system ||
+                    cacheContextSignature != contextSignature
+                ) {
                     engine.reset()
                 }
                 cacheSession = currentSession?.id
-                cacheSystem = system
+                cacheSystem = assembled.system
+                cacheContextSignature = contextSignature
+                cachePromptHash = assembled.promptHash
                 return prompt
             }
-            history.removeAt(0)
-            while (history.size > 1 && history.first().first != "user") history.removeAt(0)
+            workingPrior.removeAt(0)
+            while (workingPrior.isNotEmpty() && workingPrior.first().role != "user") {
+                workingPrior.removeAt(0)
+            }
             trimmed = true
         }
     }
@@ -1600,10 +1792,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         sourceFd = reopened
     }
 
-    private suspend fun generateReply(prompt: String, draft: SpeculativeDraft?, seed: String = "", replaceIndex: Int? = null,
-                                      sources: List<String> = emptyList(), warm: Boolean = false,
-                                      searched: String = "") = kotlinx.coroutines.coroutineScope {
+    private suspend fun generateReply(
+        prompt: String,
+        draft: SpeculativeDraft?,
+        seed: String = "",
+        targetSessionId: String? = currentSession?.id,
+        targetMessageId: String? = null,
+        appendContinuation: Boolean = false,
+        sources: List<String> = emptyList(),
+        warm: Boolean = false,
+        searched: String = "",
+    ) = kotlinx.coroutines.coroutineScope {
         streamActive = true
+        isStopping = false
+        thinkingStartMs = 0L
+        lastThinkingSeconds = null
+        lastThinkingOwner = null
         rawStream = seed + (draft?.buffer?.toString() ?: "")
         isPrefilling = rawStream.isEmpty()
         lastTokens = draft?.tokens ?: 0
@@ -1617,6 +1821,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             promptProgress = "$done / $total tokens"
         }
         val output = StringBuilder(rawStream)
+        if (output.isNotEmpty()) {
+            val initNow = android.os.SystemClock.elapsedRealtime()
+            if (output.indexOf(ThinkBlocks.SHORT_OPEN) >= 0 || output.indexOf("<thinking>") >= 0) {
+                thinkingStartMs = initNow
+                if (output.indexOf(ThinkBlocks.SHORT_CLOSE) >= 0 || output.indexOf("</thinking>") >= 0) {
+                    lastThinkingSeconds = 0.1
+                }
+            }
+        }
+        val maxDelimLen = maxOf(
+            ThinkBlocks.SHORT_OPEN.length,
+            ThinkBlocks.SHORT_CLOSE.length,
+            "<thinking>".length,
+            "</thinking>".length,
+        )
         var nextUpdate = 0L
         var nextSave = android.os.SystemClock.elapsedRealtime() + 2000L
         var saveJob: Job? = null
@@ -1625,8 +1844,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         var pieces = 0
         val accept: (String) -> Unit = { piece ->
             if (stopRequested) engine.stop()
+            val scanStart = (output.length - maxDelimLen).coerceAtLeast(0)
             output.append(piece)
             val now = android.os.SystemClock.elapsedRealtime()
+            if (lastThinkingSeconds == null) {
+                if (thinkingStartMs == 0L && (
+                        output.indexOf(ThinkBlocks.SHORT_OPEN, scanStart) >= 0 ||
+                            output.indexOf("<thinking>", scanStart) >= 0
+                        )
+                ) {
+                    thinkingStartMs = now
+                }
+                if (thinkingStartMs > 0L && (
+                        output.indexOf(ThinkBlocks.SHORT_CLOSE, scanStart) >= 0 ||
+                            output.indexOf("</thinking>", scanStart) >= 0
+                        )
+                ) {
+                    lastThinkingSeconds = ((now - thinkingStartMs).coerceAtLeast(100L)) / 1000.0
+                }
+            }
             if (now >= nextUpdate) {
                 rawStream = output.toString()
                 isPrefilling = false
@@ -1636,7 +1872,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             if (pieces == 1 || pieces % 8 == 0) {
                 updateMetrics()
             }
-            if (now >= nextSave && replaceIndex == null && session != null && saveJob?.isActive != true) {
+            if (now >= nextSave && targetMessageId == null && session != null && saveJob?.isActive != true) {
                 val partial = output.toString()
                 saveJob = launch(Dispatchers.IO) { persistStreamingDraft(session, history, partial) }
                 nextSave = now + 2000L
@@ -1694,50 +1930,85 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         lastTps = result.tokensPerSec
         if (result.status < 0) chatError = "${result.error ?: "token_decode: generation failed"} " +
             "[${modelInfo?.architecture ?: "unknown"} · $activeBackendLabel · ctx $capacity · ${settings.threads} threads]"
-        val timing = replaceIndex?.let { currentMessages[it].timing }?.followedBy(result.timing) ?: result.timing
-        val replaced = replaceIndex?.let { currentMessages.getOrNull(it) }
+        val sameSession = currentSession?.id == targetSessionId
+        val resolvedReplaced = if (sameSession && targetMessageId != null) {
+            currentMessages.firstOrNull { it.id == targetMessageId }
+        } else {
+            null
+        }
+        val timing = if (appendContinuation && resolvedReplaced != null) {
+            resolvedReplaced.timing?.followedBy(result.timing) ?: result.timing
+        } else {
+            result.timing
+        }
         val message = ChatMessage(
             role = "assistant",
             content = rawStream,
             cutOff = result.isStopped || result.isContextFull || result.tokens >= limit,
             timing = timing,
             backend = activeBackendLabel,
-            sources = replaced?.sources ?: sources,
-            searchQuery = replaced?.searchQuery ?: searched,
+            sources = resolvedReplaced?.sources ?: sources,
+            searchQuery = resolvedReplaced?.searchQuery ?: searched,
             // A regenerated reply keeps the row identity so swipes stay stable.
-            id = replaced?.id ?: java.util.UUID.randomUUID().toString(),
+            id = resolvedReplaced?.id ?: java.util.UUID.randomUUID().toString(),
         )
         androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
-            if (message.content.isNotBlank()) {
-                if (replaceIndex == null) currentMessages.add(message) else {
-                    // Regenerating keeps the reply being replaced as variant 0
-                    // and appends this one, so the user can swipe back. An
-                    // identical reply just re-selects that swipe.
-                    val previous = currentMessages[replaceIndex]
-                    val identical = previous.variants.lastOrNull()?.content == message.content
-                    val swiped = if (identical) {
-                        previous.withVariantAt(previous.variants.lastIndex)
-                    } else {
-                        previous.swipeTo(
-                            message.content,
-                            timingJson = com.littlebit.chat.data.db.ChatSql.timingJson(timing),
-                            now = System.currentTimeMillis(),
-                        )
+            if (message.content.isNotBlank() && currentSession?.id == targetSessionId) {
+                if (targetMessageId == null) {
+                    currentMessages.add(message)
+                    if (lastThinkingSeconds != null) {
+                        lastThinkingOwner = message.id to 0
                     }
-                    currentMessages[replaceIndex] = swiped.copy(
-                        cutOff = message.cutOff,
-                        backend = message.backend,
-                        sources = message.sources,
-                        searchQuery = message.searchQuery,
-                        timing = timing,
-                    )
+                } else {
+                    val resolvedIdx = currentMessages.indexOfFirst { it.id == targetMessageId }
+                    if (resolvedIdx >= 0) {
+                        val previous = currentMessages[resolvedIdx]
+                        if (appendContinuation) {
+                            currentMessages[resolvedIdx] = previous.withEditedContent(message.content).copy(
+                                cutOff = message.cutOff,
+                                backend = message.backend,
+                                sources = message.sources,
+                                searchQuery = message.searchQuery,
+                                timing = timing,
+                            )
+                            if (lastThinkingSeconds != null) {
+                                lastThinkingOwner = targetMessageId to previous.activeVariant
+                            }
+                        } else {
+                            // Regenerating keeps the reply being replaced as variant 0
+                            // and appends this one, so the user can swipe back. An
+                            // identical reply just re-selects that swipe.
+                            val identical = previous.variants.lastOrNull()?.content == message.content ||
+                                (previous.variants.isEmpty() && previous.content == message.content)
+                            val swiped = if (identical) {
+                                if (previous.variants.isEmpty()) previous else previous.withVariantAt(previous.variants.lastIndex)
+                            } else {
+                                previous.swipeTo(
+                                    message.content,
+                                    timingJson = com.littlebit.chat.data.db.ChatSql.timingJson(timing),
+                                    now = System.currentTimeMillis(),
+                                )
+                            }
+                            currentMessages[resolvedIdx] = swiped.copy(
+                                cutOff = message.cutOff,
+                                backend = message.backend,
+                                sources = message.sources,
+                                searchQuery = message.searchQuery,
+                                timing = timing,
+                            )
+                            if (lastThinkingSeconds != null) {
+                                lastThinkingOwner = targetMessageId to swiped.activeVariant
+                            }
+                        }
+                    }
                 }
             }
+            regeneratingMessageId = null
             streamActive = false
             rawStream = ""
         }
         syncActiveToStore()
-        if (replaceIndex == null) saveKvCacheAfterTurn()
+        if (targetMessageId == null) saveKvCacheAfterTurn()
     }
 
     @Volatile private var activeBenchmark: LlmEngine? = null
@@ -1890,6 +2161,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 try {
                     val prompt = formatPrompt(text)
                     draft.formatted = prompt
+                    draft.promptHash = cachePromptHash.orEmpty()
                     val limit = minOf(384, settings.maxTokens)
                     val res = engine.generate(prompt, draft.sampling.copy(maxTokens = limit)) { piece ->
                         draft.buffer.append(piece)
@@ -1949,20 +2221,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ------------------------------------------------------------- assistants
+    fun canSelectAssistant(assistant: Assistant): Boolean {
+        val linkedModel = assistant.modelUri.trim()
+        return linkedModel.isEmpty() || linkedModel == activeModelPath || !busyForLlmLoad
+    }
+
     fun selectAssistant(id: String) {
         val assistant = assistants.firstOrNull { it.id == id } ?: return
+        if (!canSelectAssistant(assistant)) {
+            chatError = "Wait for the current turn or model load to finish before switching to this assistant."
+            return
+        }
         activeAssistantId = id
         assistantStore.setActive(id)
         applyAssistant(assistant, persist = true)
     }
 
-    fun saveAssistant(assistant: Assistant) {
+    fun saveAssistant(assistant: Assistant): Boolean {
+        if (activeAssistantId == assistant.id && !canSelectAssistant(assistant)) {
+            chatError = "Finish generating or loading before changing the active assistant's model."
+            return false
+        }
         val list = assistants.toMutableList()
         val index = list.indexOfFirst { it.id == assistant.id }
         if (index >= 0) list[index] = assistant else list.add(assistant)
         assistants = list
         assistantStore.save(list)
         if (activeAssistantId == assistant.id) applyAssistant(assistant, persist = true)
+        return true
     }
 
     fun deleteAssistant(id: String) {
@@ -1987,39 +2273,28 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         assistantTemperature = assistant.temperature
         assistantMaxTokens = assistant.maxTokens
         if (!persist) return
-        // A linked card composes with the assistant prompt instead of replacing
-        // it, so an assistant without a card keeps behaving exactly as before.
-        val card = assistant.linkedCharacterId
-            .takeIf { it.isNotBlank() }
-            ?.let { characterStore.find(it) }
-        val systemPrompt = if (card == null) {
-            assistant.systemPrompt
-        } else {
-            companionPrompt(assistant.systemPrompt, card)
-        }
-        settings.systemPrompt = systemPrompt
-        settings.customPrompt = systemPrompt
+        // Linked character cards are composed by PromptAssembler so BEFORE_CHAR
+        // and AFTER_CHAR lore keep their exact positions without duplicating
+        // the card inside settings.systemPrompt.
+        settings.systemPrompt = assistant.systemPrompt
+        settings.customPrompt = assistant.systemPrompt
         settings.persona = if (assistant.id == Assistants.GENERAL_ID) "Concise" else "Custom"
         assistant.preferThinkMode?.let { updateFastMode(!it) }
-        // The linked template wins only when the user picked one explicitly.
+        // Linked metadata wins when explicitly configured on the assistant.
         assistant.templateId.takeIf { it.isNotBlank() }?.let { settings.chatTemplate = it }
-        invalidateDraft()
-    }
-
-    /**
-     * Card text joined onto an assistant prompt. Card fields are authored
-     * templates, so macros expand here — never on raw user input.
-     */
-    private fun companionPrompt(base: String, card: CharacterCard): String {
-        val values = Macros.valuesFor(card, userPersona = settings.persona, userName = settings.persona)
-        val blocks = buildList {
-            if (card.description.isNotBlank()) add(Macros.expand(card.description, values))
-            if (card.personality.isNotBlank()) add(Macros.expand(card.personality, values))
-            if (card.scenario.isNotBlank()) add(Macros.expand(card.scenario, values))
-            card.cardSystemPrompt().takeIf { it.isNotBlank() }?.let { add(Macros.expand(it, values)) }
+        assistant.samplerPresetId.takeIf { it.isNotBlank() }?.let { presetId ->
+            SamplerPresets.byId(presetId)?.let { settings.samplerConfig = it.config }
         }
-        if (blocks.isEmpty()) return base
-        return listOf(base.trim(), blocks.joinToString("\n")).filter { it.isNotBlank() }.joinToString("\n\n")
+        val linkedModel = assistant.modelUri.trim()
+        if (linkedModel.isNotEmpty() && linkedModel != activeModelPath && !busyForLlmLoad) {
+            if (linkedModel.startsWith("content://")) {
+                loadModelFromUri(Uri.parse(linkedModel))
+            } else {
+                val localFile = File(linkedModel)
+                if (localFile.isFile) loadLocalModel(localFile)
+            }
+        }
+        invalidateDraft()
     }
 
     // ------------------------------------------------------- character cards
@@ -2078,52 +2353,177 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         invalidateDraft()
     }
 
+    suspend fun importLorebookAsync(bytes: ByteArray, name: String): String? {
+        val parsed = withContext(Dispatchers.IO) {
+            if (bytes.isEmpty()) {
+                LorebookJson.Result.Failure("That file is empty.")
+            } else {
+                val text = String(bytes, Charsets.UTF_8)
+                LorebookJson.parse(text, fallbackId = LorebookStore.sanitizeId(name) + ".json")
+            }
+        }
+        return when (parsed) {
+            is LorebookJson.Result.Failure -> {
+                chatError = parsed.message
+                parsed.message
+            }
+            is LorebookJson.Result.Success -> {
+                val book = parsed.book
+                val stamped = if (book.id.isBlank()) book.copy(id = LorebookStore.sanitizeId(name)) else book
+                withContext(NonCancellable) {
+                    val saved = withContext(Dispatchers.IO) { lorebookStore.writeFile(stamped) }
+                    if (saved != null) {
+                        lorebookStore.commitUpsert(saved)
+                        settings.activeLorebookId = saved.id
+                        chatError = null
+                        invalidateDraft()
+                        null
+                    } else {
+                        val error = lorebookStore.lastError ?: "Could not save that lorebook."
+                        chatError = error
+                        error
+                    }
+                }
+            }
+        }
+    }
+
     fun importLorebook(bytes: ByteArray, name: String) {
         when (val result = lorebookStore.importBytes(bytes, name)) {
-            is LorebookJson.Result.Success -> chatError = null
+            is LorebookJson.Result.Success -> {
+                settings.activeLorebookId = result.book.id
+                chatError = null
+                invalidateDraft()
+            }
             is LorebookJson.Result.Failure -> chatError = result.message
         }
     }
 
-    fun deleteLorebook(id: String) = lorebookStore.delete(id)
+    fun saveLorebook(book: Lorebook): Boolean {
+        return if (lorebookStore.upsert(book)) {
+            chatError = null
+            invalidateDraft()
+            true
+        } else {
+            chatError = lorebookStore.lastError ?: "Could not save that lorebook."
+            false
+        }
+    }
+
+    fun deleteLorebook(id: String): Boolean {
+        if (!lorebookStore.delete(id)) {
+            chatError = lorebookStore.lastError ?: "Could not delete that lorebook."
+            return false
+        }
+        if (settings.activeLorebookId == id) settings.activeLorebookId = ""
+        chatError = null
+        invalidateDraft()
+        return true
+    }
+
+    fun selectLorebook(id: String) {
+        if (settings.activeLorebookId == id) return
+        settings.activeLorebookId = id
+        invalidateDraft()
+    }
+
+    /** Scans the active lorebook using the same thought-stripped history normalization as generation. */
+    fun previewLoreMatches(
+        book: Lorebook,
+        prior: List<ChatMessage>,
+        currentInput: String,
+    ): List<LoreMatch> {
+        val scanLines = prior.map(::historyLine) + listOfNotNull(currentInput.takeIf { it.isNotBlank() })
+        return LoreScanner.scan(book, scanLines)
+    }
 
     /**
      * Assembles the prompt through [PromptAssembler], so local and cloud turns
      * share one path and the KV hash covers lore and the Author's Note.
      */
-    fun assemblePrompt(userText: String, prior: List<ChatMessage>): AssembledPrompt {
+    fun assemblePrompt(userText: String, prior: List<ChatMessage>): AssembledPrompt =
+        assembleForTurn(
+            userText = userText,
+            prior = prior,
+            fast = fastMode || settings.thinkingBudget == "Off",
+            grounded = false,
+            modelDefaultRenderer = { system, turns ->
+                if (!engine.isLoaded) {
+                    ""
+                } else {
+                    runCatching {
+                        engine.formatChat(
+                            system,
+                            turns.map { it.role to it.content },
+                            thinking = !(fastMode || settings.thinkingBudget == "Off"),
+                        )
+                    }.getOrDefault("")
+                }
+            },
+        )
+
+    private fun assembleForTurn(
+        userText: String,
+        prior: List<ChatMessage>,
+        fast: Boolean = fastMode || settings.thinkingBudget == "Off",
+        grounded: Boolean = false,
+        includeCurrentUserInLore: Boolean = true,
+        modelDefaultRenderer: ((String, List<ChatTemplate.Turn>) -> String)? = null,
+    ): AssembledPrompt {
         val session = currentSession
-        val book = activeLorebook()
-        val history = if (book != null && !book.enabled) emptyList() else store.allMessages(session?.id.orEmpty())
-        val matches = book?.let {
-            LoreScanner.scan(it, history.map(::historyLine))
-        }.orEmpty()
+        val noteLines = Notes.contextLines(notes, session?.id)
+        val systemWithNotes = SearchPrompts.withNotes(SearchPrompts.forMode(settings.systemPrompt, grounded), noteLines)
+        val effectiveSystem = if (settings.clock) {
+            val timeLine = com.littlebit.chat.plugins.PluginRegistry.timeContext()
+            if (systemWithNotes.isBlank()) timeLine else "$systemWithNotes\n$timeLine"
+        } else {
+            systemWithNotes
+        }
+        val book = activeLorebook()?.takeIf { it.enabled }
+        val scanLines = prior.map(::historyLine) +
+            listOfNotNull(userText.takeIf { includeCurrentUserInLore && it.isNotBlank() })
+        val matches = book?.let { LoreScanner.scan(it, scanLines) }.orEmpty()
+        val sanitizedHistory = prior.map { message ->
+            val visible = message.visibleContent
+            val normalized = when {
+                message.role == "assistant" -> ThinkBlocks.strip(visible)
+                message.fast -> ThinkBlocks.withNoThink(visible, modelInfo?.architecture)
+                else -> visible
+            }
+            message.copy(content = normalized)
+        }
+        val effectiveUser = if (userText.isNotEmpty() && fast) {
+            ThinkBlocks.withNoThink(userText, modelInfo?.architecture)
+        } else {
+            userText
+        }
         return PromptAssembler.assemble(
-            systemPrompt = settings.systemPrompt,
+            systemPrompt = effectiveSystem,
             characterCard = activeCharacter(),
             userPersona = settings.persona,
             userName = settings.persona,
             loreMatches = matches,
             authorNote = authorNote,
             chatSummary = session?.summaryText,
-            history = if (prior.isEmpty()) history else prior,
-            userText = userText,
-            fast = fastMode,
+            history = sanitizedHistory,
+            userText = effectiveUser,
+            fast = fast,
             chatTemplate = settings.chatTemplate,
             customTemplate = settings.customTemplate,
-            modelDefaultRenderer = { system, turns ->
-                engine.formatChat(system, turns.map { it.role to it.content }, thinking = !fastMode)
-            },
+            modelDefaultRenderer = modelDefaultRenderer,
         )
     }
 
     private fun activeLorebook(): Lorebook? =
         settings.activeLorebookId.takeIf { it.isNotBlank() }?.let { lorebookStore.find(it) }
 
-    private fun historyLine(message: ChatMessage): String = if (message.fast) {
-        ThinkBlocks.withNoThink(message.content, modelInfo?.architecture)
-    } else {
-        ThinkBlocks.strip(message.content)
+    private fun historyLine(message: ChatMessage): String {
+        val visible = message.visibleContent
+        return if (message.fast) {
+            ThinkBlocks.withNoThink(visible, modelInfo?.architecture)
+        } else {
+            ThinkBlocks.strip(visible)
+        }
     }
 
     // ------------------------------------------------------------ context notes
@@ -2167,26 +2567,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // --------------------------------------------------------------- KV cache
     /**
-     * Imports a Chat JSON export. Returns a user-facing error, or null on success.
-     * Every imported chat becomes a normal session so it can be renamed or deleted.
-     *
-     * [chatJson] keeps the historical behaviour of a one-shot Chat import and
-     * also accepts SillyTavern JSONL and OpenAI conversation exports, which the
-     * same picker can hand us.
+     * Imports a chat export (LittleBit Chat JSON, SillyTavern `.jsonl`, or
+     * OpenAI `conversations.json`). Returns a user-facing error, or null on success.
      */
     fun importChat(text: String, chatJson: Boolean = true): String? {
+        if (chatJson) {
+            return when (val parsed = ChatImporter.parse(text)) {
+                is ChatImporter.Result.Failure -> parsed.message
+                is ChatImporter.Result.Success -> {
+                    adoptImportedChats(parsed.detected.chats.map { it.title to it.messages })
+                    null
+                }
+            }
+        }
         val parsed = ChatImport.parse(text)
         if (parsed is ChatImportResult.Failure) return parsed.message
         parsed as ChatImportResult.Success
-        var first: ChatSession? = null
-        for (chat in parsed.chats) {
-            val session = store.create()
-            session.title = chat.title
-            store.replaceMessages(session, chat.messages)
-            store.touch(session)
-            if (first == null) first = session
-        }
-        first?.let { activate(it) }
+        adoptImportedChats(parsed.chats.map { it.title to it.messages })
         return null
     }
 
@@ -2198,15 +2595,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val parsed = SillyTavernJsonl.parse(text)
         if (parsed is SillyTavernJsonl.Result.Failure) return parsed.message
         parsed as SillyTavernJsonl.Result.Success
-        var first: ChatSession? = null
-        for (chat in parsed.chats) {
-            val session = store.create()
-            session.title = chat.title
-            store.replaceMessages(session, chat.messages)
-            store.touch(session)
-            if (first == null) first = session
-        }
-        first?.let { activate(it) }
+        adoptImportedChats(parsed.chats.map { it.title to it.messages })
         return null
     }
 
@@ -2218,16 +2607,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val parsed = OpenAiConversations.parse(text)
         if (parsed is OpenAiConversations.Result.Failure) return parsed.message
         parsed as OpenAiConversations.Result.Success
+        adoptImportedChats(parsed.chats.map { it.title to it.messages })
+        return null
+    }
+
+    private fun adoptImportedChats(chats: List<Pair<String, List<ChatMessage>>>) {
         var first: ChatSession? = null
-        for (chat in parsed.chats) {
-            val session = store.create()
-            session.title = chat.title
-            store.replaceMessages(session, chat.messages)
+        for ((title, messages) in chats) {
+            if (messages.isEmpty()) continue
+            val session = store.newDraftSession()
+            session.title = title
+            store.replaceMessages(session, messages)
             store.touch(session)
             if (first == null) first = session
         }
         first?.let { activate(it) }
-        return null
     }
 
     fun refreshKvCacheSize() {
@@ -2260,7 +2654,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val session = currentSession ?: return false
         val dir = kvCacheDir
         val meta = KvCacheStore.readMeta(KvCacheStore.metaFile(dir, session.id)) ?: return false
-        val tag = KvCacheStore.conversationTag(prior.map { it.role to it.content })
+        val tag = assembleForTurn(
+            userText = "",
+            prior = prior,
+            includeCurrentUserInLore = false,
+        ).promptHash
         val compatible = meta.matches(
             modelFingerprint = modelFingerprint(),
             nCtx = capacity,
@@ -2305,7 +2703,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             KvCacheStore.tempFile(dir, session.id).delete()
             return
         }
-        val tag = KvCacheStore.conversationTag(store.allMessages(session.id).map { it.role to it.content })
+        val tag = assembleForTurn(
+            userText = "",
+            prior = store.allMessages(session.id),
+            includeCurrentUserInLore = false,
+        ).promptHash
         val meta = KvCacheMeta(
             chatId = session.id,
             modelFingerprint = modelFingerprint(),
@@ -2372,32 +2774,42 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Standard edition only: stream an OpenAI-compatible reply into the chat. */
-    private fun sendCloud(text: String, replaceFrom: Int?) {
+    private fun sendCloud(text: String, replaceFrom: Int?, replaceIndex: Int? = null): Boolean {
         val preset = CloudPreset.byLabel(settings.cloudPreset)
         val session = currentSession
+        val cutoffIndex = when {
+            replaceIndex != null -> currentMessages.subList(0, replaceIndex).indexOfLast { it.role == "user" }.coerceAtLeast(0)
+            replaceFrom != null -> replaceFrom
+            else -> null
+        }
         val storedHistory = session?.let { chatSession ->
-            if (replaceFrom != null) {
-                val targetOrdinal = chatSession.oldestOrdinal + replaceFrom
+            if (cutoffIndex != null) {
+                val targetOrdinal = chatSession.oldestOrdinal + cutoffIndex
                 store.messagesBefore(chatSession.id, targetOrdinal)
             } else {
                 store.allMessages(chatSession.id)
             }
         }.orEmpty()
         val historyMessages = storedHistory.ifEmpty {
-            replaceFrom?.let { currentMessages.take(it) } ?: currentMessages.toList()
+            cutoffIndex?.let { currentMessages.take(it) } ?: currentMessages.toList()
         }
         if (preset.needsKey && !cloudHasKey()) {
             chatError = "Add an API key in Settings → Cloud API before using Cloud mode."
-            return
+            return false
         }
         if (settings.cloudModel.isBlank()) {
             chatError = "Choose a cloud model in Settings → Cloud API."
-            return
+            return false
         }
-        input = ""
-        attachment = null
-        attachmentRequest++
+        if (replaceIndex == null) {
+            input = ""
+            attachment = null
+            attachmentRequest++
+        }
+        val targetSessionId = session?.id
+        val targetMessageId = replaceIndex?.let { currentMessages.getOrNull(it)?.id }
         stopRequested = false
+        regeneratingMessageId = targetMessageId
         isGenerating = true
         streamActive = true
         rawStream = ""
@@ -2414,27 +2826,44 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     append(answer)
                 }
             }
-            try {
-                if (replaceFrom != null) while (currentMessages.size > replaceFrom) currentMessages.removeAt(currentMessages.lastIndex)
-                currentMessages.add(ChatMessage("user", text, fast = fastMode))
-                syncActiveToStore()
-                val noteLines = Notes.contextLines(notes, currentSession?.id)
-                val system = buildString {
-                    append(settings.systemPrompt.trim())
-                    if (noteLines.isNotEmpty()) {
-                        if (isNotEmpty()) append("\n\n")
-                        append(noteLines.joinToString("\n"))
+            fun commitCloudReply(replyText: String, cutOff: Boolean) {
+                if (replyText.isBlank() || currentSession?.id != targetSessionId) return
+                if (targetMessageId == null) {
+                    currentMessages.add(ChatMessage("assistant", replyText, cutOff = cutOff, backend = backend))
+                } else {
+                    val resolvedIdx = currentMessages.indexOfFirst { it.id == targetMessageId }
+                    if (resolvedIdx < 0) return
+                    val previous = currentMessages[resolvedIdx]
+                    val identical = previous.variants.lastOrNull()?.content == replyText ||
+                        (previous.variants.isEmpty() && previous.content == replyText)
+                    val swiped = if (identical) {
+                        if (previous.variants.isEmpty()) previous else previous.withVariantAt(previous.variants.lastIndex)
+                    } else {
+                        previous.swipeTo(replyText, now = System.currentTimeMillis())
                     }
-                    if (settings.clock) {
-                        if (isNotEmpty()) append('\n')
-                        append(com.littlebit.chat.plugins.PluginRegistry.timeContext())
-                    }
+                    currentMessages[resolvedIdx] = swiped.copy(cutOff = cutOff, backend = backend)
                 }
-                val history = historyMessages.map { it.role to ThinkBlocks.strip(it.content) }
+            }
+            try {
+                if (replaceIndex == null) {
+                    if (replaceFrom != null) while (currentMessages.size > replaceFrom) currentMessages.removeAt(currentMessages.lastIndex)
+                    currentMessages.add(ChatMessage("user", text, fast = fastMode))
+                    syncActiveToStore()
+                }
+                val assembled = assembleForTurn(
+                    userText = text,
+                    prior = historyMessages,
+                    fast = false,
+                    grounded = false,
+                )
+                val cloudMessages = buildList {
+                    if (assembled.system.isNotBlank()) add("system" to assembled.system)
+                    assembled.turns.forEach { add(it.role to it.content) }
+                }
                 val request = CloudRequest(
                     endpoint = settings.cloudEndpoint,
                     model = settings.cloudModel.trim(),
-                    messages = (if (system.isNotBlank()) listOf("system" to system) else emptyList()) + history + ("user" to text),
+                    messages = cloudMessages,
                     temperature = assistantTemperature ?: settings.temperature,
                     maxTokens = assistantMaxTokens ?: settings.maxTokens,
                 )
@@ -2452,26 +2881,30 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 render()
-                val message = ChatMessage("assistant", rawStream, backend = backend)
-                if (message.content.isNotBlank()) currentMessages.add(message)
+                commitCloudReply(rawStream, cutOff = false)
                 rawStream = ""
                 syncActiveToStore()
             } catch (e: CancellationException) {
-                val partial = rawStream
-                if (partial.isNotBlank()) currentMessages.add(ChatMessage("assistant", partial, cutOff = true, backend = backend))
+                render()
+                commitCloudReply(rawStream, cutOff = true)
                 rawStream = ""
                 syncActiveToStore()
             } catch (e: Exception) {
+                render()
                 val partial = rawStream
-                if (partial.isNotBlank()) currentMessages.add(ChatMessage("assistant", partial, cutOff = true, backend = backend))
+                commitCloudReply(partial, cutOff = true)
                 rawStream = ""
+                if (partial.isNotBlank()) syncActiveToStore()
                 chatError = "Cloud: ${e.message ?: e.javaClass.simpleName}"
             } finally {
+                regeneratingMessageId = null
+                isStopping = false
                 cloudJob = null
                 streamActive = false
                 isGenerating = false
             }
         }
+        return true
     }
 
     // Deliberately the LAST thing in the class body: property initializers run in
@@ -2482,7 +2915,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         store.load()
         store.lastError?.let { chatError = it }
         val restored = store.sessions.firstOrNull()
-        if (restored != null) activate(restored) else if (!store.oversized) createChat()
+        if (restored != null) activate(restored) else activate(store.newDraftSession())
         refreshLocalModels()
         val (loadedAssistants, active) = assistantStore.load(settings.persona, settings.systemPrompt, settings.customPrompt)
         assistants = loadedAssistants
@@ -2503,10 +2936,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val prompt: String,
         val sampling: SamplingParams,
         var formatted: String = "",
+        var promptHash: String = "",
         var result: GenerateResult? = null,
         val buffer: StringBuilder = StringBuilder(),
         @Volatile var tokens: Int = 0,
         @Volatile var isComplete: Boolean = false,
-
     )
 }

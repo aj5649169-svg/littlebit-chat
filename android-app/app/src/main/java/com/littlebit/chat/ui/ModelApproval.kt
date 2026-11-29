@@ -70,6 +70,18 @@ fun ModelApproval(vm: ChatViewModel) {
             if (item.copy) Text("This provider cannot offer a seekable file. Copying uses additional device storage.")
             else Text("Direct · 0 B copied")
             item.header?.let { Summary(it, vm.settings.contextSize) }
-        } }, confirmButton = { TextButton(onClick = vm::approveModel) { Text(if (item.copy) "Copy and load" else "Load") } },
-        dismissButton = { TextButton(onClick = { vm.declineModel(); picker.launch(arrayOf("*/*")) }) { Text("Pick another") } })
+        } },
+        confirmButton = {
+            TonalPillButton(
+                text = if (item.copy) "Copy and load" else "Load",
+                primary = true,
+                onClick = vm::approveModel,
+            )
+        },
+        dismissButton = {
+            TonalPillButton(
+                text = "Pick another",
+                onClick = { vm.declineModel(); picker.launch(arrayOf("*/*")) },
+            )
+        })
 }

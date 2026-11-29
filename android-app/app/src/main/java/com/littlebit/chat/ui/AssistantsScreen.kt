@@ -4,26 +4,32 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -33,8 +39,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,75 +48,102 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.littlebit.chat.data.Assistant
-import androidx.compose.ui.platform.LocalContext
+import com.littlebit.chat.character.CharacterCard
 import com.littlebit.chat.character.CharacterJson
+import com.littlebit.chat.data.Assistant
+import com.littlebit.chat.data.Assistants
 import com.littlebit.chat.data.ContextNote
+import com.littlebit.chat.engine.ChatTemplate
+import com.littlebit.chat.engine.SamplerPresets
 import java.util.UUID
 
 /**
- * Optional, one-tap assistants plus pinned context notes. Chat stays a blank
- * scratchpad by default: this screen only changes the active persona when the
- * user explicitly picks one.
+ * Assistants, Character Cards V2 (.png/.json), and pinned context notes.
+ * Supports linking Template, Sampler Preset, and Model URI directly on an
+ * assistant so switching personas auto-applies the complete setup.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AssistantsScreen(vm: ChatViewModel, onBack: () -> Unit) {
+fun AssistantsScreen(
+    vm: ChatViewModel,
+    onBack: () -> Unit,
+    onOpenLorebooks: () -> Unit = {},
+) {
     var editing by remember { mutableStateOf<Assistant?>(null) }
     var editingNote by remember { mutableStateOf<ContextNote?>(null) }
-    var linking by remember { mutableStateOf<com.littlebit.chat.character.CharacterCard?>(null) }
+    var linking by remember { mutableStateOf<CharacterCard?>(null) }
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Assistants & Notes") },
+                title = { Text("Assistants & Characters", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
             )
         },
     ) { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "assistants-title") {
-                Text("Assistants", style = MaterialTheme.typography.titleMedium)
-            }
-            item(key = "assistants-hint") {
-                Text(
-                    "Pick one to apply its persona and optional sampling overrides. Chat stays blank until you send a message.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Assistants", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Select an assistant to apply its persona, linked character card, template, sampler preset, or model.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
             items(vm.assistants, key = { it.id }) { assistant ->
                 AssistantCard(
                     assistant = assistant,
+                    linkedCardName = vm.characters.firstOrNull { it.id == assistant.linkedCharacterId }?.label,
                     selected = assistant.id == vm.activeAssistantId,
-                    canDelete = assistant.id != com.littlebit.chat.data.Assistants.GENERAL_ID,
+                    canSelect = vm.canSelectAssistant(assistant),
+                    canDelete = assistant.id != Assistants.GENERAL_ID,
                     onSelect = { vm.selectAssistant(assistant.id) },
                     onEdit = { editing = assistant },
                     onDelete = { vm.deleteAssistant(assistant.id) },
                 )
             }
             item(key = "create-assistant") {
-                TextButton(onClick = { editing = Assistant(UUID.randomUUID().toString(), "", "") }) {
-                    Icon(Icons.Default.Add, contentDescription = null)
-                    Spacer(Modifier.padding(4.dp))
-                    Text("Create Assistant")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TonalPillButton(
+                        text = "New assistant",
+                        icon = Icons.Default.Add,
+                        primary = true,
+                        onClick = { editing = Assistant(UUID.randomUUID().toString(), "", "") },
+                        modifier = Modifier.weight(1f),
+                    )
+                    TonalPillButton(
+                        text = "Lorebooks",
+                        onClick = onOpenLorebooks,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
+
             item(key = "characters-title") {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(6.dp))
                 Text("Character cards", style = MaterialTheme.typography.titleMedium)
-            }
-            item(key = "characters-hint") {
                 Text(
-                    "Import a SillyTavern card (.json or .png), then link it to an assistant to apply its description, personality and scenario.",
+                    "Import SillyTavern V1/V2 cards (.json or .png) and link them to an assistant.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -118,21 +151,37 @@ fun AssistantsScreen(vm: ChatViewModel, onBack: () -> Unit) {
             item(key = "characters-import") {
                 CharacterImportRow(vm)
             }
-            items(vm.characters, key = { it.id }) { card ->
-                CharacterCardRow(
-                    card = card,
-                    linkedTo = vm.assistants.firstOrNull { it.linkedCharacterId == card.id }?.name,
-                    onLink = { linking = card },
-                    onDelete = { vm.deleteCharacter(card.id) },
-                )
+            if (vm.characters.isEmpty()) {
+                item(key = "characters-empty") {
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    ) {
+                        Text(
+                            "No character cards imported yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                }
+            } else {
+                items(vm.characters, key = { it.id }) { card ->
+                    CharacterCardRow(
+                        card = card,
+                        linkedTo = vm.assistants.firstOrNull { it.linkedCharacterId == card.id }?.name,
+                        onLink = { linking = card },
+                        onDelete = { vm.deleteCharacter(card.id) },
+                    )
+                }
             }
+
             item(key = "notes-title") {
                 Spacer(Modifier.height(6.dp))
                 Text("Pinned context notes", style = MaterialTheme.typography.titleMedium)
-            }
-            item(key = "notes-hint") {
                 Text(
-                    "Global notes apply to every chat; per-chat notes only to the current one. Enabled notes are added to the system context.",
+                    "Global notes apply to every chat; per-chat notes only to the current conversation.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -147,13 +196,13 @@ fun AssistantsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 )
             }
             item(key = "create-note") {
-                TextButton(onClick = {
-                    editingNote = ContextNote(UUID.randomUUID().toString(), "", "", enabled = true, chatId = null)
-                }) {
-                    Icon(Icons.Default.Add, contentDescription = null)
-                    Spacer(Modifier.padding(4.dp))
-                    Text("Add pinned note")
-                }
+                TonalPillButton(
+                    text = "Add pinned note",
+                    icon = Icons.Default.Add,
+                    onClick = {
+                        editingNote = ContextNote(UUID.randomUUID().toString(), "", "", enabled = true, chatId = null)
+                    },
+                )
             }
             item(key = "footer") { Spacer(Modifier.height(20.dp)) }
         }
@@ -162,14 +211,16 @@ fun AssistantsScreen(vm: ChatViewModel, onBack: () -> Unit) {
     editing?.let { assistant ->
         AssistantEditor(
             assistant = assistant,
+            vm = vm,
             onDismiss = { editing = null },
-            onSave = { vm.saveAssistant(it); editing = null },
+            onSave = { if (vm.saveAssistant(it)) editing = null },
         )
     }
     editingNote?.let { note ->
         NoteEditor(
             note = note,
             currentChatId = vm.currentSession?.id,
+            canScopeToCurrentChat = vm.isCurrentSessionPersisted,
             onDismiss = { editingNote = null },
             onSave = { vm.saveNote(it); editingNote = null },
         )
@@ -179,10 +230,6 @@ fun AssistantsScreen(vm: ChatViewModel, onBack: () -> Unit) {
     }
 }
 
-/**
- * Card import row. Reads the picked file on the UI thread only after closing
- * the stream: a 2 MB cap keeps this off the main-thread work list.
- */
 @Composable
 private fun CharacterImportRow(vm: ChatViewModel) {
     val context = LocalContext.current
@@ -204,20 +251,17 @@ private fun CharacterImportRow(vm: ChatViewModel) {
             is CharacterJson.Result.Failure -> message = result.message
         }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton(
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        TonalPillButton(
+            text = "Import card (.json / .png)",
+            icon = Icons.Default.Add,
             onClick = { picker.launch(arrayOf("image/png", "application/json", "text/plain", "*/*")) },
-        ) {
-            Icon(Icons.Default.Add, contentDescription = null)
-            Spacer(Modifier.padding(4.dp))
-            Text("Import character card")
-        }
+        )
         message?.let {
-            Spacer(Modifier.padding(6.dp))
             Text(
                 it,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.primary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -227,110 +271,119 @@ private fun CharacterImportRow(vm: ChatViewModel) {
 
 @Composable
 private fun CharacterCardRow(
-    card: com.littlebit.chat.character.CharacterCard,
+    card: CharacterCard,
     linkedTo: String?,
     onLink: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    var menuOpen by remember(card.id) { mutableStateOf(false) }
     Card(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
-            Text(card.label, style = MaterialTheme.typography.titleSmall)
-            if (card.description.isNotBlank()) {
-                Text(
-                    card.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(card.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (card.description.isNotBlank()) {
+                        Text(
+                            card.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Character actions")
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(text = { Text("Delete card") }, onClick = { menuOpen = false; onDelete() })
+                    }
+                }
             }
             if (card.tags.isNotEmpty()) {
                 Text(
                     card.tags.joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onLink) {
-                    Text(if (linkedTo == null) "Link" else "Linked to $linkedTo")
-                }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = onDelete) { Text("Delete") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TonalPillButton(
+                    text = if (linkedTo == null) "Link to assistant" else "Linked · $linkedTo",
+                    primary = linkedTo != null,
+                    onClick = onLink,
+                )
             }
         }
     }
 }
 
-/** Assistant picker for the card being linked. */
 @Composable
 private fun LinkCharacterDialog(
-    card: com.littlebit.chat.character.CharacterCard,
+    card: CharacterCard,
     vm: ChatViewModel,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         onDismissRequest = onDismiss,
         title = { Text("Link ${card.label}") },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "Picking an assistant applies this card's text to that persona.",
+                    "Picking an assistant binds this card to that persona.",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 vm.assistants.forEach { assistant ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        FilterChip(
-                            selected = assistant.linkedCharacterId == card.id,
-                            onClick = { vm.linkCharacter(assistant.id, card.id); onDismiss() },
-                            label = { Text(assistant.name) },
-                        )
-                    }
-                }
-                val linked = vm.assistants.firstOrNull { it.linkedCharacterId == card.id }
-                if (linked != null) {
-                    TextButton(onClick = { vm.linkCharacter(linked.id, card.id); onDismiss() }) {
-                        Text("Unlink from ${linked.name}")
-                    }
+                    FilterChip(
+                        selected = assistant.linkedCharacterId == card.id,
+                        onClick = { vm.linkCharacter(assistant.id, card.id); onDismiss() },
+                        label = { Text(assistant.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    )
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        confirmButton = { TonalPillButton(text = "Done", primary = true, onClick = onDismiss) },
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AssistantCard(
     assistant: Assistant,
+    linkedCardName: String?,
     selected: Boolean,
+    canSelect: Boolean,
     canDelete: Boolean,
     onSelect: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    var menuOpen by remember(assistant.id) { mutableStateOf(false) }
     Card(
         border = BorderStroke(
             1.dp,
             if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
         ),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
         ),
     ) {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.padding(5.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(assistant.name, style = MaterialTheme.typography.titleSmall)
+                    Text(assistant.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         assistant.systemPrompt,
                         style = MaterialTheme.typography.bodySmall,
@@ -340,11 +393,42 @@ private fun AssistantCard(
                     )
                 }
                 if (selected) BadgeChip("Active", MaterialTheme.colorScheme.primary)
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Assistant actions")
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(text = { Text("Edit") }, onClick = { menuOpen = false; onEdit() })
+                        if (canDelete) {
+                            DropdownMenuItem(text = { Text("Delete") }, onClick = { menuOpen = false; onDelete() })
+                        }
+                    }
+                }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onEdit) { Text("Edit") }
-                if (canDelete) TextButton(onClick = onDelete) { Text("Delete") }
-                TextButton(onClick = onSelect, enabled = !selected) { Text(if (selected) "Selected" else "Use") }
+            val badges = buildList {
+                linkedCardName?.let { add("Card: $it") }
+                assistant.templateId.takeIf { it.isNotBlank() }?.let { add("Template: $it") }
+                assistant.samplerPresetId.takeIf { it.isNotBlank() }?.let { add("Sampler: $it") }
+                assistant.modelUri.takeIf { it.isNotBlank() }?.let { uri ->
+                    add("Model: ${modelTitle(uri.substringAfterLast('/'))}")
+                }
+            }
+            if (badges.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    badges.forEach { badge -> BadgeChip(badge, MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                TonalPillButton(text = "Edit", onClick = onEdit)
+                TonalPillButton(
+                    text = if (selected) "Selected" else "Use",
+                    primary = !selected,
+                    enabled = !selected && canSelect,
+                    onClick = onSelect,
+                )
             }
         }
     }
@@ -358,41 +442,57 @@ private fun NoteCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    var menuOpen by remember(note.id) { mutableStateOf(false) }
     Card(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
-        Column(Modifier.fillMaxWidth().padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.PushPin, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.padding(5.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(note.title.ifBlank { "Untitled note" }, style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        note.text,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        if (note.isGlobal) "Global" else "This chat" + (chatTitle?.let { " · $it" } ?: ""),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = note.enabled, onCheckedChange = onToggle)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            Icon(Icons.Default.PushPin, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.padding(5.dp))
+            Column(Modifier.weight(1f)) {
+                Text(note.title.ifBlank { "Untitled note" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    note.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (note.isGlobal) "Global" else "This chat" + (chatTitle?.let { " · $it" } ?: ""),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onEdit) { Text("Edit") }
-                TextButton(onClick = onDelete) { Text("Delete") }
+            Switch(checked = note.enabled, onCheckedChange = onToggle)
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "Note actions")
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(text = { Text("Edit") }, onClick = { menuOpen = false; onEdit() })
+                    DropdownMenuItem(text = { Text("Delete") }, onClick = { menuOpen = false; onDelete() })
+                }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AssistantEditor(assistant: Assistant, onDismiss: () -> Unit, onSave: (Assistant) -> Unit) {
+private fun AssistantEditor(
+    assistant: Assistant,
+    vm: ChatViewModel,
+    onDismiss: () -> Unit,
+    onSave: (Assistant) -> Unit,
+) {
     var name by remember(assistant.id) { mutableStateOf(assistant.name) }
     var prompt by remember(assistant.id) { mutableStateOf(assistant.systemPrompt) }
     var customTemperature by remember(assistant.id) { mutableStateOf(assistant.temperature != null) }
@@ -400,6 +500,14 @@ private fun AssistantEditor(assistant: Assistant, onDismiss: () -> Unit, onSave:
     var customTokens by remember(assistant.id) { mutableStateOf(assistant.maxTokens != null) }
     var maxTokens by remember(assistant.id) { mutableStateOf((assistant.maxTokens ?: 1024).toFloat()) }
     var think by remember(assistant.id) { mutableStateOf(assistant.preferThinkMode) }
+    var templateId by remember(assistant.id) { mutableStateOf(assistant.templateId) }
+    var samplerPresetId by remember(assistant.id) { mutableStateOf(assistant.samplerPresetId) }
+    var modelUri by remember(assistant.id) { mutableStateOf(assistant.modelUri) }
+
+    val availableModels = remember(vm.localModels, vm.linkedModels) {
+        vm.localModels.map { it.absolutePath to modelTitle(it.name) } +
+            vm.linkedModels.map { it.first to modelTitle(it.second) }
+    }
 
     AlertDialog(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -411,9 +519,44 @@ private fun AssistantEditor(assistant: Assistant, onDismiss: () -> Unit, onSave:
                 OutlinedTextField(prompt, { prompt = it }, label = { Text("System prompt") }, minLines = 3, modifier = Modifier.fillMaxWidth())
                 Text("Reasoning mode", style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = think == null, onClick = { think = null }, label = { Text("Model default") })
-                    FilterChip(selected = think == true, onClick = { think = true }, label = { Text("Think") })
-                    FilterChip(selected = think == false, onClick = { think = false }, label = { Text("Fast") })
+                    FilterChip(selected = think == null, onClick = { think = null }, label = { Text("Default", maxLines = 1, softWrap = false) })
+                    FilterChip(selected = think == true, onClick = { think = true }, label = { Text("Think", maxLines = 1, softWrap = false) })
+                    FilterChip(selected = think == false, onClick = { think = false }, label = { Text("Fast", maxLines = 1, softWrap = false) })
+                }
+                Text("Chat template", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = templateId.isBlank(), onClick = { templateId = "" }, label = { Text("Keep current", maxLines = 1, softWrap = false) })
+                    ChatTemplate.entries.forEach { t ->
+                        FilterChip(
+                            selected = templateId == t.id,
+                            onClick = { templateId = t.id },
+                            label = { Text(t.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
+                }
+                Text("Sampler preset", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = samplerPresetId.isBlank(), onClick = { samplerPresetId = "" }, label = { Text("Keep current", maxLines = 1, softWrap = false) })
+                    SamplerPresets.entries.forEach { preset ->
+                        FilterChip(
+                            selected = samplerPresetId == preset.id,
+                            onClick = { samplerPresetId = preset.id },
+                            label = { Text(preset.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
+                }
+                if (availableModels.isNotEmpty() || modelUri.isNotBlank()) {
+                    Text("Preferred model", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = modelUri.isBlank(), onClick = { modelUri = "" }, label = { Text("Any", maxLines = 1, softWrap = false) })
+                        availableModels.forEach { (uri, label) ->
+                            FilterChip(
+                                selected = modelUri == uri,
+                                onClick = { modelUri = uri },
+                                label = { Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                            )
+                        }
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Custom temperature", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
@@ -446,7 +589,9 @@ private fun AssistantEditor(assistant: Assistant, onDismiss: () -> Unit, onSave:
             }
         },
         confirmButton = {
-            TextButton(
+            TonalPillButton(
+                text = "Save",
+                primary = true,
                 enabled = name.isNotBlank() && prompt.isNotBlank(),
                 onClick = {
                     onSave(
@@ -456,12 +601,15 @@ private fun AssistantEditor(assistant: Assistant, onDismiss: () -> Unit, onSave:
                             temperature = if (customTemperature) temperature.toDouble() else null,
                             maxTokens = if (customTokens) maxTokens.toInt() else null,
                             preferThinkMode = think,
+                            templateId = templateId,
+                            samplerPresetId = samplerPresetId,
+                            modelUri = modelUri,
                         ),
                     )
                 },
-            ) { Text("Save") }
+            )
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TonalPillButton(text = "Cancel", onClick = onDismiss) },
     )
 }
 
@@ -469,6 +617,7 @@ private fun AssistantEditor(assistant: Assistant, onDismiss: () -> Unit, onSave:
 private fun NoteEditor(
     note: ContextNote,
     currentChatId: String?,
+    canScopeToCurrentChat: Boolean,
     onDismiss: () -> Unit,
     onSave: (ContextNote) -> Unit,
 ) {
@@ -476,6 +625,7 @@ private fun NoteEditor(
     var text by remember(note.id) { mutableStateOf(note.text) }
     var global by remember(note.id) { mutableStateOf(note.chatId == null) }
     var enabled by remember(note.id) { mutableStateOf(note.enabled) }
+    val allowCurrentChatOption = currentChatId != null && (canScopeToCurrentChat || note.chatId == currentChatId)
 
     AlertDialog(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -486,12 +636,12 @@ private fun NoteEditor(
                 OutlinedTextField(title, { title = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(text, { text = it }, label = { Text("Context") }, minLines = 3, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = global, onClick = { global = true }, label = { Text("Global") })
+                    FilterChip(selected = global, onClick = { global = true }, label = { Text("Global", maxLines = 1, softWrap = false) })
                     FilterChip(
                         selected = !global,
-                        enabled = currentChatId != null,
+                        enabled = allowCurrentChatOption,
                         onClick = { global = false },
-                        label = { Text("This chat") },
+                        label = { Text("This chat", maxLines = 1, softWrap = false) },
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -501,20 +651,22 @@ private fun NoteEditor(
             }
         },
         confirmButton = {
-            TextButton(
+            TonalPillButton(
+                text = "Save",
+                primary = true,
                 enabled = text.isNotBlank(),
                 onClick = {
                     onSave(
                         note.copy(
-                            title = title.trim().take(80),
-                            text = text.trim().take(4000),
+                            title = title.trim().take(60),
+                            text = text.trim(),
                             enabled = enabled,
                             chatId = if (global) null else currentChatId,
                         ),
                     )
                 },
-            ) { Text("Save") }
+            )
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TonalPillButton(text = "Cancel", onClick = onDismiss) },
     )
 }
