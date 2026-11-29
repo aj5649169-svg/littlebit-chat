@@ -10,10 +10,12 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -36,6 +38,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -77,6 +81,7 @@ import kotlinx.coroutines.withContext
 fun LorebooksScreen(vm: ChatViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     var editingBook by remember { mutableStateOf<Lorebook?>(null) }
     var editingEntryTarget by remember { mutableStateOf<Pair<Lorebook, LoreEntry>?>(null) }
     var noteText by remember(vm.authorNote.text) { mutableStateOf(vm.authorNote.text) }
@@ -115,6 +120,7 @@ fun LorebooksScreen(vm: ChatViewModel, onBack: () -> Unit) {
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text("Lorebooks & Author's Note", maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -129,13 +135,18 @@ fun LorebooksScreen(vm: ChatViewModel, onBack: () -> Unit) {
             )
         },
     ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        Box(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentAlignment = Alignment.TopCenter,
         ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             item(key = "authors-note") {
                 Card(
                     shape = RoundedCornerShape(20.dp),
@@ -186,13 +197,17 @@ fun LorebooksScreen(vm: ChatViewModel, onBack: () -> Unit) {
                                     onClick = {
                                         noteText = ""
                                         vm.setAuthorNote("", noteDepth)
+                                        scope.launch { snackbarHostState.showSnackbar("Author's Note cleared") }
                                     },
                                 )
                             }
                             TonalPillButton(
                                 text = "Apply note",
                                 primary = true,
-                                onClick = { vm.setAuthorNote(noteText, noteDepth) },
+                                onClick = {
+                                    vm.setAuthorNote(noteText, noteDepth)
+                                    scope.launch { snackbarHostState.showSnackbar("Author's Note applied") }
+                                },
                             )
                         }
                     }
@@ -441,6 +456,7 @@ fun LorebooksScreen(vm: ChatViewModel, onBack: () -> Unit) {
             }
 
             item(key = "lore-footer") { Spacer(Modifier.height(20.dp)) }
+        }
         }
     }
 

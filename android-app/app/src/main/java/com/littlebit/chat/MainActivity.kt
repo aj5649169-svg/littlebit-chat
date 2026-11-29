@@ -5,6 +5,7 @@ import android.os.Process
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -148,6 +149,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         installCrashLogHandler()
         if (savedInstanceState == null) stageSharedText(intent)
@@ -207,10 +209,14 @@ private fun RootScaffold(vm: ChatViewModel = viewModel()) {
     }
     var screen by rememberSaveable { mutableStateOf(AppScreen.CHAT) }
     var lorebookParent by rememberSaveable { mutableStateOf(AppScreen.CHAT) }
+    var handledModelLoadVersion by rememberSaveable {
+        androidx.compose.runtime.mutableIntStateOf(vm.modelLoadSuccessVersion)
+    }
 
     // A successful native model load always returns the user to the shared Chat screen.
     LaunchedEffect(vm.modelLoadSuccessVersion) {
-        if (vm.modelLoadSuccessVersion > 0) {
+        if (vm.modelLoadSuccessVersion > handledModelLoadVersion) {
+            handledModelLoadVersion = vm.modelLoadSuccessVersion
             screen = AppScreen.CHAT
         }
     }

@@ -1,12 +1,15 @@
 package com.littlebit.chat.ui.theme
 
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import com.littlebit.chat.data.SettingsStore
 
 val LocalHapticsEnabled = compositionLocalOf { true }
@@ -143,6 +146,15 @@ fun LittleBitTheme(settings: SettingsStore, content: @Composable () -> Unit) {
         animatorScale = readAnimatorScale()
         onDispose { runCatching { resolver.unregisterContentObserver(observer) } }
     }
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
+        }
+    }
     val typography = Typography()
     val body = settings.font.sp
     CompositionLocalProvider(
@@ -152,6 +164,12 @@ fun LittleBitTheme(settings: SettingsStore, content: @Composable () -> Unit) {
         MaterialTheme(
             colorScheme = colors,
             typography = typography.copy(
+                displaySmall = typography.displaySmall.copy(
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                ),
+                headlineMedium = typography.headlineMedium.copy(
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                ),
                 headlineSmall = typography.headlineSmall.copy(
                     fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
                 ),

@@ -213,7 +213,7 @@ fun AssistantsScreen(
             assistant = assistant,
             vm = vm,
             onDismiss = { editing = null },
-            onSave = { vm.saveAssistant(it); editing = null },
+            onSave = { if (vm.saveAssistant(it)) editing = null },
         )
     }
     editingNote?.let { note ->
@@ -623,10 +623,9 @@ private fun NoteEditor(
 ) {
     var title by remember(note.id) { mutableStateOf(note.title) }
     var text by remember(note.id) { mutableStateOf(note.text) }
-    var global by remember(note.id, canScopeToCurrentChat) {
-        mutableStateOf(note.chatId == null || !canScopeToCurrentChat)
-    }
+    var global by remember(note.id) { mutableStateOf(note.chatId == null) }
     var enabled by remember(note.id) { mutableStateOf(note.enabled) }
+    val allowCurrentChatOption = currentChatId != null && (canScopeToCurrentChat || note.chatId == currentChatId)
 
     AlertDialog(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -640,7 +639,7 @@ private fun NoteEditor(
                     FilterChip(selected = global, onClick = { global = true }, label = { Text("Global", maxLines = 1, softWrap = false) })
                     FilterChip(
                         selected = !global,
-                        enabled = currentChatId != null && canScopeToCurrentChat,
+                        enabled = allowCurrentChatOption,
                         onClick = { global = false },
                         label = { Text("This chat", maxLines = 1, softWrap = false) },
                     )

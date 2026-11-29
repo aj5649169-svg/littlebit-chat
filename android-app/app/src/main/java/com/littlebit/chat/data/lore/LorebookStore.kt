@@ -58,8 +58,12 @@ class LorebookStore(context: Context) {
 
     /** Writes [book] atomically to disk on an I/O thread; returns the stamped book or null on error. */
     fun writeFile(book: Lorebook): Lorebook? {
-        val stamped = if (book.createdAt > 0L) book else book.copy(createdAt = System.currentTimeMillis())
-        val target = File(root, fileFor(stamped.id))
+        val canonicalId = sanitizeId(book.id)
+        val stamped = book.copy(
+            id = canonicalId,
+            createdAt = if (book.createdAt > 0L) book.createdAt else System.currentTimeMillis(),
+        )
+        val target = File(root, fileFor(canonicalId))
         return try {
             root.mkdirs()
             val temp = File(root, fileFor(stamped.id) + ".tmp")

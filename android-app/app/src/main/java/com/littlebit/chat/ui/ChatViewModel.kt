@@ -97,8 +97,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     // from the same snapshot state the screens already render, so behaviour is
     // unchanged while every screen gains a stable, complete contract.
     val uiState: StateFlow<ChatUiState> = combine(
-        currentMessagesFlow(), inputFlow(), busyFlow(), sessionFlow(),
-    ) { messages, input, busy, session -> snapshotOf(messages, input, busy, session) }
+        currentMessagesFlow(),
+        inputFlow(),
+        busyFlow(),
+        sessionFlow(),
+        snapshotFlow { Triple(unloadBannerReason, settings.activeLorebookId, lorebookStore.books.size) }
+            .distinctUntilChanged(),
+    ) { messages, input, busy, session, _ -> snapshotOf(messages, input, busy, session) }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
@@ -1342,15 +1347,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         } else sendFrom(null)
     }
 
-    private fun sendFrom(replaceFrom: Int?) {
+    private fun sendFrom(replaceFrom: Int?): Boolean {
         val file = attachment
         val text = listOfNotNull(input.trim().takeIf { it.isNotEmpty() }, file?.prompt).joinToString("\n\n")
         val calc = settings.calculator && file == null && text.startsWith("/calc ")
-        if (text.isBlank() || busy || (!engine.isLoaded && !calc && !(cloudMode && cloudSupported))) return
+        if (text.isBlank() || busy || (!engine.isLoaded && !calc && !(cloudMode && cloudSupported))) return false
         if (cloudMode && cloudSupported && !calc) {
             searchOnce = false
-            sendCloud(text, replaceFrom)
-            return
+            return sendCloud(text, replaceFrom)
         }
         val session = currentSession
         val storedPrior = session?.let { chatSession ->
@@ -1421,6 +1425,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 chatError = e.message ?: "Generation failed"
             } finally { endTurn() }
         }
+        return true
     }
 
     fun sendText(text: String) { if (!busy) { input = text; send() } }
@@ -1441,10 +1446,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun resend(index: Int, replacement: String): Boolean {
         if (busy || replacement.isBlank() || currentMessages.getOrNull(index)?.role != "user") return false
         if (!isLoaded && !(cloudMode && cloudSupported)) return false
+        val previousInput = input
+        input = replacement
+        val started = sendFrom(index)
+        if (!started) {
+            input = previousInput
+            return false
+        }
         invalidateDraft()
         clearAttachment()
-        input = replacement
-        sendFrom(index)
         return true
     }
 
@@ -1811,6 +1821,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             promptProgress = "$done / $total tokens"
         }
         val output = StringBuilder(rawStream)
+        if (output.isNotEmpty()) {
+            val initNow = android.os.SystemClock.elapsedRealtime()
+            if (output.indexOf(ThinkBlocks.SHORT_OPEN) >= 0 || output.indexOf("<thinking>") >= 0) {
+                thinkingStartMs = initNow
+                if (output.indexOf(ThinkBlocks.SHORT_CLOSE) >= 0 || output.indexOf("</thinking>") >= 0) {
+                    lastThinkingSeconds = 0.1
+                }
+            }
+        }
         val maxDelimLen = maxOf(
             ThinkBlocks.SHORT_OPEN.length,
             ThinkBlocks.SHORT_CLOSE.length,
@@ -2218,13 +2237,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         applyAssistant(assistant, persist = true)
     }
 
-    fun saveAssistant(assistant: Assistant) {
+    fun saveAssistant(assistant: Assistant): Boolean {
+        if (activeAssistantId == assistant.id && !canSelectAssistant(assistant)) {
+            chatError = "Finish generating or loading before changing the active assistant's model."
+            return false
+        }
         val list = assistants.toMutableList()
         val index = list.indexOfFirst { it.id == assistant.id }
         if (index >= 0) list[index] = assistant else list.add(assistant)
         assistants = list
         assistantStore.save(list)
         if (activeAssistantId == assistant.id) applyAssistant(assistant, persist = true)
+        return true
     }
 
     fun deleteAssistant(id: String) {
@@ -2346,17 +2370,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             is LorebookJson.Result.Success -> {
                 val book = parsed.book
                 val stamped = if (book.id.isBlank()) book.copy(id = LorebookStore.sanitizeId(name)) else book
-                val saved = withContext(Dispatchers.IO) { lorebookStore.writeFile(stamped) }
-                if (saved != null) {
-                    lorebookStore.commitUpsert(saved)
-                    settings.activeLorebookId = saved.id
-                    chatError = null
-                    invalidateDraft()
-                    null
-                } else {
-                    val error = lorebookStore.lastError ?: "Could not save that lorebook."
-                    chatError = error
-                    error
+                withContext(NonCancellable) {
+                    val saved = withContext(Dispatchers.IO) { lorebookStore.writeFile(stamped) }
+                    if (saved != null) {
+                        lorebookStore.commitUpsert(saved)
+                        settings.activeLorebookId = saved.id
+                        chatError = null
+                        invalidateDraft()
+                        null
+                    } else {
+                        val error = lorebookStore.lastError ?: "Could not save that lorebook."
+                        chatError = error
+                        error
+                    }
                 }
             }
         }
@@ -2748,7 +2774,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Standard edition only: stream an OpenAI-compatible reply into the chat. */
-    private fun sendCloud(text: String, replaceFrom: Int?, replaceIndex: Int? = null) {
+    private fun sendCloud(text: String, replaceFrom: Int?, replaceIndex: Int? = null): Boolean {
         val preset = CloudPreset.byLabel(settings.cloudPreset)
         val session = currentSession
         val cutoffIndex = when {
@@ -2769,11 +2795,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (preset.needsKey && !cloudHasKey()) {
             chatError = "Add an API key in Settings → Cloud API before using Cloud mode."
-            return
+            return false
         }
         if (settings.cloudModel.isBlank()) {
             chatError = "Choose a cloud model in Settings → Cloud API."
-            return
+            return false
         }
         if (replaceIndex == null) {
             input = ""
@@ -2878,6 +2904,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 isGenerating = false
             }
         }
+        return true
     }
 
     // Deliberately the LAST thing in the class body: property initializers run in

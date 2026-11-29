@@ -53,6 +53,7 @@ object SillyTavernJsonl {
             val explicitRole = (line["role"] as? String)?.lowercase()
             val role = when {
                 explicitRole != null -> explicitRole
+                line["is_system"] == true && line["is_user"] == false -> continue
                 line["is_system"] == true -> "system"
                 line["is_user"] == false -> "assistant"
                 else -> "user"

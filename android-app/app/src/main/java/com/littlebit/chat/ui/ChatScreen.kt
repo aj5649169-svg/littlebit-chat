@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,6 +41,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -82,6 +84,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
@@ -195,6 +199,7 @@ fun ChatScreen(
     }
 
     val scrollScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     var actionIndex by remember(vm.currentSession?.id) { mutableStateOf<Int?>(null) }
     var actionInitialEdit by remember(vm.currentSession?.id) { mutableStateOf(false) }
     val buzz = hapticAction()
@@ -213,6 +218,7 @@ fun ChatScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             AnimatedVisibility(visible = !atBottom) {
                 val borderAlpha = if (vm.streamActive) {
@@ -285,12 +291,12 @@ fun ChatScreen(
                                 width = 1.dp,
                                 color = if (vm.studioBusy) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant,
                             ),
-                            modifier = Modifier.heightIn(min = 36.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
                                 Icon(
                                     Icons.Default.Image,
@@ -300,7 +306,7 @@ fun ChatScreen(
                                 )
                                 Text(
                                     text = if (vm.studioBusy) "${(vm.studioState.progressFraction * 100f).toInt().coerceIn(0, 99)}%" else "Studio",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                     color = if (vm.studioBusy) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     softWrap = false,
@@ -320,13 +326,20 @@ fun ChatScreen(
         },
         bottomBar = { InputBar(vm = vm, onOpenModelHub = onOpenModelHub) },
     ) { padding ->
-        LazyColumn(
-            state = listState,
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp)
-                .nestedScroll(manualScroll)
+                .padding(padding),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .nestedScroll(manualScroll)
                 .pointerInput(listState) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -437,6 +450,9 @@ fun ChatScreen(
                         actionInitialEdit = true
                         actionIndex = index
                     },
+                    onCopied = {
+                        scrollScope.launch { snackbarHostState.showSnackbar("Copied reply") }
+                    },
                     isLast = index == vm.currentMessages.size - 1,
                     showStats = index == vm.currentMessages.size - 1 && !vm.streamActive,
                     index = index,
@@ -480,6 +496,7 @@ fun ChatScreen(
             }
             item(key = "bottom_spacer") { Spacer(Modifier.height(1.dp)) }
         }
+        }
     }
 }
 
@@ -490,6 +507,7 @@ private fun MessageRow(
     messageKey: String,
     actions: () -> Unit,
     onEdit: () -> Unit,
+    onCopied: () -> Unit,
     isLast: Boolean,
     showStats: Boolean,
     index: Int,
@@ -563,7 +581,13 @@ private fun MessageRow(
                     val clipboard = LocalClipboardManager.current
                     val buzz = hapticAction()
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { buzz(); clipboard.setText(AnnotatedString(message.visibleContent)) }) {
+                        IconButton(
+                            onClick = {
+                                buzz()
+                                clipboard.setText(AnnotatedString(message.visibleContent))
+                                onCopied()
+                            },
+                        ) {
                             Icon(Icons.Default.ContentCopy, "Copy reply", Modifier.size(18.dp))
                         }
                         IconButton(enabled = !vm.busy, onClick = onEdit) {
@@ -644,7 +668,7 @@ private fun VariantSwitcher(
         }
         Text(
             text = "$active / $total",
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
@@ -690,7 +714,7 @@ private fun StreamingRow(vm: ChatViewModel) {
             if (vm.settings.captionMode != "Off" && vm.lastTps > 0) {
                 Text(
                     "%.1f t/s".format(vm.lastTps),
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -1022,6 +1046,7 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
     val focusManager = LocalFocusManager.current
 
     Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
@@ -1121,6 +1146,7 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             border = BorderStroke(1.dp, composerBorder),
             modifier = Modifier
+                .widthIn(max = 760.dp)
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
@@ -1204,7 +1230,7 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
                     if (estimatedTokens > 0) {
                         Text(
                             text = "~$estimatedTokens tok",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             softWrap = false,
