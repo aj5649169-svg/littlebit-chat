@@ -157,11 +157,13 @@ object ImageProgress {
         private var weightsLoaded = false
         private var stepLabel: String? = null
         private var maxFraction = 0f
+        private var decoding = false
 
         fun reset() {
             weightsLoaded = false
             stepLabel = null
             maxFraction = 0f
+            decoding = false
         }
 
         /** Returns `(label, monotonicFraction)` for one polled snapshot. */
@@ -174,6 +176,7 @@ object ImageProgress {
             }
             if (current.phase == PHASE_VAE) {
                 weightsLoaded = true
+                decoding = true
                 // The decode owns the last stretch of the bar and may only
                 // advance it, never rewind it. Tile counters come from VAE
                 // tiling; the sampler's final counters stay generic.
@@ -188,6 +191,12 @@ object ImageProgress {
                 return vaeLabel(current.step, current.total, current.requested) to maxFraction
             }
             if (current.phase == PHASE_IDLE) return "Ready" to maxFraction
+            // Once decode started, a stale sampler snapshot from a retried /
+            // fallback attempt must never surface "Step 1 / N" again.
+            if (decoding) {
+                maxFraction = maxOf(maxFraction, 0.92f)
+                return "Decoding VAE…" to maxFraction
+            }
             if (isSampling(current.step, current.total, current.requested)) {
                 weightsLoaded = true
                 val denom = (if (current.requested > 0) current.requested else current.total).coerceAtLeast(1)

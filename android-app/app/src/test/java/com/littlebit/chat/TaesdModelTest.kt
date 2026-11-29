@@ -1,6 +1,8 @@
 package com.littlebit.chat
 
 import com.littlebit.chat.studio.TaesdModel
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -33,6 +35,45 @@ class TaesdModelTest {
                 bytes = 4_895_612L,
             ),
         )
+    }
+
+    @Test fun `browser renamed full taesd copy passes content validation`() {
+        assertNull(
+            TaesdModel.validate(
+                displayName = "diffusion_pytorch_model (1).safetensors",
+                bytes = 9_793_292L,
+                header = safeTensorsHeader("""{"decoder.0.weight":{"dtype":"F32"}}"""),
+                headerRead = true,
+            ),
+        )
+        assertNull(
+            TaesdModel.validate(
+                displayName = "taesd (2).safetensors",
+                bytes = 9_793_292L,
+                header = safeTensorsHeader("""{"taesd.decoder.1.bias":{"dtype":"F32"}}"""),
+                headerRead = true,
+            ),
+        )
+    }
+
+    @Test fun `renamed non-taesd safetensors is still rejected`() {
+        val error = TaesdModel.validate(
+            displayName = "diffusion_pytorch_model (1).safetensors",
+            bytes = 9_793_292L,
+            header = safeTensorsHeader("""{"transformer.decoder.layers.0.weight":{"dtype":"F32"}}"""),
+            headerRead = true,
+        )
+        assertNotNull(error)
+        assertTrue(error!!.contains("decoder"))
+    }
+
+    private fun safeTensorsHeader(json: String): ByteArray {
+        val body = json.toByteArray(Charsets.UTF_8)
+        return ByteBuffer.allocate(8 + body.size)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .putLong(body.size.toLong())
+            .put(body)
+            .array()
     }
 
     @Test fun `encoder only taesd is rejected because it cannot decode`() {

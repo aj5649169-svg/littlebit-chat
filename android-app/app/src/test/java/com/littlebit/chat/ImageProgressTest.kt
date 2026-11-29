@@ -125,6 +125,35 @@ class ImageProgressTest {
         assertEquals("Decoding VAE…", ImageProgress.label(ImageProgress.PHASE_VAE, 7, 7, 7))
     }
 
+    @Test fun `vae decode and a retried sampler never rewind the bar`() {
+        val tracker = ImageProgress.Tracker()
+        tracker.reset()
+        tracker.update(ImageProgress.Snapshot(ImageProgress.PHASE_LOADING, 686, 686, 5))
+        val (lastStep, lastFraction) = tracker.update(
+            ImageProgress.Snapshot(ImageProgress.PHASE_SAMPLING, 5, 5, 5),
+        )
+        assertEquals("Step 5 / 5", lastStep)
+        val (decode, decodeFraction) = tracker.update(
+            ImageProgress.Snapshot(ImageProgress.PHASE_VAE, 0, 0, 5),
+        )
+        assertEquals("Decoding VAE…", decode)
+        assertTrue(decodeFraction >= lastFraction)
+        // A GPU->CPU retry can emit a fresh sampling snapshot with step 1.
+        val (retried, retriedFraction) = tracker.update(
+            ImageProgress.Snapshot(ImageProgress.PHASE_SAMPLING, 1, 5, 5),
+        )
+        assertEquals("Decoding VAE…", retried)
+        assertTrue(retriedFraction >= decodeFraction)
+
+        // Cancel/reset clears the phase and the bar for the next run.
+        tracker.reset()
+        val (next, nextFraction) = tracker.update(
+            ImageProgress.Snapshot(ImageProgress.PHASE_LOADING, 0, 686, 5),
+        )
+        assertEquals("Loading weights… 0%", next)
+        assertEquals(0f, nextFraction, 0f)
+    }
+
     @Test fun percentClampsToZeroAndHundred() {
         assertEquals(0, ImageProgress.percent(0, 0))
         assertEquals(50, ImageProgress.percent(5, 10))

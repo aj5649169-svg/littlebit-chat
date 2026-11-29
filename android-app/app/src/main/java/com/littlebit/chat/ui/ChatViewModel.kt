@@ -2,6 +2,8 @@ package com.littlebit.chat.ui
 
 import android.app.Application
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -10,7 +12,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.littlebit.chat.data.Assistant
@@ -371,7 +372,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             cancelRender = { if (studioBusy) runCatching { com.littlebit.chat.studio.SdNative.cancel() } },
             unloadImageEngine = { runCatching { com.littlebit.chat.studio.SdNative.unload() } },
         )
-        studioNativeLoaded = false
+        ui { studioNativeLoaded = false }
     }
 
     fun renderImage(notice: String? = null, render: () -> android.graphics.Bitmap) {
@@ -393,9 +394,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val job = viewModelScope.launch(inference) {
             val tracker = ImageProgress.Tracker()
             tracker.reset()
-            studioState.progress = "Preparing…"
-            studioState.progressFraction = 0.02f
             val progressPoll = launch(Dispatchers.Main) {
+                studioState.progress = "Preparing…"
+                studioState.progressFraction = 0.02f
                 while (studioBusy) {
                     val (label, fraction) = tracker.update(
                         ImageProgress.of(com.littlebit.chat.studio.SdNative.progress()),
@@ -405,42 +406,57 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     delay(250)
                 }
             }
+            val clearRamNote = notice == null && ramNote != null
             try {
                 cancelPrewarmSuspend()
                 engineMutex.withLock {
                     releaseModel()
-                    modelInfo = null; modelName = null; activeModelPath = null; draftName = null
-                    cacheSession = null; cachePromptHash = null; capacity = 0
-                    studioResult = render()
+                    ui {
+                        modelInfo = null; modelName = null; activeModelPath = null; draftName = null
+                        capacity = 0
+                    }
+                    cacheSession = null; cachePromptHash = null
+                    val bitmap = render()
+                    ui { studioResult = bitmap }
                 }
             } catch (e: CancellationException) {
                 // A chat load cancelled this run so it could unload the engine
                 // and take the shared lock; the native exit already freed
                 // `sd_ctx`, so there is nothing to report.
-                studioError = null
+                ui { studioError = null }
                 throw e
             } catch (e: Exception) {
                 // Native cancel surfaces as IllegalStateException("Cancelled").
                 if (e.message == "Cancelled") {
-                    studioError = null
-                    studioNote = "Cancelled — RAM freed."
+                    ui {
+                        studioError = null
+                        studioNote = "Cancelled — RAM freed."
+                    }
                 } else {
                     val nativeError = runCatching {
                         com.littlebit.chat.studio.SdNative.lastError()
                     }.getOrNull()?.trim().orEmpty()
-                    studioError = nativeError.ifBlank {
-                        e.message?.takeIf { it.isNotBlank() } ?: "Image generation failed."
+                    ui {
+                        studioError = nativeError.ifBlank {
+                            e.message?.takeIf { it.isNotBlank() } ?: "Image generation failed."
+                        }
                     }
                 }
             } finally {
-                studioBusy = false
-                studioState.cancelling = false
                 withContext(NonCancellable) {
                     progressPoll.cancelAndJoin()
+                    // Cancellation can cancel this coroutine's context, so the
+                    // reset must run NonCancellable or the Studio stays "Stopping…".
+                    uiNow {
+                        studioBusy = false
+                        studioState.cancelling = false
+                        studioState.progress = ""
+                        studioState.progressFraction = 0f
+                        if (clearRamNote && studioNote?.startsWith("Freed chat model RAM") == true) {
+                            studioNote = null
+                        }
+                    }
                 }
-                studioState.progress = ""
-                studioState.progressFraction = 0f
-                if (notice == null && studioNote?.startsWith("Freed chat model RAM") == true) studioNote = null
             }
         }
         studioJob = job
@@ -597,7 +613,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         streamFlow.value = text
     }
 
+    // Compose snapshot state is Main-confined. Native callbacks and IO workers
+    // hand every mutation to this queue instead of writing snapshot state from
+    // their own thread. Posts preserve FIFO order, so a callback's final metadata
+    // lands before the completion block dispatched with `uiNow`.
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private fun ui(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block)
+    }
+    private suspend fun uiNow(block: () -> Unit) =
+        withContext(Dispatchers.Main.immediate) { block() }
+
+    /** Set when the previous process died inside a Vulkan native call. */
+    private var forceCpuAfterVulkanCrash = false
+
+    /** Non-fatal recovery banner; dismissed independently of chat errors. */
+    var vulkanCrashNotice by mutableStateOf<String?>(null)
+        private set
+
+    fun dismissVulkanCrashNotice() {
+        vulkanCrashNotice = null
+    }
+
     init {
+        VulkanCrashGuard.consume(getApplication<Application>().filesDir)?.let {
+            forceCpuAfterVulkanCrash = true
+            vulkanCrashNotice =
+                "Vulkan stopped responding during the last reply. CPU · KleidiAI is active for this session."
+        }
         isLoaded = engine.isLoaded
         viewModelScope.launch {
             engine.loadedFlow.collect { isLoaded = it }
@@ -609,6 +652,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     val isUsingVulkan: Boolean get() = (modelInfo?.gpuLayers ?: 0) > 0
+
+    /** Zero after a crash, otherwise the user's requested offload. */
+    private fun requestedGpuLayers(): Int = when {
+        forceCpuAfterVulkanCrash -> 0
+        settings.vulkanOffload -> settings.vulkanGpuLayers
+        else -> 0
+    }
     val activeBackendLabel: String
         get() = if (isUsingVulkan) "GPU · Vulkan" else "CPU · KleidiAI"
 
@@ -939,27 +989,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val before = currentMessages.toList()
             val retained = store.replaceMessages(s, before)
             if (retained != before) {
-                // Called from the inference thread as well as from the UI thread.
-                // Applying the cached list inside its own mutable snapshot keeps a
-                // background write from tearing a composition that is iterating it.
-                Snapshot.withMutableSnapshot {
+                // This method is called from the inference thread too. Compose
+                // snapshot state belongs to Main, so replace the visible list on
+                // the Main queue rather than applying a background snapshot.
+                ui {
                     currentMessages.clear()
                     currentMessages.addAll(retained)
                 }
             }
             store.touch(s)
-            store.lastError?.let { chatError = it }
+            store.lastError?.let { error -> ui { chatError = error } }
         } catch (t: Throwable) {
-            chatError = "Chat history save failed: ${t.message ?: t.javaClass.simpleName}"
+            ui { chatError = "Chat history save failed: ${t.message ?: t.javaClass.simpleName}" }
         }
     }
 
     private fun persistStreamingDraft(s: ChatSession, history: List<ChatMessage>, partial: String) {
         try {
             store.persistDraft(s, history, partial)
-            store.lastError?.let { chatError = it }
+            store.lastError?.let { error -> ui { chatError = error } }
         } catch (t: Throwable) {
-            chatError = "Chat draft save failed: ${t.message ?: t.javaClass.simpleName}"
+            ui { chatError = "Chat draft save failed: ${t.message ?: t.javaClass.simpleName}" }
         }
     }
 
@@ -1206,17 +1256,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         canCancelLoad = true
         loadProgress = 0f
         viewModelScope.launch(Dispatchers.IO) {
-            loadError = null
+            ui { loadError = null }
             try {
                 if (DiffusionModelGuard.detect(file)) {
-                    diffusionModel = file.name
+                    ui { diffusionModel = file.name }
                     return@launch
                 }
                 loadFromFile(file)
             } finally {
                 finishForeground()
-                canCancelLoad = false
-                loadProgress = -1f
+                ui {
+                    canCancelLoad = false
+                    loadProgress = -1f
+                }
                 finishPendingSend()
             }
         }
@@ -1251,9 +1303,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun loadFromFile(file: File, name: String = file.name, source: String = file.absolutePath, fd: android.os.ParcelFileDescriptor? = null) {
-        loadError = null
-        loadStatus = "Loading $name…"
-        loadProgress = 0.35f
+        ui {
+            loadError = null
+            loadStatus = "Loading $name…"
+            loadProgress = 0.35f
+        }
         try {
             require(file.isFile && file.length() > 0L) {
                 "The selected model file is missing or empty."
@@ -1273,67 +1327,101 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 releaseModel()
                 draftName = null
             }
-            modelInfo = null
-            modelName = null
-            activeModelPath = null
+            ui {
+                modelInfo = null
+                modelName = null
+                activeModelPath = null
+            }
 
-            val info = kotlinx.coroutines.withContext(inference) {
-                engineMutex.withLock {
-                    engine.loadModel(
-                        path = file.absolutePath,
-                        contextSize = settings.contextSize,
-                        threads = settings.threads,
-                        nGpuLayers = if (settings.vulkanOffload) settings.vulkanGpuLayers else 0,
-                        batch = settings.batch, flash = settings.flash,
-                        onProgress = { progress ->
-                            check(!cancelLoad) { "Load cancelled" }
-                            loadProgress = 0.35f + (progress.coerceIn(0f, 1f) * 0.65f)
-                        },
-                    ).also {
-                        if (cancelLoad) { engine.unload(); error("Load cancelled") }
-                        capacity = engine.metrics()[3].toInt()
+            val gpuLayers = requestedGpuLayers()
+            val requestedContext = settings.contextSize
+            val (totalRam, availRam, lowMemory) = ramInfo()
+            // A default 4K window on a 5 GB phone can reserve more KV cache than
+            // the device has headroom for. Explicit user choices still go through
+            // the RAM dialog unchanged; only the untouched default is capped.
+            val loadContext = if (settings.contextSizeChosen) requestedContext else
+                RamBudgetEstimator.safeLoadContext(
+                    modelFileBytes = file.length(),
+                    requested = requestedContext,
+                    useVulkan = gpuLayers > 0,
+                    totalRamBytes = totalRam,
+                    availRamBytes = availRam,
+                    lowMemory = lowMemory,
+                )
+            val contextNote = if (loadContext != requestedContext) {
+                "Tight RAM: context capped to $loadContext tokens."
+            } else null
+            var loadedCapacity = 0
+            val vulkanLoad = gpuLayers > 0
+            if (vulkanLoad) VulkanCrashGuard.arm(getApplication<Application>().filesDir, "load:$name")
+            val info = try {
+                kotlinx.coroutines.withContext(inference) {
+                    engineMutex.withLock {
+                        engine.loadModel(
+                            path = file.absolutePath,
+                            contextSize = loadContext,
+                            threads = settings.threads,
+                            nGpuLayers = gpuLayers,
+                            batch = settings.batch, flash = settings.flash,
+                            onProgress = { progress ->
+                                check(!cancelLoad) { "Load cancelled" }
+                                ui { loadProgress = 0.35f + (progress.coerceIn(0f, 1f) * 0.65f) }
+                            },
+                        ).also {
+                            if (cancelLoad) { engine.unload(); error("Load cancelled") }
+                            loadedCapacity = engine.metrics()[3].toInt()
+                        }
                     }
                 }
+            } finally {
+                if (vulkanLoad) VulkanCrashGuard.clear(getApplication<Application>().filesDir)
             }
             cacheSession = null
-            used = 0
-            if (settings.vulkanOffload && settings.vulkanGpuLayers > 0 && info.gpuLayers == 0) {
-                chatError = "Vulkan unavailable for this load. Using CPU · KleidiAI."
+            if (gpuLayers > 0 && info.gpuLayers == 0) {
+                ui { chatError = "Vulkan unavailable for this load. Using CPU · KleidiAI." }
             }
-            modelInfo = info
-            modelName = name
-            sourceFd = fd
-            activeModelPath = source
-            loadProgress = 1f
-            loadStatus = null
-            loadError = null
-            if (source.startsWith("content://")) {
-                settings.linkedModelNames = org.json.JSONObject(settings.linkedModelNames).put(source, name).toString()
-            } else {
-                // A local/private copy has no SAF document behind it, so a stale
-                // "import a private copy" prompt must not survive this load.
-                lastDirectUri = null
+            uiNow {
+                capacity = loadedCapacity
+                used = 0
+                modelInfo = info
+                modelName = name
+                sourceFd = fd
+                activeModelPath = source
+                loadProgress = 1f
+                loadStatus = contextNote
+                loadError = null
+                if (source.startsWith("content://")) {
+                    settings.linkedModelNames = org.json.JSONObject(settings.linkedModelNames).put(source, name).toString()
+                } else {
+                    // A local/private copy has no SAF document behind it, so a stale
+                    // "import a private copy" prompt must not survive this load.
+                    lastDirectUri = null
+                }
+                copyFallbackAvailable = false
+                unloadBannerReason = null
+                idleUnloaded = false
+                modelLoadSuccessVersion += 1
             }
-            copyFallbackAvailable = false
             settings.lastDocumentName = name
             settings.lastModelPath = source
-            unloadBannerReason = null
-            idleUnloaded = false
-            modelLoadSuccessVersion += 1
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             if (!engine.isLoaded) {
                 // Nothing owns a descriptor after a failed load: close it before the
                 // caller decides whether it was retained.
                 closeDescriptors()
-                modelInfo = null
-                modelName = null
-                activeModelPath = null
+                ui {
+                    modelInfo = null
+                    modelName = null
+                    activeModelPath = null
+                }
             }
-            loadStatus = null
-            // Offer the recovery copy only for the document that just failed.
-            copyFallbackAvailable = !cancelLoad && lastDirectUri?.toString() == source
-            loadError = if (cancelLoad) null else "Model load failed for $name: ${t.message ?: t.javaClass.simpleName}"
+            ui {
+                loadStatus = null
+                // Offer the recovery copy only for the document that just failed.
+                copyFallbackAvailable = !cancelLoad && lastDirectUri?.toString() == source
+                loadError = if (cancelLoad) null else "Model load failed for $name: ${t.message ?: t.javaClass.simpleName}"
+            }
         }
     }
 
@@ -1436,11 +1524,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             var appended = false
             try {
                 cancelPrewarmSuspend()
-                fun commitUser(text: String, fast: Boolean = false) {
-                    // Runs on the inference thread: this chat list is snapshot
-                    // state read by the visible composition, so the edit is
-                    // applied atomically instead of racing the UI thread.
-                    Snapshot.withMutableSnapshot {
+                suspend fun commitUser(text: String, fast: Boolean = false) {
+                    // Snapshot state is Main-confined. The inference worker hands
+                    // the edit to Main and waits, so the prompt history and the
+                    // visible chat cannot observe a half-applied turn.
+                    uiNow {
                         if (replaceFrom != null) {
                             while (currentMessages.size > replaceFrom) currentMessages.removeAt(currentMessages.lastIndex)
                         }
@@ -1451,8 +1539,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (calc) {
                     commitUser(text)
                     val answer = com.littlebit.chat.plugins.PluginRegistry.calculator.execute(text)
-                    currentMessages.add(ChatMessage("assistant", answer))
-                    used = 0
+                    uiNow {
+                        currentMessages.add(ChatMessage("assistant", answer))
+                        used = 0
+                    }
                     syncActiveToStore()
                 } else engineMutex.withLock {
                     val matched = draft?.takeIf {
@@ -1462,9 +1552,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             replaceFrom == null && prior.size == currentMessages.size
                     }
                     val sources = if (query.isBlank()) emptyList() else {
-                        searchQuery = query
+                        uiNow { searchQuery = query }
                         try { withContext(Dispatchers.IO) { com.littlebit.chat.web.Search.fetch(query, settings.searchProvider, settings.searxUrl) } }
-                        finally { searchQuery = "" }
+                        finally { uiNow { searchQuery = "" } }
                     }
                     if (stopRequested) return@withLock
                     val contextText = sources.joinToString("\n") { (url, snippet) -> "[$url] $snippet" }
@@ -1479,8 +1569,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     generateReply(prompt, matched, sources = sources.map { it.first }, warm = false, searched = query)
                 }
             } catch (e: Exception) {
-                if (!appended && input.isBlank()) { input = text }
-                chatError = e.message ?: "Generation failed"
+                uiNow {
+                    if (!appended && input.isBlank()) { input = text }
+                    chatError = e.message ?: "Generation failed"
+                }
             } finally { endTurn() }
         }
         return true
@@ -1573,7 +1665,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             } catch (e: Exception) {
-                chatError = e.message ?: "Regeneration failed"
+                ui { chatError = e.message ?: "Regeneration failed" }
             } finally {
                 endTurn()
             }
@@ -1660,7 +1752,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (e is CancellationException) throw e
                 // A refused or failed summary must never break the chat.
             } finally {
-                summarizing = false
+                ui { summarizing = false }
             }
         }
     }
@@ -1713,25 +1805,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         appendContinuation = true,
                     )
                 }
-            } catch (e: Exception) { chatError = e.message } finally { endTurn() }
+            } catch (e: Exception) { ui { chatError = e.message } } finally { endTurn() }
         }
     }
     private fun endTurn() {
         finishForeground()
-        regeneratingMessageId = null
-        isStopping = false
-        thinkingStartMs = 0L
-        coalescer.reset()
-        publishStream("")
-        streamActive = false
-        isPrefilling = false
-        isGenerating = false
-        scheduleIdleUnload()
-        // Only folds history at the context threshold; a no-op otherwise.
-        maybeSummarize()
-        if (newChatAfterTurn) {
-            newChatAfterTurn = false
-            viewModelScope.launch { createChat() }
+        ui {
+            regeneratingMessageId = null
+            isStopping = false
+            thinkingStartMs = 0L
+            coalescer.reset()
+            publishStream("")
+            streamActive = false
+            isPrefilling = false
+            isGenerating = false
+            scheduleIdleUnload()
+            // Only folds history at the context threshold; a no-op otherwise.
+            maybeSummarize()
+            if (newChatAfterTurn) {
+                newChatAfterTurn = false
+                viewModelScope.launch { createChat() }
+            }
         }
     }
 
@@ -1807,7 +1901,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         stopStrings = settings.stopStrings.lines().filter { it.isNotBlank() }.take(8),
     )
 
-    private fun updateMetrics() {
+    private fun updateMetrics() = ui {
         val m = engine.metrics()
         ttft = m[0]
         prefill = m[1]
@@ -1821,14 +1915,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun retryOnCpu() {
         val source = requireNotNull(activeModelPath)
         engine.unload()
-        modelInfo = null
-        draftName = null
+        ui {
+            modelInfo = null
+            draftName = null
+        }
         cacheSession = null
         fun load(path: String) = engine.loadModel(path, capacity, settings.threads, 0, settings.batch, false) {
             check(!stopRequested) { "CPU retry cancelled" }
         }
         if (!source.startsWith("content://")) {
-            modelInfo = load(source)
+            val loaded = load(source)
+            ui { modelInfo = loaded }
             return
         }
         // The engine keeps the provider descriptor for its whole lifetime: a
@@ -1836,19 +1933,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // model is still mapped.
         val existing = sourceFd
         if (existing != null) {
-            modelInfo = load(ModelPath.fromDescriptor(existing.fd))
+            val loaded = load(ModelPath.fromDescriptor(existing.fd))
+            ui { modelInfo = loaded }
             return
         }
         val reopened = requireNotNull(
             getApplication<Application>().contentResolver.openFileDescriptor(Uri.parse(source), "r"),
         )
-        try {
-            modelInfo = load(ModelPath.fromDescriptor(reopened.fd))
+        val loaded = try {
+            load(ModelPath.fromDescriptor(reopened.fd))
         } catch (t: Throwable) {
             reopened.close()
             throw t
         }
         sourceFd = reopened
+        ui { modelInfo = loaded }
     }
 
     private suspend fun generateReply(
@@ -1862,32 +1961,42 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         warm: Boolean = false,
         searched: String = "",
     ) = kotlinx.coroutines.coroutineScope {
-        streamActive = true
-        isStopping = false
-        thinkingStartMs = 0L
-        lastThinkingSeconds = null
-        lastThinkingOwner = null
         val seedText = seed + (draft?.buffer?.toString() ?: "")
         coalescer.reset(seedText)
+        uiNow {
+            streamActive = true
+            isStopping = false
+            thinkingStartMs = 0L
+            lastThinkingSeconds = null
+            lastThinkingOwner = null
+            isPrefilling = seedText.isEmpty()
+            lastTokens = draft?.tokens ?: 0
+            lastTps = 0.0
+            promptDecoded = false
+            promptProgress = ""
+        }
         publishStream(seedText)
-        isPrefilling = seedText.isEmpty()
-        lastTokens = draft?.tokens ?: 0
-        lastTps = 0.0
         engine.setThreads(settings.threads)
-        promptDecoded = false
-        promptProgress = ""
         val progress: (Int, Int) -> Unit = { done, total ->
             if (stopRequested) engine.stop()
-            promptDecoded = total > 0 && done == total
-            promptProgress = "$done / $total tokens"
+            ui {
+                promptDecoded = total > 0 && done == total
+                promptProgress = "$done / $total tokens"
+            }
         }
         val output = StringBuilder(seedText)
+        // Callback-local thinking timers: the native callback must not read or
+        // write Compose state. Only the coalesced result is posted to Main.
+        var localThinkingStart = 0L
+        var localThinkingSeconds: Double? = null
         if (output.isNotEmpty()) {
             val initNow = android.os.SystemClock.elapsedRealtime()
             if (output.indexOf(ThinkBlocks.SHORT_OPEN) >= 0 || output.indexOf("<thinking>") >= 0) {
-                thinkingStartMs = initNow
+                localThinkingStart = initNow
+                ui { thinkingStartMs = initNow }
                 if (output.indexOf(ThinkBlocks.SHORT_CLOSE) >= 0 || output.indexOf("</thinking>") >= 0) {
-                    lastThinkingSeconds = 0.1
+                    localThinkingSeconds = 0.1
+                    ui { lastThinkingSeconds = 0.1 }
                 }
             }
         }
@@ -1907,27 +2016,30 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val scanStart = (output.length - maxDelimLen).coerceAtLeast(0)
             output.append(piece)
             val now = android.os.SystemClock.elapsedRealtime()
-            if (lastThinkingSeconds == null) {
-                if (thinkingStartMs == 0L && (
+            if (localThinkingSeconds == null) {
+                if (localThinkingStart == 0L && (
                         output.indexOf(ThinkBlocks.SHORT_OPEN, scanStart) >= 0 ||
                             output.indexOf("<thinking>", scanStart) >= 0
                         )
                 ) {
-                    thinkingStartMs = now
+                    localThinkingStart = now
+                    ui { thinkingStartMs = now }
                 }
-                if (thinkingStartMs > 0L && (
+                if (localThinkingStart > 0L && (
                         output.indexOf(ThinkBlocks.SHORT_CLOSE, scanStart) >= 0 ||
                             output.indexOf("</thinking>", scanStart) >= 0
                         )
                 ) {
-                    lastThinkingSeconds = ((now - thinkingStartMs).coerceAtLeast(100L)) / 1000.0
+                    localThinkingSeconds = ((now - localThinkingStart).coerceAtLeast(100L)) / 1000.0
+                    val elapsed = localThinkingSeconds
+                    ui { lastThinkingSeconds = elapsed }
                 }
             }
             // At most one Compose update per 32 ms window; the final text is
             // flushed immediately after the native call returns.
             coalescer.append(piece, now)?.let { snapshot ->
                 publishStream(snapshot)
-                isPrefilling = false
+                ui { isPrefilling = false }
             }
             pieces++
             if (pieces == 1 || pieces % 8 == 0) {
@@ -1941,6 +2053,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         val limit = outputBudget(assistantMaxTokens ?: settings.maxTokens, capacity, engine.promptSize(prompt))
         val params = samplingParams(limit)
+        // A Mali Vulkan driver can terminate the process instead of returning a
+        // decode error. The marker is fsynced before the first native prefill and
+        // removed only after the native call returns (success or clean error).
+        val guardArmed = (modelInfo?.gpuLayers ?: 0) > 0
+        if (guardArmed) VulkanCrashGuard.arm(getApplication<Application>().filesDir, "generate:${modelName ?: "model"}")
         val result = try { when {
             draft == null -> {
                 var first = if (warm) engine.continueGenerate(params, accept) else engine.generate(prompt, params, progress, accept)
@@ -1952,19 +2069,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     output.append(seed)
                     coalescer.reset(seed)
                     publishStream(seed)
-                    isPrefilling = true
-                    promptDecoded = false
+                    ui {
+                        isPrefilling = true
+                        promptDecoded = false
+                    }
                     first = engine.generate(prompt, params, progress, accept)
                 }
                 val initialDecodeFailure = first.error?.startsWith("prefill_decode") == true ||
                     (first.tokens <= 1 && first.error?.startsWith("token_decode") == true)
                 if (first.status < 0 && initialDecodeFailure && !stopRequested && (modelInfo?.gpuLayers ?: 0) > 0) {
-                    chatError = "${first.error}. Retrying on CPU · KleidiAI."
+                    ui { chatError = "${first.error}. Retrying on CPU · KleidiAI." }
                     output.setLength(0)
                     output.append(seed)
                     coalescer.reset(seed)
                     publishStream(seed)
-                    isPrefilling = true
+                    ui { isPrefilling = true }
                     retryOnCpu()
                     engine.generate(prompt, params, progress, accept)
                 } else first
@@ -1986,43 +2105,46 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         } } catch (e: Exception) {
             if (e is CancellationException) throw e
             GenerateResult(-1, pieces, 0.0, output.toString(), e.message)
+        } finally {
+            if (guardArmed) VulkanCrashGuard.clear(getApplication<Application>().filesDir)
         }
         saveJob?.join()
         if (engine.isLoaded) updateMetrics()
         val finalText = output.toString()
         coalescer.reset(finalText)
         publishStream(finalText)
-        lastTokens = result.tokens
-        lastTps = result.tokensPerSec
-        if (result.status < 0) chatError = "${result.error ?: "token_decode: generation failed"} " +
-            "[${modelInfo?.architecture ?: "unknown"} · $activeBackendLabel · ctx $capacity · ${settings.threads} threads]"
-        val sameSession = currentSession?.id == targetSessionId
-        val resolvedReplaced = if (sameSession && targetMessageId != null) {
-            currentMessages.firstOrNull { it.id == targetMessageId }
-        } else {
-            null
-        }
-        val timing = (if (appendContinuation && resolvedReplaced != null) {
-            resolvedReplaced.timing?.followedBy(result.timing) ?: result.timing
-        } else {
-            result.timing
-        })?.copy(residentBytes = residentBytes())
-        val message = ChatMessage(
-            role = "assistant",
-            content = finalText,
-            cutOff = result.isStopped || result.isContextFull || result.tokens >= limit,
-            timing = timing,
-            backend = activeBackendLabel,
-            sources = resolvedReplaced?.sources ?: sources,
-            searchQuery = resolvedReplaced?.searchQuery ?: searched,
-            // A regenerated reply keeps the row identity so swipes stay stable.
-            id = resolvedReplaced?.id ?: java.util.UUID.randomUUID().toString(),
-        )
-        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+        val resident = residentBytes()
+        uiNow {
+            lastTokens = result.tokens
+            lastTps = result.tokensPerSec
+            val sameSession = currentSession?.id == targetSessionId
+            val resolvedReplaced = if (sameSession && targetMessageId != null) {
+                currentMessages.firstOrNull { it.id == targetMessageId }
+            } else {
+                null
+            }
+            if (result.status < 0) chatError = "${result.error ?: "token_decode: generation failed"} " +
+                "[${modelInfo?.architecture ?: "unknown"} · $activeBackendLabel · ctx $capacity · ${settings.threads} threads]"
+            val timing = (if (appendContinuation && resolvedReplaced != null) {
+                resolvedReplaced.timing?.followedBy(result.timing) ?: result.timing
+            } else {
+                result.timing
+            })?.copy(residentBytes = resident)
+            val message = ChatMessage(
+                role = "assistant",
+                content = finalText,
+                cutOff = result.isStopped || result.isContextFull || result.tokens >= limit,
+                timing = timing,
+                backend = activeBackendLabel,
+                sources = resolvedReplaced?.sources ?: sources,
+                searchQuery = resolvedReplaced?.searchQuery ?: searched,
+                // A regenerated reply keeps the row identity so swipes stay stable.
+                id = resolvedReplaced?.id ?: java.util.UUID.randomUUID().toString(),
+            )
             if (message.content.isNotBlank() && currentSession?.id == targetSessionId) {
                 if (targetMessageId == null) {
                     currentMessages.add(message)
-                    if (lastThinkingSeconds != null) {
+                    if (localThinkingSeconds != null) {
                         lastThinkingOwner = message.id to 0
                     }
                 } else {
@@ -2037,7 +2159,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 searchQuery = message.searchQuery,
                                 timing = timing,
                             )
-                            if (lastThinkingSeconds != null) {
+                            if (localThinkingSeconds != null) {
                                 lastThinkingOwner = targetMessageId to previous.activeVariant
                             }
                         } else {
@@ -2062,7 +2184,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 searchQuery = message.searchQuery,
                                 timing = timing,
                             )
-                            if (lastThinkingSeconds != null) {
+                            if (localThinkingSeconds != null) {
                                 lastThinkingOwner = targetMessageId to swiped.activeVariant
                             }
                         }
@@ -2692,14 +2814,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshKvCacheSize() {
-        viewModelScope.launch(Dispatchers.IO) { kvCacheBytes = KvCacheStore.sizeBytes(kvCacheDir) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val bytes = KvCacheStore.sizeBytes(kvCacheDir)
+            ui { kvCacheBytes = bytes }
+        }
     }
 
     fun clearKvCache() {
         viewModelScope.launch(Dispatchers.IO) {
             kvCacheDir.deleteRecursively()
-            kvCacheBytes = 0L
-            loadStatus = "KV cache cleared."
+            ui {
+                kvCacheBytes = 0L
+                loadStatus = "KV cache cleared."
+            }
         }
     }
 
@@ -2716,7 +2843,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Loads a validated sidecar into the live context. Any mismatch is a miss, never a crash. */
     private suspend fun tryWarmKvCache(prior: List<ChatMessage>): Boolean {
         if (!settings.saveKvCache || !engine.isLoaded) return false
-        kvResumeMillis = -1L
+        ui { kvResumeMillis = -1L }
         val started = System.currentTimeMillis()
         val session = currentSession ?: return false
         val dir = kvCacheDir
@@ -2749,8 +2876,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         // The restored state ends at the previous assistant reply; the new user
         // turn is prefilled by the normal generate() call.
-        promptProgress = ""
-        kvResumeMillis = (System.currentTimeMillis() - started).coerceAtLeast(0L)
+        ui {
+            promptProgress = ""
+            kvResumeMillis = (System.currentTimeMillis() - started).coerceAtLeast(0L)
+        }
         return true
     }
 
@@ -2789,7 +2918,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         )
         KvCacheStore.commit(dir, session.id, meta)
         KvCacheStore.prune(dir, session.id)
-        kvCacheBytes = KvCacheStore.sizeBytes(dir)
+        val bytes = KvCacheStore.sizeBytes(dir)
+        ui { kvCacheBytes = bytes }
     }
 
     // ------------------------------------------------------------------ cloud

@@ -1110,6 +1110,14 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
                 }
             }
         }
+        vm.vulkanCrashNotice?.let { notice ->
+            StatusPill(
+                text = notice,
+                action = "Dismiss",
+                onAction = vm::dismissVulkanCrashNotice,
+                onDismiss = null,
+            )
+        }
         val unloadText = when {
             vm.unloadBannerReason != null -> vm.unloadBannerReason
             vm.idleUnloaded -> "Model unloaded to save RAM"

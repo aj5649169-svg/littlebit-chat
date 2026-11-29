@@ -178,4 +178,44 @@ object RamBudgetEstimator {
 
     /** Context the dialog recommends when the estimate is TIGHT or DANGER. */
     fun safeContext(current: Int): Int = minOf(current, 2048)
+
+    /**
+     * Largest power-of-two context at or below [requested] whose estimate fits
+     * the device's safe headroom. The floor is 512 tokens: a model that cannot
+     * fit even there is rejected by the RAM dialog rather than silently OOMing.
+     *
+     * On a 5 GB phone a 4.7 GB Qwen3 8B file still needs the guard, but a 2K
+     * default context can now be reduced before `llama_context` reserves the KV
+     * cache. Explicit user context choices are never passed through this helper.
+     */
+    fun safeLoadContext(
+        modelFileBytes: Long,
+        requested: Int,
+        useVulkan: Boolean,
+        totalRamBytes: Long,
+        availRamBytes: Long,
+        lowMemory: Boolean = false,
+        q8Kv: Boolean = false,
+    ): Int {
+        val fallback = requested.coerceIn(512, 32_768)
+        // ActivityManager can be unavailable in a stripped test/emulator image.
+        // Never cap every load just because RAM could not be measured.
+        if (totalRamBytes <= 0L) return fallback
+        val target = safeHeadroomBytes(totalRamBytes)
+        var candidate = fallback
+        while (candidate > 512) {
+            val estimate = estimate(
+                modelFileBytes = modelFileBytes,
+                nCtx = candidate,
+                useVulkan = useVulkan,
+                totalRamBytes = totalRamBytes,
+                availRamBytes = availRamBytes,
+                lowMemory = lowMemory,
+                q8Kv = q8Kv,
+            ).estimateBytes
+            if (estimate <= target) return candidate
+            candidate = (candidate / 2).coerceAtLeast(512)
+        }
+        return candidate
+    }
 }

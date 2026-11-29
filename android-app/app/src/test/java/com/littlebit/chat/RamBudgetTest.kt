@@ -134,4 +134,52 @@ class RamBudgetTest {
         assertEquals(2048, RamBudgetEstimator.safeContext(4096))
         assertEquals(1024, RamBudgetEstimator.safeContext(1024))
     }
+
+    @Test fun qwenEightBOnFiveGigabytePhoneIsCappedBeforeLoad() {
+        val context = RamBudgetEstimator.safeLoadContext(
+            modelFileBytes = 4_700_000_000L,
+            requested = 4096,
+            useVulkan = true,
+            totalRamBytes = 5L * gb,
+            availRamBytes = gb,
+        )
+        assertEquals(512, context)
+        assertTrue(
+            "the capped estimate must still be reported honestly",
+            RamBudgetEstimator.estimate(4_700_000_000L, context, true, 5L * gb, gb).risk != Risk.SAFE,
+        )
+    }
+
+    @Test fun safeLoadContextHalvesUntilTheEstimateFitsHeadroom() {
+        val context = RamBudgetEstimator.safeLoadContext(
+            modelFileBytes = 3L * gb,
+            requested = 4096,
+            useVulkan = false,
+            totalRamBytes = 8L * gb,
+            availRamBytes = 4L * gb,
+        )
+        assertEquals(2048, context)
+    }
+
+    @Test fun safeLoadContextNeverReturnsBelowTheNativeFloor() {
+        val context = RamBudgetEstimator.safeLoadContext(
+            modelFileBytes = 20L * gb,
+            requested = 256,
+            useVulkan = true,
+            totalRamBytes = 4L * gb,
+            availRamBytes = gb,
+        )
+        assertEquals(512, context)
+    }
+
+    @Test fun safeLoadContextLeavesAComfortableDefaultAlone() {
+        val context = RamBudgetEstimator.safeLoadContext(
+            modelFileBytes = gb,
+            requested = 4096,
+            useVulkan = false,
+            totalRamBytes = gb12,
+            availRamBytes = 6L * gb,
+        )
+        assertEquals(4096, context)
+    }
 }
