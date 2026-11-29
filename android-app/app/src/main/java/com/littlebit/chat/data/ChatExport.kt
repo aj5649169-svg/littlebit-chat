@@ -19,7 +19,7 @@ object ChatExport {
      */
     fun markdown(title: String, messages: List<ChatMessage>): String {
         val body = messages.mapNotNull { message ->
-            val text = ThinkBlocks.strip(message.content).trim()
+            val text = ThinkBlocks.strip(message.visibleContent).trim()
             if (text.isEmpty()) return@mapNotNull null
             val who = message.role.replaceFirstChar { it.uppercase() }
             buildString {

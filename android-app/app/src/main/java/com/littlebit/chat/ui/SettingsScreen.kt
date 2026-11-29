@@ -236,12 +236,12 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 }
                 SettingPanel("Chat history") {
                     Text(
-                        "Re-import a Chat JSON export. Imported chats appear in the drawer like any other chat.",
+                        "Import a LittleBit Chat JSON export, SillyTavern .jsonl log, or OpenAI conversations.json file. Imported chats appear in the drawer like any other chat.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     TextButton(onClick = { picker.launch(arrayOf("application/json", "text/plain", "*/*")) }) {
-                        Text("Import chat JSON")
+                        Text("Import chat export")
                     }
                     importStatus?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall)

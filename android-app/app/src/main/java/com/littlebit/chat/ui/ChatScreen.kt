@@ -254,6 +254,7 @@ fun ChatScreen(
                 count = vm.currentMessages.size,
                 key = { index -> vm.messageKey(index) },
             ) { index ->
+                if (vm.streamActive && vm.regeneratingIndex == index) return@items
                 val message = vm.currentMessages[index]
                 MessageRow(
                     message = message,
@@ -432,7 +433,7 @@ private fun VariantSwitcher(
 
 @Composable
 private fun StreamingRow(vm: ChatViewModel) {
-    val split = ThinkBlocks.split(vm.rawStream)
+    val split = remember(vm.rawStream) { ThinkBlocks.split(vm.rawStream) }
     Column(
         modifier = Modifier
             .fillMaxWidth().padding(horizontal = 6.dp, vertical = 10.dp),
@@ -734,7 +735,24 @@ private fun InputBar(vm: ChatViewModel) {
                             Icon(Icons.Default.Language, contentDescription = "Search the web for this message")
                         }
                     }
+                    var estimatedTokens by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+                    LaunchedEffect(vm.input) {
+                        if (vm.input.isBlank()) {
+                            estimatedTokens = 0
+                        } else {
+                            delay(120)
+                            estimatedTokens = com.littlebit.chat.engine.TokenEstimator.estimate(vm.input)
+                        }
+                    }
                     Spacer(Modifier.weight(1f))
+                    if (estimatedTokens > 0) {
+                        Text(
+                            text = "~$estimatedTokens tok",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
                     Spacer(Modifier.width(6.dp))
                     val canSend = !vm.busy && (
                         (vm.cloudSupported && vm.cloudMode && vm.input.isNotBlank()) ||

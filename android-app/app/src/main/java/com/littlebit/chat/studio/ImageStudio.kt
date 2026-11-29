@@ -45,7 +45,6 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
     val resolver = context.contentResolver
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
-    var stage by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<Weight?>(null) }
     var pendingSlot by remember { mutableIntStateOf(0) }
     var staging by remember { mutableStateOf(false) }
@@ -119,28 +118,6 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                 }
             }.onFailure { error = it.message.orEmpty() }
         }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            if (vm.studioNativeLoaded) {
-                if (vm.studioBusy) SdNative.cancel()
-                SdNative.unload()
-            }
-        }
-    }
-    // One tracker per screen: it owns the "weights are loaded now" transition,
-    // so a lazy tensor load during an img2img run cannot rewind the label to a
-    // frozen "Loading weights… 100%".
-    val progress = remember { ImageProgress.Tracker() }
-    LaunchedEffect(vm.studioBusy) {
-        if (vm.studioBusy) progress.reset()
-        while (vm.studioBusy) {
-            stage = progress.label(ImageProgress.of(SdNative.progress()))
-            st.progress = stage
-            delay(250)
-        }
-        if (!vm.studioBusy && st.progress.isNotEmpty()) st.progress = ""
     }
 
     pending?.let { weight ->
@@ -512,11 +489,21 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                 )
             }
             if (vm.studioBusy) {
-                Text(stage)
+                Text(st.progress.ifBlank { "Preparing…" })
                 Button(onClick = vm::cancelImage) { Text("Cancel") }
             } else {
+                val baseName = st.slots.getOrNull(0)?.name.orEmpty()
+                val needsInpaint = ImageModelGuard.requiresPhotoAndMask(baseName, qwen) && (!st.hasPhoto || !st.hasMask)
                 val ready = st.slots.getOrNull(0)?.file != null &&
+                    ImageModelGuard.canGenerate(baseName, qwen, st.hasPhoto, st.hasMask) &&
                     (!qwen || (st.slots.getOrNull(1)?.file != null && st.slots.getOrNull(2)?.file != null && (st.source == null || st.slots.getOrNull(3)?.file != null)))
+                if (needsInpaint) {
+                    Text(
+                        ImageModelGuard.INPAINTING_MESSAGE,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 Button(
                     enabled = !vm.busy && ready && st.prompt.isNotBlank() && st.seed.toLongOrNull() != null,
                     onClick = {

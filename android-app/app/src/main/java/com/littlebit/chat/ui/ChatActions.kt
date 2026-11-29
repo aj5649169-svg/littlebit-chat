@@ -113,31 +113,66 @@ fun MessageActions(vm: ChatViewModel, index: Int, close: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val haptic = hapticAction()
-    var editing by remember { mutableStateOf(false) }
-    var content by remember { mutableStateOf(message.content) }
-    if (editing) {
-        AlertDialog(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 4.dp, modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, androidx.compose.foundation.shape.RoundedCornerShape(28.dp)), onDismissRequest = close, title = { Text("Edit & resend") },
+    var editMode by remember { mutableStateOf<String?>(null) }
+    var content by remember(message.id, message.activeVariant) { mutableStateOf(message.visibleContent) }
+    val modelReady = vm.isLoaded || (vm.cloudMode && vm.cloudSupported)
+    if (editMode != null) {
+        val resend = editMode == "resend"
+        AlertDialog(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 4.dp,
+            modifier = Modifier.border(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant,
+                androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+            ),
+            onDismissRequest = close,
+            title = { Text(if (resend) "Edit & resend" else "Edit message") },
             text = { OutlinedTextField(content, { content = it }, maxLines = 8) },
-            confirmButton = { TextButton(enabled = content.isNotBlank(), onClick = { close(); vm.resend(index, content) }) { Text("Resend") } },
-            dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
+            confirmButton = {
+                TextButton(
+                    enabled = content.isNotBlank(),
+                    onClick = {
+                        close()
+                        if (resend) vm.resend(index, content) else vm.editMessage(index, content)
+                    },
+                ) { Text(if (resend) "Resend" else "Save") }
+            },
+            dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
+        )
         return
     }
     ModalBottomSheet(onDismissRequest = close) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
-            TextButton(onClick = { haptic(); clipboard.setText(AnnotatedString(message.content)); close() }) { Text("Copy full message") }
+            TextButton(onClick = { haptic(); clipboard.setText(AnnotatedString(message.visibleContent)); close() }) {
+                Text("Copy full message")
+            }
             TextButton(enabled = !vm.busy, onClick = { close(); vm.fork(index) }) { Text("Fork chat from here") }
+            TextButton(enabled = !vm.busy, onClick = { editMode = "inline" }) { Text("Edit message") }
             if (message.role == "user") {
-                TextButton(enabled = vm.isLoaded && !vm.busy, onClick = { editing = true }) { Text("Edit & resend") }
+                TextButton(enabled = modelReady && !vm.busy, onClick = { editMode = "resend" }) {
+                    Text("Edit & resend")
+                }
             } else {
                 if (index == vm.currentMessages.lastIndex) {
-                    TextButton(enabled = vm.isLoaded && !vm.busy, onClick = { close(); vm.regenerate(index) }) { Text("Regenerate") }
-                    if (message.cutOff) TextButton(enabled = vm.isLoaded && !vm.busy,
-                        onClick = { close(); vm.continueReply(index) }) { Text("Continue") }
+                    TextButton(enabled = modelReady && !vm.busy, onClick = { close(); vm.regenerate(index) }) {
+                        Text("Regenerate")
+                    }
+                    if (message.cutOff) {
+                        TextButton(enabled = vm.isLoaded && !vm.busy, onClick = { close(); vm.continueReply(index) }) {
+                            Text("Continue")
+                        }
+                    }
                 }
                 TextButton(onClick = {
-                    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
-                        .putExtra(Intent.EXTRA_TEXT, message.content), "Share reply")); close()
+                    context.startActivity(
+                        Intent.createChooser(
+                            Intent(Intent.ACTION_SEND).setType("text/plain")
+                                .putExtra(Intent.EXTRA_TEXT, message.visibleContent),
+                            "Share reply",
+                        ),
+                    )
+                    close()
                 }) { Text("Share reply") }
             }
             TextButton(enabled = !vm.busy, onClick = { close(); vm.removeMessage(index) }) { Text("Delete message") }
