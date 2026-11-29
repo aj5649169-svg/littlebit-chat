@@ -373,8 +373,13 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
         c.params_backend="disk";
         std::vector<char> devs(sd_list_devices(nullptr,0)+1);
         sd_list_devices(devs.data(),devs.size());
-        const std::string devices(devs.data());
-        bool preferCpu=devices.find("Mali")!=std::string::npos || devices.find("Immortalis")!=std::string::npos;
+        std::string devices(devs.data());
+        std::transform(devices.begin(), devices.end(), devices.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        // Match every Mali-capable device spelling, not only "Mali". A
+        // first Vulkan attempt can terminate the process before the normal
+        // GPU->CPU retry runs, so choose the stable CPU path up front.
+        bool preferCpu=devices.find("mali")!=std::string::npos || devices.find("immortalis")!=std::string::npos;
 
         sd_img_gen_params_t g; sd_img_gen_params_init(&g);
         // Clamp: a 0-step request makes the sampler divide by zero and a 100-step
