@@ -53,6 +53,15 @@ class StudioState {
     /** Monotonic 0..1 progress fraction from [ImageProgress.Tracker]. */
     var progressFraction by mutableFloatStateOf(0f)
 
+    /** Seconds since this render started (IMG-00-B: elapsed time is visible). */
+    var elapsedSeconds by mutableIntStateOf(0)
+
+    /** Seconds since the native snapshot last changed, from [ImageStallWatchdog]. */
+    var stalledSeconds by mutableIntStateOf(0)
+
+    /** 0 for the first native attempt, 1 for the CPU fallback. */
+    var attempt by mutableIntStateOf(0)
+
     /** True between pressing Cancel and the native call returning. */
     var cancelling by mutableStateOf(false)
 

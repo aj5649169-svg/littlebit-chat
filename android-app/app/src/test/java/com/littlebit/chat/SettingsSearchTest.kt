@@ -6,15 +6,15 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The settings hub lists five focused sub-pages and searches them. */
+/** The settings hub lists its focused sub-pages and searches them. */
 class SettingsSearchTest {
 
     @Test
     fun `a blank query lists every sub-page`() {
-        assertEquals(5, SettingsSearch.matching("").size)
-        assertEquals(5, SettingsSearch.matching("   ").size)
+        assertEquals(6, SettingsSearch.matching("").size)
+        assertEquals(6, SettingsSearch.matching("   ").size)
         assertEquals(
-            listOf("appearance", "model", "prompt", "storage", "privacy"),
+            listOf("appearance", "model", "prompt", "storage", "diagnostics", "privacy"),
             SettingsSearch.matching("").map { it.id },
         )
     }

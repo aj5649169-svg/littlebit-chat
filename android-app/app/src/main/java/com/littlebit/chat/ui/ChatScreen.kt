@@ -164,6 +164,7 @@ fun ChatScreen(
     var autoScrollEnabled by remember(vm.currentSession?.id) { mutableStateOf(true) }
     var touchingList by remember { mutableStateOf(false) }
     var showModelSwitcher by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
     var summaryExpanded by remember(vm.currentSession?.id) { mutableStateOf(false) }
     val reduceMotion = LocalReduceMotion.current
 
@@ -185,8 +186,7 @@ fun ChatScreen(
     val summaryText = vm.currentSession?.summaryText
     val hasSummary = !summaryText.isNullOrBlank()
     val totalItemCount =
-        (if (vm.chatError != null) 1 else 0) +
-            (if (vm.contextNotice != null) 1 else 0) +
+        (if (vm.contextNotice != null) 1 else 0) +
             (if (vm.isSummarizing) 1 else 0) +
             (if (hasSummary) 1 else 0) +
             (if (vm.hasOlderMessages) 1 else 0) +
@@ -234,6 +234,12 @@ fun ChatScreen(
             vm = vm,
             onOpenModelHub = onOpenModelHub,
             onDismiss = { showModelSwitcher = false },
+        )
+    }
+    if (showDiagnostics) {
+        DiagnosticsDialog(
+            report = vm.diagnosticsReport(),
+            onDismiss = { showDiagnostics = false },
         )
     }
 
@@ -344,7 +350,15 @@ fun ChatScreen(
                 ),
             )
         },
-        bottomBar = { InputBar(vm = vm, onOpenModelHub = onOpenModelHub) },
+        bottomBar = {
+            Column {
+                // STAB-00-C: critical errors live immediately above the
+                // composer. The old banner was the first LazyColumn item, so
+                // auto-scroll could move it outside the viewport entirely.
+                ChatErrorBanner(vm = vm, onDiagnostics = { showDiagnostics = true })
+                InputBar(vm = vm, onOpenModelHub = onOpenModelHub)
+            }
+        },
     ) { padding ->
         Box(
             modifier = Modifier
@@ -379,32 +393,6 @@ fun ChatScreen(
                 },
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (vm.chatError != null) {
-                item(key = "chat-error") {
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)),
-                        colors = androidx.compose.material3.CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                vm.chatError.orEmpty(),
-                                modifier = Modifier.weight(1f),
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            TonalPillButton(text = "Dismiss", onClick = vm::dismissChatError)
-                        }
-                    }
-                }
-            }
             if (vm.contextNotice != null) {
                 item(key = "context-notice") {
                     Card(
@@ -601,15 +589,27 @@ private fun MessageRow(
         contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
         if (isUser) {
-            Text(
-                text = message.content,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                fontSize = vm.settings.font.sp,
-            )
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = message.content,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    fontSize = vm.settings.font.sp,
+                )
+                // STAB-00-D: the accepted turn is visible immediately, before
+                // prompt assembly or the engine wait can fail.
+                if (vm.pendingSendMessageId == message.id) {
+                    Text(
+                        "Sending…",
+                        modifier = Modifier.padding(top = 4.dp, end = 6.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         } else {
             Column(
                 modifier = Modifier
@@ -1440,29 +1440,33 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
                         )
                     }
                     Spacer(Modifier.width(6.dp))
-                    val canSend = !vm.busy && (
-                        (vm.cloudSupported && vm.cloudMode && vm.input.isNotBlank()) ||
-                            ((vm.isLoaded || vm.lastModelName != null) && (vm.input.isNotBlank() || vm.attachment != null)) ||
-                            (vm.attachment == null && vm.settings.calculator && vm.input.trimStart().startsWith("/calc "))
-                        )
+                    // STAB-00-B: one authoritative Send decision. Every
+                    // nonempty draft reaches the ViewModel, so SendGuard's
+                    // refusal is visible; a stale Compose snapshot can no
+                    // longer swallow the tap before SendGuard ever runs.
+                    val hasDispatchableDraft = vm.input.isNotBlank() || vm.attachment != null
                     val buttonState = when {
                         vm.isStopping -> "stopping"
                         vm.isGenerating -> "generating"
                         else -> "idle"
                     }
                     Surface(
-                        enabled = (vm.isGenerating && !vm.isStopping) || canSend,
+                        enabled = (vm.isGenerating && !vm.isStopping) || hasDispatchableDraft,
                         onClick = {
                             buzz()
                             keyboardController?.hide()
                             focusManager.clearFocus()
-                            if (vm.isGenerating) vm.stopGeneration() else if (canSend) vm.send()
+                            if (vm.isGenerating) {
+                                if (!vm.isStopping) vm.stopGeneration()
+                            } else {
+                                vm.send()
+                            }
                         },
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .size(48.dp)
-                            .alpha(if (vm.isGenerating || canSend) 1f else 0.4f),
+                            .alpha(if (vm.isGenerating || hasDispatchableDraft) 1f else 0.4f),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             AnimatedContent(
@@ -1680,6 +1684,108 @@ private fun Telemetry(vm: ChatViewModel, timing: ReplyTiming, backend: String) {
             Spacer(Modifier.height(16.dp))
         }
     }
+}
+
+/**
+ * STAB-00-C: persistent, non-scrollable error surface immediately above the
+ * composer. It survives keyboard transitions, the empty state and every
+ * recomposition, and always names its stage with Retry / Diagnostics actions.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChatErrorBanner(vm: ChatViewModel, onDiagnostics: () -> Unit) {
+    val message = vm.chatError ?: return
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)),
+        colors = androidx.compose.material3.CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+        ),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Column(
+            Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    (vm.chatErrorStage ?: "Send").uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.75f),
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IconButton(onClick = vm::dismissChatError, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Dismiss error",
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                vm.chatErrorRetry?.let { retry ->
+                    TonalPillButton(text = "Retry", primary = true, onClick = retry)
+                }
+                TonalPillButton(text = "Diagnostics", onClick = onDiagnostics)
+                TonalPillButton(text = "Dismiss", onClick = vm::dismissChatError)
+            }
+        }
+    }
+}
+
+/** Phase 03: readable recent trace with a manual, fully offline export. */
+@Composable
+private fun DiagnosticsDialog(report: String, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TonalPillButton(text = "Close", onClick = onDismiss) },
+        title = { Text("Offline diagnostics") },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "Stage names, counters and error labels only. No prompts, replies, photos or keys. Stored on this device.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SelectionContainer {
+                    Text(
+                        report.ifBlank { "No events recorded yet." },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                TonalPillButton(
+                    text = "Export",
+                    onClick = {
+                        val share = android.content.Intent(android.content.Intent.ACTION_SEND)
+                            .setType("text/plain")
+                            .putExtra(android.content.Intent.EXTRA_SUBJECT, "LittleBit Chat diagnostics")
+                            .putExtra(android.content.Intent.EXTRA_TEXT, report)
+                        context.startActivity(
+                            android.content.Intent.createChooser(share, "Export diagnostics"),
+                        )
+                    },
+                )
+            }
+        },
+    )
 }
 
 /** Compact, non-blocking status strip above the composer. */

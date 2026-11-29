@@ -5,20 +5,17 @@ import kotlin.math.abs
 /**
  * Turns the native progress snapshot into the one string the Studio shows.
  *
- * The native side reports four numbers because stable-diffusion.cpp drives a
- * single callback from two unrelated producers: the tensor loader (index over
- * the checkpoint's tensors — about 686 for an SD 1.5 file) and the sampler
- * (step over the effective steps). Treating the loader's denominator as a step
- * count is what surfaced as "Step 1 / 686" with Steps = 1.
+ * IMG-00-B: the old label inferred "sampling" from matching denominators. The
+ * native side seeds `step=0, total=requested` while the checkpoint is still
+ * loading, so that rule labelled the *initial* snapshot as "Step 1 / N, 40%".
+ * The native engine now publishes an explicit phase, and this object only shows
+ * a step when that phase is [PHASE_SAMPLING]. A loading snapshot can never be
+ * promoted to a step again.
  *
- * Rule: a sampling label may only ever use the requested step count as its
- * denominator, and a loader callback is never allowed to look like a step.
- *
- * A run also has a one-way transition: once the weights reached 100% the label
- * never returns to "Loading weights…". img2img/inpainting runs execute
- * `floor(steps * denoise)` sampler steps, so a lazy tensor load during the first
- * diffusion pass used to be misread as weight loading and froze the UI on
- * "Loading weights… 100%".
+ * A run also has a one-way transition inside one attempt: once weights reached
+ * 100% the label never returns to "Loading weights…". img2img/inpainting runs
+ * execute `floor(steps * denoise)` sampler steps, so a lazy tensor load during
+ * the first diffusion pass must not masquerade as weight loading.
  *
  * Pure Kotlin so it is unit-testable on the JVM without Android.
  */
@@ -45,11 +42,28 @@ object ImageProgress {
     /** Safe accessor for `SdNative.progress()`; tolerates short/absent arrays. */
     fun of(snapshot: IntArray?): Snapshot {
         if (snapshot == null || snapshot.size < 4) return Snapshot(PHASE_IDLE, 0, 0, 0)
-        return Snapshot(snapshot[0], snapshot[1], snapshot[2], snapshot[3])
+        return Snapshot(
+            phase = snapshot[0],
+            step = snapshot[1],
+            total = snapshot[2],
+            requested = snapshot[3],
+            attempt = if (snapshot.size > 4) snapshot[4] else 0,
+            samplingStarted = snapshot.size > 5 && snapshot[5] != 0,
+        )
     }
 
-    data class Snapshot(val phase: Int, val step: Int, val total: Int, val requested: Int) {
-        fun label(): String = ImageProgress.label(phase, step, total, requested)
+    data class Snapshot(
+        val phase: Int,
+        val step: Int,
+        val total: Int,
+        val requested: Int,
+        /** 0 for the original attempt, 1 for the single CPU fallback. */
+        val attempt: Int = 0,
+        /** True only after the native engine entered the sampler. */
+        val samplingStarted: Boolean = false,
+    ) {
+        fun label(): String =
+            ImageProgress.label(phase, step, total, requested, attempt)
     }
 
     fun percent(done: Int, all: Int): Int {
@@ -75,18 +89,24 @@ object ImageProgress {
     }
 
     /**
-     * True when a callback is the sampler rather than the tensor loader.
+     * True when [total] can be a sampler denominator.
      *
      * The native side computes its own `floor(steps * strength)`, which may
      * differ from [effectiveSteps] by one, so a small denominator within one of
-     * [requested] still counts as a step. Anything above [MAX_SAMPLING_STEPS] is
-     * a tensor count. Without a known [requested] the callback is never guessed
-     * to be sampling.
+     * [requested] still counts. Anything above [MAX_SAMPLING_STEPS] is a tensor
+     * count. A missing request is accepted only because the native phase
+     * already said sampling; the phase is the authority.
      */
-    fun isSampling(step: Int, total: Int, requested: Int): Boolean {
-        if (total <= 0 || requested <= 0) return false
-        return total <= MAX_SAMPLING_STEPS && abs(total - requested) <= 1
+    fun samplingDenominator(total: Int, requested: Int): Boolean {
+        if (total <= 0 || total > MAX_SAMPLING_STEPS) return false
+        if (requested <= 0) return true
+        return abs(total - requested) <= 1
     }
+
+    /** Kept for callers/tests that ask the old question; phase is authoritative now. */
+    @Suppress("UNUSED_PARAMETER")
+    fun isSampling(step: Int, total: Int, requested: Int): Boolean =
+        samplingDenominator(total, requested)
 
     /** True once a weight-load callback reached its last tensor. */
     fun weightsFinished(step: Int, total: Int): Boolean = total > 0 && step >= total
@@ -109,48 +129,74 @@ object ImageProgress {
         return "Decoding VAE… ${step.coerceIn(0, total)} / $total"
     }
 
+    /** A CPU fallback is a separate attempt and must say so. */
+    fun retryPrefix(attempt: Int): String = if (attempt > 0) "Retrying on CPU — " else ""
+
+    /** Human phase name for watchdogs and diagnostics. */
+    fun phaseName(phase: Int): String = when (phase) {
+        PHASE_LOADING -> "loading weights"
+        PHASE_SAMPLING -> "sampling"
+        PHASE_VAE -> "decoding the VAE"
+        PHASE_DONE -> "finishing"
+        else -> "preparing"
+    }
 
     /**
      * Classifies one native progress callback.
      *
-     * A sampler callback is identified by its requested-step denominator. A
-     * different denominator during sampling is a lazy tensor load, so the UI
-     * must return to [PHASE_LOADING] until the sampler reports again. VAE tile
-     * callbacks keep the decode phase even though their denominator differs.
+     * Kept for the legacy numeric protocol. The JNI bridge now reports an
+     * explicit phase, so this is no longer used to build the label.
      */
-    fun callbackPhase(currentPhase: Int, step: Int, total: Int, requested: Int): Int = when (currentPhase) {
-        PHASE_VAE -> PHASE_VAE
-        PHASE_SAMPLING, PHASE_LOADING -> when {
-            isSampling(step, total, requested) -> PHASE_SAMPLING
-            weightsFinished(step, total) -> PHASE_LOADING
-            else -> PHASE_LOADING
-        }
-        else -> currentPhase
+    fun callbackPhase(currentPhase: Int, step: Int, total: Int, requested: Int): Int = when {
+        currentPhase == PHASE_VAE -> PHASE_VAE
+        samplingDenominator(total, requested) -> PHASE_SAMPLING
+        weightsFinished(step, total) -> PHASE_LOADING
+        else -> PHASE_LOADING
     }
 
-    /** Single snapshot label, used when no run history is available. */
-    fun label(phase: Int, step: Int, total: Int, requested: Int): String = when {
-        phase == PHASE_DONE -> "Done"
+    /**
+     * Single snapshot label, used when no run history is available.
+     *
+     * The phase decides first: a [PHASE_LOADING] snapshot with
+     * `step=0, total=11, requested=11` is "Loading weights… 0%", never
+     * "Step 1 / 11".
+     */
+    fun label(
+        phase: Int,
+        step: Int,
+        total: Int,
+        requested: Int,
+        attempt: Int = 0,
+    ): String = when (phase) {
+        PHASE_DONE -> "Done"
         // Tile callbacks use their own denominator. The final sampler counters
         // left in the snapshot are not tiles, so they keep the generic label.
-        phase == PHASE_VAE -> vaeLabel(step, total, requested)
-        isSampling(step, total, requested) -> samplingLabel(step, total, requested)
-        // Weights just finished: prompt encoding runs before the first step.
-        weightsFinished(step, total) -> ENCODING_LABEL
-        phase == PHASE_SAMPLING ->
+        PHASE_VAE -> vaeLabel(step, total, requested)
+        PHASE_SAMPLING -> when {
+            // No denominator yet: the phase is authoritative and the counters
+            // are simply not populated.
+            total <= 0 -> "Sampling…"
             // The phase says sampling but the denominator is the loader's.
-            if (total > MAX_SAMPLING_STEPS) "Loading weights…" else samplingLabel(step, total, requested)
-        phase == PHASE_LOADING -> weightsLabel(step, total)
-        phase == PHASE_IDLE -> "Ready"
-        else -> "Sampling…"
+            !samplingDenominator(total, requested) -> ENCODING_LABEL
+            else -> retryPrefix(attempt) + samplingLabel(step, total, requested)
+        }
+        // Weights just finished: prompt encoding runs before the first step.
+        PHASE_LOADING ->
+            if (weightsFinished(step, total)) ENCODING_LABEL
+            else retryPrefix(attempt) + weightsLabel(step, total)
+        PHASE_IDLE -> "Ready"
+        else -> "Preparing…"
     }
 
     /**
      * Follows one render so the label is monotonic after the weights loaded.
      *
-     * Call [reset] when a new render starts. While [label] is fed the polled
+     * Call [reset] when a new render starts. While [update] is fed the polled
      * [Snapshot]s it keeps the last sampling step, so a lazy tensor load emitted
      * mid-sampling can never rewind the Studio to "Loading weights… 100%".
+     * A new native attempt (GPU → CPU fallback) clears the step text but keeps
+     * the bar monotonic, and says "Retrying on CPU — …" instead of pretending
+     * the first attempt never happened.
      */
     class Tracker {
 
@@ -158,17 +204,25 @@ object ImageProgress {
         private var stepLabel: String? = null
         private var maxFraction = 0f
         private var decoding = false
+        private var lastAttempt = 0
 
         fun reset() {
             weightsLoaded = false
             stepLabel = null
             maxFraction = 0f
             decoding = false
+            lastAttempt = 0
         }
 
         /** Returns `(label, monotonicFraction)` for one polled snapshot. */
         fun update(snapshot: Snapshot?): Pair<String, Float> {
             val current = snapshot ?: return "Ready" to 0f
+            if (current.attempt != lastAttempt) {
+                lastAttempt = current.attempt
+                weightsLoaded = false
+                stepLabel = null
+                decoding = false
+            }
             if (current.phase == PHASE_DONE) {
                 weightsLoaded = true
                 maxFraction = 1f
@@ -197,34 +251,44 @@ object ImageProgress {
                 maxFraction = maxOf(maxFraction, 0.92f)
                 return "Decoding VAE…" to maxFraction
             }
-            if (isSampling(current.step, current.total, current.requested)) {
+            if (current.phase == PHASE_SAMPLING) {
+                if (!samplingDenominator(current.total, current.requested)) {
+                    // A sampler phase with a loader denominator cannot be a
+                    // step. Keep the last honest text instead of inventing one.
+                    maxFraction = maxOf(maxFraction, 0.33f)
+                    return (stepLabel ?: ENCODING_LABEL) to maxFraction
+                }
                 weightsLoaded = true
                 val denom = (if (current.requested > 0) current.requested else current.total).coerceAtLeast(1)
                 val step = current.step.coerceIn(1, denom)
                 maxFraction = maxOf(maxFraction, 0.35f + (step.toFloat() / denom) * 0.55f)
-                return samplingLabel(current.step, current.total, current.requested)
-                    .also { stepLabel = it } to maxFraction
+                val text = retryPrefix(current.attempt) +
+                    samplingLabel(current.step, current.total, current.requested)
+                stepLabel = text
+                return text to maxFraction
             }
+            // PHASE_LOADING.
             if (weightsFinished(current.step, current.total)) {
                 // new_sd_ctx finished loading the checkpoint.
                 weightsLoaded = true
                 maxFraction = maxOf(maxFraction, 0.32f)
+                return (stepLabel ?: ENCODING_LABEL) to maxFraction
             }
-            if (!weightsLoaded) {
-                val frac = if (current.total > 0) {
-                    (percent(current.step, current.total) / 100f) * 0.30f
-                } else {
-                    0.05f
-                }
-                maxFraction = maxOf(maxFraction, frac)
-                val text = if (current.phase == PHASE_SAMPLING) "Loading weights…"
-                else weightsLabel(current.step, current.total)
-                return text to maxFraction
+            if (weightsLoaded && stepLabel != null) {
+                // Weights are resident: a lazy load during the first diffusion
+                // pass keeps the last step visible, and prompt encoding comes
+                // first.
+                maxFraction = maxOf(maxFraction, 0.33f)
+                return stepLabel to maxFraction
             }
-            // Weights are resident: a lazy load during the first diffusion pass
-            // keeps the last step visible, and prompt encoding comes first.
-            maxFraction = maxOf(maxFraction, 0.33f)
-            return (stepLabel ?: ENCODING_LABEL) to maxFraction
+            val frac = if (current.total > 0) {
+                (percent(current.step, current.total) / 100f) * 0.30f
+            } else {
+                0.02f
+            }
+            maxFraction = maxOf(maxFraction, frac)
+            val text = retryPrefix(current.attempt) + weightsLabel(current.step, current.total)
+            return text to maxFraction
         }
 
         fun label(snapshot: Snapshot?): String = update(snapshot).first

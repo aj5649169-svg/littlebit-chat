@@ -652,6 +652,9 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                     progressLabel = st.progress.ifBlank { "Preparing…" },
                     fraction = st.progressFraction,
                     cancelling = st.cancelling,
+                    elapsedSeconds = st.elapsedSeconds,
+                    stalledSeconds = st.stalledSeconds,
+                    attempt = st.attempt,
                     onCancel = vm::cancelImage,
                 )
             } else {
@@ -856,6 +859,9 @@ private fun StudioProgressPreview(
     progressLabel: String,
     fraction: Float,
     cancelling: Boolean,
+    elapsedSeconds: Int,
+    stalledSeconds: Int,
+    attempt: Int,
     onCancel: () -> Unit,
 ) {
     val reduceMotion = LocalReduceMotion.current
@@ -912,6 +918,19 @@ private fun StudioProgressPreview(
                         text = if (cancelling) "Stopping…" else progressLabel,
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    // IMG-00-B: elapsed time and time since genuine progress,
+                    // plus a separate label for the CPU fallback attempt.
+                    Text(
+                        text = buildString {
+                            append(elapsedSeconds).append("s elapsed")
+                            if (stalledSeconds >= 10) append(" · no progress ").append(stalledSeconds).append('s')
+                            if (attempt > 0) append(" · CPU fallback attempt ").append(attempt + 1)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

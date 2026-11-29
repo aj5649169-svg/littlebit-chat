@@ -31,6 +31,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -218,6 +220,9 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         }
                     }
                 }
+            }
+            if (onSubPage("diagnostics")) item(key = "diagnostics") {
+                DiagnosticsSettings(vm)
             }
             if (onSubPage("privacy")) item(key = "privacy") {
                 SettingPanel("Privacy & permissions") {
@@ -1259,6 +1264,61 @@ private fun Choices(
                     label = { Text(item, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                 )
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DiagnosticsSettings(vm: ChatViewModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var report by remember { mutableStateOf("") }
+    var refresh by remember { mutableIntStateOf(0) }
+    LaunchedEffect(refresh) {
+        report = withContext(kotlinx.coroutines.Dispatchers.IO) { vm.diagnosticsReport() }
+    }
+    SettingPanel("Offline operation trace") {
+        Text(
+            "A bounded, app-private trace of Send and Image Studio stages. Only stage names, " +
+                "counters, sizes and error labels are recorded — never prompts, replies, private " +
+                "photos, keys or credentials. Nothing leaves the device unless you export it.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            report.ifBlank { "No events recorded yet." },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 320.dp)
+                .verticalScroll(rememberScrollState()),
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TonalPillButton(text = "Refresh", onClick = { refresh++ })
+            TonalPillButton(
+                text = "Export",
+                onClick = {
+                    val share = android.content.Intent(android.content.Intent.ACTION_SEND)
+                        .setType("text/plain")
+                        .putExtra(android.content.Intent.EXTRA_SUBJECT, "LittleBit Chat diagnostics")
+                        .putExtra(android.content.Intent.EXTRA_TEXT, report)
+                    context.startActivity(
+                        android.content.Intent.createChooser(share, "Export diagnostics"),
+                    )
+                },
+            )
+            TonalPillButton(
+                text = "Clear",
+                destructive = true,
+                onClick = {
+                    vm.clearDiagnostics()
+                    report = ""
+                },
+            )
         }
     }
 }

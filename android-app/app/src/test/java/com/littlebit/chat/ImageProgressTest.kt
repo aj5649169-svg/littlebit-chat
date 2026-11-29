@@ -14,9 +14,27 @@ class ImageProgressTest {
         assertEquals("Loading weights…", ImageProgress.label(ImageProgress.PHASE_LOADING, 0, 0, 0))
     }
 
+    /**
+     * IMG-00-B: the exact device snapshot. The render had just been prepared,
+     * with 11 steps requested, and the old denominator inference displayed
+     * "Step 1 / 11" at 40% for hours. The loading phase must win.
+     */
+    @Test fun `the initial eleven step loading snapshot is never step one`() {
+        val label = ImageProgress.label(
+            phase = ImageProgress.PHASE_LOADING,
+            step = 0,
+            total = 11,
+            requested = 11,
+        )
+        assertEquals("Loading weights… 0%", label)
+        assertFalse(label.contains("Step"))
+        assertFalse(label.contains("40"))
+        assertTrue(ImageProgress.percent(0, 11) == 0)
+    }
+
     @Test fun samplingNeverReadsLoaderDenominatorAsSteps() {
         // requested=5 steps, but the loader reported 686 tensors -> must not read as "Step 1 / 686".
-        assertEquals("Loading weights…", ImageProgress.label(ImageProgress.PHASE_SAMPLING, 1, 686, 5))
+        assertEquals("Encoding prompt…", ImageProgress.label(ImageProgress.PHASE_SAMPLING, 1, 686, 5))
     }
 
     @Test fun samplingStepLabelUsesRequestedDenominator() {
@@ -55,11 +73,19 @@ class ImageProgressTest {
 
     @Test fun `a sampler denominator one step off the request is still a step`() {
         // stable-diffusion.cpp rounds floor(10 * .75) to its own effective count;
-        // a +/-1 denominator used to be misread as weight loading.
+        // a +/-1 denominator is still a sampler callback once the native phase
+        // says sampling started.
         val effective = ImageProgress.effectiveSteps(10, hasInitImage = true, strength = .75f)
         assertEquals(7, effective)
-        assertEquals("Step 3 / 7", ImageProgress.label(ImageProgress.PHASE_LOADING, 3, 8, effective))
+        assertEquals("Step 3 / 7", ImageProgress.label(ImageProgress.PHASE_SAMPLING, 3, 8, effective))
         assertEquals("Step 1 / 7", ImageProgress.label(ImageProgress.PHASE_SAMPLING, 1, 8, effective))
+    }
+
+    @Test fun `a retry is labelled separately from the first attempt`() {
+        val retry = ImageProgress.label(ImageProgress.PHASE_LOADING, 5, 100, 7, attempt = 1)
+        assertTrue(retry.startsWith("Retrying on CPU — "))
+        assertEquals("Retrying on CPU — Step 2 / 7",
+            ImageProgress.label(ImageProgress.PHASE_SAMPLING, 2, 7, 7, attempt = 1))
     }
 
     @Test fun `weights reaching one hundred percent switch to prompt encoding`() {
@@ -101,6 +127,20 @@ class ImageProgressTest {
             "Done",
             tracker.label(ImageProgress.Snapshot(ImageProgress.PHASE_DONE, 0, 0, 7)),
         )
+    }
+
+    @Test fun `a new native attempt re-labels but keeps the bar monotonic`() {
+        val tracker = ImageProgress.Tracker()
+        tracker.reset()
+        val (first, firstFraction) = tracker.update(
+            ImageProgress.Snapshot(ImageProgress.PHASE_SAMPLING, 4, 7, 7, attempt = 0),
+        )
+        assertEquals("Step 4 / 7", first)
+        val (retry, retryFraction) = tracker.update(
+            ImageProgress.Snapshot(ImageProgress.PHASE_LOADING, 0, 7, 7, attempt = 1),
+        )
+        assertTrue(retry.startsWith("Retrying on CPU — "))
+        assertTrue(retryFraction >= firstFraction)
     }
 
     @Test fun `a tracker reset starts a new run at weight loading`() {
@@ -165,5 +205,9 @@ class ImageProgressTest {
         assertEquals(ImageProgress.Snapshot(0, 0, 0, 0), ImageProgress.of(null))
         assertEquals(ImageProgress.Snapshot(0, 0, 0, 0), ImageProgress.of(intArrayOf(1, 2)))
         assertEquals(ImageProgress.Snapshot(2, 3, 5, 5), ImageProgress.of(intArrayOf(2, 3, 5, 5)))
+        assertEquals(
+            ImageProgress.Snapshot(2, 3, 5, 5, attempt = 1, samplingStarted = true),
+            ImageProgress.of(intArrayOf(2, 3, 5, 5, 1, 1)),
+        )
     }
 }
