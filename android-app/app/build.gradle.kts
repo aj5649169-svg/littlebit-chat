@@ -1,4 +1,5 @@
 import com.android.build.api.artifact.SingleArtifact
+import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 
 plugins {
@@ -6,6 +7,17 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// Only hand CMake a compiler launcher when ccache is actually installed, so
+// local builds without ccache keep compiling with the NDK compiler directly.
+val ccacheOnPath = System.getenv("PATH").orEmpty()
+    .split(File.pathSeparatorChar)
+    .filter { it.isNotBlank() }
+    .any { dir ->
+        listOf("ccache", "ccache.exe").any { name ->
+            File(dir, name).let { it.isFile && it.canExecute() }
+        }
+    }
 
 android {
     namespace = "com.littlebit.chat"
@@ -59,6 +71,12 @@ android {
                     // survives an NDK downgrade.
                     "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
                 )
+                if (ccacheOnPath) {
+                    arguments += listOf(
+                        "-DCMAKE_C_COMPILER_LAUNCHER=ccache",
+                        "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache",
+                    )
+                }
                 val vulkanSdk = System.getenv("VULKAN_SDK")
                 val vulkanInclude = System.getenv("VULKAN_INCLUDE_DIR")
                     ?: vulkanSdk?.let { "$it/include" }
@@ -126,7 +144,10 @@ val verifyDistributionSigning by tasks.registering {
         check(file(System.getenv("ANDROID_RELEASE_STORE_FILE")).isFile) { "Distribution keystore file is missing" }
     }
 }
-tasks.matching { it.name in listOf("preOfflineReleaseBuild", "preStandardReleaseBuild") }.configureEach { dependsOn(verifyDistributionSigning) }
+// AGP schedules release pre-build tasks in debug-only builds too, so gate the
+// release artifact tasks instead: only signed builds need the distribution secrets.
+tasks.matching { it.name.endsWith("Release") && (it.name.startsWith("assemble") || it.name.startsWith("bundle")) }
+    .configureEach { dependsOn(verifyDistributionSigning) }
 
 // The signed APK workflow invokes assembleRelease. Run the JVM regression suite
 // on that entry point so a failed test cannot produce a distribution artifact.

@@ -1,4 +1,17 @@
+import java.io.File
+
 plugins { id("com.android.library") }
+
+// Keep native caching opt-in: builds without ccache use the NDK compiler directly.
+val ccacheOnPath = System.getenv("PATH").orEmpty()
+    .split(File.pathSeparatorChar)
+    .filter { it.isNotBlank() }
+    .any { dir ->
+        listOf("ccache", "ccache.exe").any { name ->
+            File(dir, name).let { it.isFile && it.canExecute() }
+        }
+    }
+
 android {
     namespace = "com.littlebit.image.runtime"
     compileSdk = 35
@@ -13,6 +26,12 @@ android {
                 "-DCMAKE_BUILD_TYPE=Release",
                 "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
             )
+            if (ccacheOnPath) {
+                arguments += listOf(
+                    "-DCMAKE_C_COMPILER_LAUNCHER=ccache",
+                    "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache",
+                )
+            }
             targets += "sd_jni"
         }
     }
