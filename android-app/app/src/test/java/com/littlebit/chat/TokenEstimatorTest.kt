@@ -50,10 +50,14 @@ class TokenEstimatorTest {
 
     @Test
     fun `code is denser than prose`() {
-        val prose = "the quick brown fox jumps over the lazy dog again"
-        val code = "fun x() { val a = 1 + 2 / 3 * 4 % 5; return a }"
-        // A similar character count, but the code estimates higher per character.
-        assertTrue(TokenEstimator.estimate(code) > TokenEstimator.estimate(prose))
+        val prose = "the quick brown fox jumps over the lazy dog again and keeps running"
+        val code = "const f = (a, b) => { if (a > b) { return [a, b]; } return [b, a]; }"
+        // Compared per character: syntax splits into more tokens than words do.
+        val proseDensity = TokenEstimator.estimate(prose).toDouble() / prose.length
+        val codeDensity = TokenEstimator.estimate(code).toDouble() / code.length
+        assertTrue("$codeDensity > $proseDensity", codeDensity > proseDensity)
+        // And a fenced block never reads as nearly free.
+        assertTrue(TokenEstimator.estimate(code) >= TokenEstimator.estimate(prose))
     }
 
     @Test

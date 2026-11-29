@@ -160,7 +160,10 @@ object MarkdownParser {
         }
         if (lastBlankOutside < 0) return "" to markdown
         val stable = lines.subList(0, lastBlankOutside).joinToString("\n")
-        val tail = lines.subList(lastBlankOutside, lines.size).joinToString("\n")
+        // The tail starts on the content line after the blank, so it never
+        // begins with a stray newline.
+        val tail = lines.subList((lastBlankOutside + 1).coerceAtMost(lines.size), lines.size)
+            .joinToString("\n")
         return stable to tail
     }
 

@@ -65,12 +65,14 @@ data class ChatUiState(
     val attachments: Int = 0,
     val unloadBannerVisible: Boolean = false,
     val editingMessageIndex: Int? = null,
-    val swipesVisible: Boolean = false,
 ) {
     val hasStream: Boolean get() = stream.isNotEmpty()
     val contextFraction: Float
         get() = if (contextCapacity > 0) (usedTokens.toFloat() / contextCapacity).coerceIn(0f, 1f) else 0f
     val canSend: Boolean get() = input.isNotBlank() && !busy && (modelLoaded || cloudMode)
+
+    /** True when the newest reply carries swipes, so a switcher is worth drawing. */
+    val swipesVisible: Boolean get() = messages.lastOrNull()?.hasSwipes == true
 }
 
 /** Everything the UI can ask the app to do. */

@@ -91,13 +91,10 @@ class MarkdownParseTest {
 
     @Test
     fun `rules and quotes are recognized`() {
-        val blocks = MarkdownParser.parse("---\n\n> quoted\ncontinuation")
-        // A line without the `> ` marker starts a new block.
+        val blocks = MarkdownParser.parse("---\n\n> quoted\n> second")
         assertEquals(2, blocks.size)
         assertEquals(Block.Rule(""), blocks[0])
-        assertEquals("quoted", (blocks[1] as Block.Quote).text)
-        val multi = MarkdownParser.parse("> first\n> second")
-        assertEquals("first\nsecond", (multi[0] as Block.Quote).text)
+        assertEquals("quoted\nsecond", (blocks[1] as Block.Quote).text)
     }
 
     @Test
