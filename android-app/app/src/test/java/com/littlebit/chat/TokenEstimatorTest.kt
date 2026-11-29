@@ -2,6 +2,7 @@ package com.littlebit.chat
 
 import com.littlebit.chat.engine.TokenEstimator
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
