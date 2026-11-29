@@ -35,7 +35,7 @@
   1. `engine/LlamaJni.kt` has **zero** `init { System.loadLibrary(...) }` blocks; loading is confined to `@Synchronized fun load(): String?` at `LlamaJni.kt:25`, which records `EngineInitState.describe(t)` instead of throwing.
   2. `engine/EngineInitState.kt:39` `unwrap()` follows `ExceptionInInitializerError.exception` → `cause` (8 hops max, cycle-safe); `describe():57` returns a `<= 180`-char line; `readable():77` keeps ordinary messages.
   3. `LittleBit inference` executor wraps every runnable and posts `EngineInitState.describe(t)` to `chatError` (`ui/ChatViewModel.kt:100-101`); `sendFrom`/`benchmark`/`summarize` rethrow `CancellationException` and report everything else.
-  4. JNI parity: `LlamaJni.kt` declares exactly 22 `external fun` symbols (`grep -c 'external fun'` = 23 including the doc-comment line) and `cpp/llama_jni.cpp` exports the matching 22 `Java_com_littlebit_chat_engine_LlamaJni_*` entry points; no signature was added or removed in this change.
+  4. JNI parity: `LlamaJni.kt` declares exactly 26 `external fun` symbols = the original 22 plus the four FEAT-05 vision entry points (`nativeLoadMmproj`, `nativeFreeMmproj`, `nativeMediaMarker`, `nativeVisionGenerate`), and `cpp/llama_jni.cpp` exports the matching 26 `Java_com_littlebit_chat_engine_LlamaJni_*` entry points. Nothing was renamed; the Kotlin side and the C++ side were extended together.
 - **Evidence:** `engine/LlamaJni.kt:25`, `engine/EngineInitState.kt:39`, `:57`, `:77`, `ui/ChatViewModel.kt:100`.
 
 ---

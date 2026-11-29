@@ -9,6 +9,10 @@
 #include <android/log.h>
 
 #include <llama.h>
+// FEAT-05: libmtmd (tools/mtmd at the pinned submodule commit) turns an image
+// plus a text prompt into the chunked prefill a vision model expects.
+#include "mtmd.h"
+#include "mtmd-helper.h"
 #include "jinja/parser.h"
 #include "json.h"
 #include <limits>
@@ -82,6 +86,9 @@ struct NativeEngine {
     // UTF-8 code points may span token-piece boundaries or a speculative
     // generate/continue boundary. Keep incomplete bytes here until complete.
     std::string         pending_utf8;
+    // FEAT-05: the vision projector (mmproj) that matches `model`, or null when
+    // the user has not staged one. Owned here so a model swap frees it too.
+    mtmd_context *      mmproj = nullptr;
 };
 
 // One small app-private breadcrumb per phase. No model paths, prompts or reply text.
@@ -1590,6 +1597,194 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeContinueGenerate(
     }
 }
 
+// --------------------------------------------------------------------------
+// FEAT-05: vision projector (mmproj) support through libmtmd.
+// --------------------------------------------------------------------------
+
+/** Loads the projector that belongs to the already-loaded text model. Null = success. */
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_littlebit_chat_engine_LlamaJni_nativeLoadMmproj(
+        JNIEnv * env, jobject, jlong handle, jstring jpath) {
+    auto * e = reinterpret_cast<NativeEngine *>(handle);
+    if (e == nullptr || e->model == nullptr) {
+        return env->NewStringUTF("Load a text model before its vision projector.");
+    }
+    try {
+        const std::string path = toStdString(env, jpath);
+        if (path.empty()) return env->NewStringUTF("Vision projector path is empty.");
+        if (e->mmproj != nullptr) {
+            mtmd_free(e->mmproj);
+            e->mmproj = nullptr;
+        }
+        mtmd_context_params params = mtmd_context_params_default();
+        // The projector follows the text model: GPU when it was offloaded.
+        params.use_gpu = e->gpu_layers > 0;
+        params.n_threads = e->params.n_threads > 0 ? static_cast<int>(e->params.n_threads) : 4;
+        params.print_timings = false;
+        params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+        e->mmproj = mtmd_init_from_file(path.c_str(), e->model, params);
+        if (e->mmproj == nullptr) {
+            return env->NewStringUTF(
+                "This projector could not be loaded. Use the mmproj file that matches the loaded model.");
+        }
+        if (!mtmd_support_vision(e->mmproj)) {
+            mtmd_free(e->mmproj);
+            e->mmproj = nullptr;
+            return env->NewStringUTF("This projector has no vision support.");
+        }
+        return nullptr;
+    } catch (const std::exception & ex) {
+        return env->NewStringUTF(ex.what());
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_littlebit_chat_engine_LlamaJni_nativeFreeMmproj(JNIEnv *, jobject, jlong handle) {
+    auto * e = reinterpret_cast<NativeEngine *>(handle);
+    if (e == nullptr || e->mmproj == nullptr) return;
+    mtmd_free(e->mmproj);
+    e->mmproj = nullptr;
+}
+
+/** The exact marker the projector expects in a prompt ("<__media__>"). */
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_littlebit_chat_engine_LlamaJni_nativeMediaMarker(JNIEnv * env, jobject) {
+    return env->NewStringUTF(mtmd_default_marker());
+}
+
+/**
+ * Streams a reply with one image attached. `argb` is width*height packed
+ * 0xAARRGGBB pixels, exactly what Bitmap.getPixels() returns.
+ */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_littlebit_chat_engine_LlamaJni_nativeVisionGenerate(
+        JNIEnv * env, jobject, jlong handle, jstring jprompt, jdoubleArray sampler,
+        jint max_tokens, jint budget, jobjectArray jstopStrings, jobject jcallback,
+        jintArray jargb, jint width, jint height) {
+    auto * e = reinterpret_cast<NativeEngine *>(handle);
+    if (e == nullptr || e->ctx == nullptr) {
+        throwIllegalState(env, "no model loaded");
+        return -1;
+    }
+    if (e->mmproj == nullptr) {
+        throwIllegalState(env, "no vision projector loaded");
+        return -1;
+    }
+    if (jcallback == nullptr) {
+        throwIllegalState(env, "callback is null");
+        return -1;
+    }
+    if (jargb == nullptr || width <= 0 || height <= 0) {
+        throwIllegalState(env, "the selected image is empty");
+        return -1;
+    }
+    const jsize pixels = static_cast<jsize>(static_cast<long long>(width) * height);
+    if (env->GetArrayLength(jargb) < pixels) {
+        throwIllegalState(env, "the image buffer is too small");
+        return -1;
+    }
+    StopFilter stopFilter(env, jstopStrings);
+    jobject cb = env->NewGlobalRef(jcallback);
+    if (cb == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        throwIllegalState(env, "could not retain generation callback");
+        return -1;
+    }
+
+    try {
+        e->started = std::chrono::steady_clock::now();
+        e->ttft_ms = 0;
+        e->decode_rate = 0;
+        e->prompt_tokens = 0; e->prompt_ms = 0; e->gen_ms = 0;
+        e->stop.store(false);
+        e->pending_utf8.clear();
+        e->thinking = false;
+        e->thought_tokens = 0;
+        const std::string prompt = toStdString(env, jprompt);
+
+        // 0xAARRGGBB -> the 3-byte RGB plane the projector expects.
+        std::vector<jint> argb(static_cast<size_t>(pixels));
+        env->GetIntArrayRegion(jargb, 0, pixels, argb.data());
+        if (env->ExceptionCheck()) {
+            env->DeleteGlobalRef(cb);
+            return -1;
+        }
+        std::vector<unsigned char> rgb(static_cast<size_t>(pixels) * 3);
+        for (size_t i = 0; i < static_cast<size_t>(pixels); ++i) {
+            const jint c = argb[i];
+            rgb[i * 3 + 0] = static_cast<unsigned char>((c >> 16) & 0xFF);
+            rgb[i * 3 + 1] = static_cast<unsigned char>((c >> 8) & 0xFF);
+            rgb[i * 3 + 2] = static_cast<unsigned char>(c & 0xFF);
+        }
+
+        mtmd_bitmap * bitmap = mtmd_bitmap_init(
+            static_cast<uint32_t>(width), static_cast<uint32_t>(height), rgb.data());
+        mtmd_input_chunks * chunks = bitmap != nullptr ? mtmd_input_chunks_init() : nullptr;
+        if (bitmap == nullptr || chunks == nullptr) {
+            if (chunks != nullptr) mtmd_input_chunks_free(chunks);
+            if (bitmap != nullptr) mtmd_bitmap_free(bitmap);
+            env->DeleteGlobalRef(cb);
+            throwIllegalState(env, "could not prepare the image");
+            return -1;
+        }
+
+        mtmd_input_text text{ prompt.c_str(), prompt.size(), true, true };
+        const mtmd_bitmap * bitmaps[1] = { bitmap };
+        const auto prefill_start = std::chrono::steady_clock::now();
+        int32_t rc = mtmd_tokenize(e->mmproj, chunks, &text, bitmaps, 1);
+        if (rc == 0) {
+            // The image embeddings are not part of any cached token prefix, so a
+            // vision turn always reprefills from an empty memory.
+            llama_memory_clear(llama_get_memory(e->ctx), false);
+            e->cached_tokens.clear();
+            e->n_past = 0;
+            const int logical_batch = static_cast<int>(llama_n_batch(e->ctx));
+            const int ubatch = std::min(static_cast<int>(llama_n_ubatch(e->ctx)), logical_batch);
+            llama_pos evaluated = 0;
+            rc = mtmd_helper_eval_chunks(
+                e->mmproj, e->ctx, chunks, 0, 0, ubatch > 0 ? ubatch : 64, true, &evaluated);
+            if (rc == 0) e->n_past = static_cast<int>(evaluated);
+        }
+        mtmd_input_chunks_free(chunks);
+        mtmd_bitmap_free(bitmap);
+        if (rc != 0) {
+            env->DeleteGlobalRef(cb);
+            throwIllegalState(env, rc == 1
+                ? "the prompt must contain exactly one media marker for the image"
+                : "the image could not be processed by the projector");
+            return -1;
+        }
+
+        const double secs = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - prefill_start).count();
+        e->prompt_tokens = e->n_past;
+        e->prompt_ms = secs * 1000.0;
+        e->prefill_rate = secs > 0 ? e->n_past / secs : 0;
+        env->CallVoidMethod(cb, g_prefill, static_cast<jint>(e->n_past), static_cast<jint>(e->n_past));
+        if (env->ExceptionCheck()) {
+            env->DeleteGlobalRef(cb);
+            return -1;
+        }
+
+        const int n_vocab = static_cast<int>(llama_vocab_n_tokens(e->vocab));
+        std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> chain(
+            buildSampler(env, sampler, e->vocab, n_vocab), llama_sampler_free);
+        if (!chain) {
+            env->DeleteGlobalRef(cb);
+            if (!env->ExceptionCheck()) throwIllegalState(env, "could not create sampler");
+            return -1;
+        }
+        const int status = runSamplingLoop(env, e, cb, chain.get(), max_tokens, budget, &stopFilter);
+        env->DeleteGlobalRef(cb);
+        if (e->stop.load()) return 1;
+        return status;
+    } catch (const std::exception & ex) {
+        callOnError(env, cb, ex.what());
+        env->DeleteGlobalRef(cb);
+        return -1;
+    }
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_littlebit_chat_engine_LlamaJni_nativeStop(JNIEnv *, jobject, jlong handle) {
     auto * e = reinterpret_cast<NativeEngine *>(handle);
@@ -1609,6 +1804,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_littlebit_chat_engine_LlamaJni_nativeUnload(JNIEnv *, jobject, jlong handle) {
     auto * e = reinterpret_cast<NativeEngine *>(handle);
     if (e == nullptr) return;
+    if (e->mmproj != nullptr) mtmd_free(e->mmproj);
     if (e->ctx != nullptr) llama_free(e->ctx);
     if (e->owns_model && e->model != nullptr) llama_model_free(e->model);
     delete e;

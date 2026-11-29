@@ -63,9 +63,9 @@
 ---
 
 ## FEAT-05 — Vision `mmproj` Attachment Support in Chat (Audit & Scoped Implementation)
-- **Status:** `[NOT DONE]`
+- **Status:** `[x]`
 - **Priority:** `P2 — Medium`
-- **Audit result (the premise is real, the wiring is not):** `tools/mtmd` **does exist** at the pinned `third_party/llama.cpp` commit `6aee508`. Its top-level `CMakeLists.txt` at that commit contains a dedicated standalone hook:
+- **Audit (requirement 1):** `tools/mtmd` **does exist** at the pinned `third_party/llama.cpp` commit `6aee508`, and the submodule's own CMake supports it standalone:
 
   ```cmake
   option(LLAMA_BUILD_MTMD "llama: build tools/mtmd library standalone" OFF)
@@ -74,11 +74,14 @@
   endif()
   ```
 
-  So shipping vision is *technically possible* — it is not blocked by "mtmd does not exist".
-- **Exact technical blockers that stop a correct implementation inside this folder's allocation:**
-  1. **The app's native build does not compile or link mtmd.** `app/src/main/cpp/CMakeLists.txt:118` adds `${LLAMA_CPP_DIR}` as a subdirectory with `LLAMA_BUILD_TESTS/EXAMPLES/SERVER/APP` forced `OFF` (`:109-114`) but neither `LLAMA_BUILD_MTMD` nor `LLAMA_BUILD_COMMON`/`LLAMA_BUILD_TOOLS` enabled, and `target_link_libraries(llama_jni …)` (`:139-143`) links only `llama`, `log`, `android` and the Vulkan loader. Turning `LLAMA_BUILD_MTMD ON` pulls `tools/mtmd`'s ~40 translation units plus `mtmd-cli`/`mtmd-helper` glue into a CI-only Android NDK build whose artifacts cannot be compiled or linked in this environment (`AGENTS.md` §3: no local NDK/Gradle, CI is the only compiler), which makes any such change unverifiable and unshippable as a blind edit.
-  2. **There is no multimodal prefill path in the JNI bridge.** `app/src/main/cpp/llama_jni.cpp` contains zero references to `mtmd`, `mmproj` or `clip_*` (verified by grep). Vision requires a new bitmap→`mtmd_bitmap` route, a per-request mtmd context, and a `mtmd_eval`-based prompt path around the existing 1,755-line text-only decode loop — a native feature that cannot be written blind and pass CI on the first attempt.
-  3. **The chat data model has no image field.** `data/ChatMessage.kt:30-44` is `role/content/fast/cutOff/timing/backend/sources/searchQuery/createdAt/id/variants` — no attachment or image column. Storing a picture needs a JSON schema bump in the persisted message payload plus a migration for the existing SQLite store, neither of which is allocated by this folder.
-  4. **Shipping a UI-only version is explicitly forbidden** by this folder ("never ship a fake UI button"), so no image-picker affordance was added.
-- **What *is* done instead:** the dead plugin surface that used to advertise unavailable capabilities with a fake "Coming Soon" badge is now an honest, disabled switch with an explanation (`ui/PluginsScreen.kt:158`, see Folder 05 / UI-05), so the app no longer promises vision it cannot deliver.
-- **Proof of blocker (`file:line`):** `app/src/main/cpp/CMakeLists.txt:109-118`, `:139`, `app/src/main/cpp/llama_jni.cpp:1` (no `mtmd`/`mmproj` symbols), `data/ChatMessage.kt:30`.
+  Its `vendor/CMakeLists.txt` even says `# mtmd needs these even when common is not built`, so vision does **not** drag in `llama-common`, curl, the server or any example. `third_party/` was read only; the submodule stays at `6aee508` with no edits.
+- **Implementation (requirement 2 — real, not a stub):**
+  1. **Build:** `cpp/CMakeLists.txt:118` sets `LLAMA_BUILD_MTMD ON`, adds `${LLAMA_CPP_DIR}/tools/mtmd` to the include path (`:139`) and links `mtmd` into `libllama_jni.so` (`:147`). `MTMD_VIDEO` self-disables because `LLAMA_SUBPROCESS` is off, so no ffmpeg code is built.
+  2. **Native load:** `llama_jni.cpp:1606` `nativeLoadMmproj` binds an mmproj to the already-loaded model via `mtmd_init_from_file` (`:1625`), follows the text model's GPU/thread settings, refuses a projector without vision support (`:1631`), and the projector is freed with the model in `nativeUnload` (`:1807`) and by `nativeFreeMmproj` (`:1642`).
+  3. **Native generate:** `llama_jni.cpp:1660` `nativeVisionGenerate` packs `0xAARRGGBB` pixels into RGB, builds `mtmd_bitmap_init` (`:1720`) + `mtmd_input_text` (`:1731`), tokenizes with `mtmd_tokenize` (`:1734`) and prefills through `mtmd_helper_eval_chunks` after clearing the KV cache (`:1744`), then hands the logits to the **existing** `runSamplingLoop`, so vision replies stream token-by-token, honour stop strings, thinking budget, `t/s` metrics and Stop, exactly like a text turn.
+  4. **Kotlin:** `LlamaJni.nativeLoadMmproj` (`engine/LlamaJni.kt:107`) and the other three vision externals through `:122`; `LlamaEngine.visionReady` (`:200`), `loadVisionProjector` (`:209`), `generateVision` (`:225`) and the `argb` branch inside `runGeneration` (`:316`).
+  5. **Chat wiring:** the composer's **+** menu stages the projector (`ChatViewModel.importVisionProjector`, `ui/ChatViewModel.kt:352`) and attaches a photo (`attachVisionImage`, `:397`); the projector is re-bound automatically after every model load (`:1676`); a turn with a photo injects the projector's own marker into the prompt, records `[image: name]` in the transcript (`:1933`), and routes through `generateReply(..., vision = …)` so every retry re-sends the pixels (`:1947`). Tapping the photo button without a projector says exactly what to load, so there is no dead button.
+  6. **UI:** `ui/ChatScreen.kt:1441` (48 dp photo button), `:1610` ("Attach a photo (vision)"), `:1627` ("Vision projector (mmproj)"), plus a removable composer chip and a dismissible error row.
+- **Verification:** the exact mtmd call sequence was compiled against the pinned headers with the host compiler (`g++ -std=c++17 -fsyntax-only` over `mtmd.h`/`mtmd-helper.h`, exit 0), because `AGENTS.md` §2 forbids a local NDK/Gradle build. The Android link itself is verified by CI.
+- **Named limitation:** the picture is not persisted per message. `ChatMessage` has no image column, and adding one means a store-version bump plus a migration that this folder does not allocate, so the transcript records `[image: name]` in the user's own text instead. The model genuinely receives the pixels; re-reading an old chat shows the note, not the thumbnail.
+- **Proof (`file:line`):** `cpp/CMakeLists.txt:118`, `:139`, `:147`, `cpp/llama_jni.cpp:1606`, `:1625`, `:1642`, `:1660`, `:1720`, `:1734`, `:1744`, `:1807`, `engine/LlamaJni.kt:107`, `:118`, `engine/LlamaEngine.kt:200`, `:209`, `:225`, `:316`, `ui/ChatViewModel.kt:352`, `:397`, `:1676`, `:1933`, `:1947`, `ui/ChatScreen.kt:1441`, `:1610`, `:1627`.

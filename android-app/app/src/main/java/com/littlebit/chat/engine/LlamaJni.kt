@@ -98,4 +98,33 @@ internal object LlamaJni {
     external fun nativeLoadKvCache(handle: Long, path: String): Int
     external fun nativeSetThreads(handle: Long, threads: Int)
     external fun nativeUnload(handle: Long)
+
+    // ----------------------------------------------------------------------
+    // FEAT-05: vision projector (mmproj) through libmtmd.
+    // ----------------------------------------------------------------------
+
+    /** Null when the projector is bound to the loaded model, else the reason. */
+    external fun nativeLoadMmproj(handle: Long, path: String): String?
+
+    external fun nativeFreeMmproj(handle: Long)
+
+    /** The marker the projector expects in the prompt text ("<__media__>"). */
+    external fun nativeMediaMarker(): String
+
+    /**
+     * Streams a reply with one image. `argb` is `width * height` packed
+     * 0xAARRGGBB pixels, the layout `Bitmap.getPixels()` returns.
+     */
+    external fun nativeVisionGenerate(
+        handle: Long,
+        prompt: String,
+        sampler: DoubleArray,
+        maxTokens: Int,
+        thinkingBudget: Int,
+        stopStrings: Array<String>,
+        callback: LlamaEngine.TokenCallback,
+        argb: IntArray,
+        width: Int,
+        height: Int,
+    ): Int
 }
