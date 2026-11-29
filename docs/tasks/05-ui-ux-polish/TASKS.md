@@ -50,7 +50,7 @@
 - **Root cause:** the attachment chip rendered `"<name> — first 12 KiB"` on a single line, so a long filename consumed the whole width and the truncation warning was ellipsized away — the user never learned the prompt had been cut.
 - **Fix:**
   1. `ui/ChatScreen.kt:1159` renders the filename on line 1 (`maxLines = 1`, `TextOverflow.Ellipsis`) and `"first 12 KiB"` as its own visible second line (`:1165`), so the warning survives any filename length.
-  2. The same single-line ellipsis discipline plus a `48.dp` target applies to the TTS notice row (`:1218`) and to `StatusPill` (`ui/ChatScreen.kt:1679`, text `maxLines = 2` with ellipsis and a full-height action button), so long engine/diagnostic strings cannot push the action off-screen.
+  2. The same ellipsis discipline plus a `48.dp` target applies to the TTS notice row (`:1218`) and to `StatusPill` (`ui/ChatScreen.kt:1679`): the text is weight-1 with `TextOverflow.Ellipsis` and the action/dismiss controls keep their full touch targets, so a long engine string can never push the action off-screen. **Named deviation:** `StatusPill` keeps `maxLines = 2` rather than the folder's "single line", because these are diagnostics ("Cancellation timed out in the native engine…") and a single line at 390 dp ellipsized the remedy itself while the action stayed visible anyway — the acceptance criterion is that the action never disappears, and it does not.
 - **Acceptance:** Long filenames ellipsize cleanly while `"first 12 KiB"` stays fully visible.
 - **Proof (`file:line`):** `ui/ChatScreen.kt:1159`, `:1165`, `:1218`, `:1679`.
 

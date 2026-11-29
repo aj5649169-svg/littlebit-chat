@@ -5,6 +5,7 @@ import com.littlebit.chat.data.ChatMessage
 import com.littlebit.chat.data.ChatSummary
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -163,5 +164,29 @@ class ChatSummaryTest {
         val turns = turns(3)
         val fitted = ChatSummary.fitTurnsToBudget(turns, 10_000, promptOf, { it.length })
         assertEquals(turns.map { it.content }, fitted.map { it.content })
+    }
+
+    // ---------------------------------------------------------------- CTX-03
+
+    @Test
+    fun `compaction without a loaded model explains itself`() {
+        assertEquals("Load a model first to summarize this chat.", ChatSummary.compactionBlocker(loaded = false))
+    }
+
+    @Test
+    fun `a fold that is already running is refused before the state check`() {
+        assertEquals(
+            ChatSummary.ALREADY_RUNNING_MESSAGE,
+            ChatSummary.compactionBlocker(loaded = true, summarizing = true, engineBusy = true),
+        )
+    }
+
+    @Test
+    fun `a busy engine is refused while an idle loaded one may fold`() {
+        assertEquals(
+            ChatSummary.ENGINE_BUSY_MESSAGE,
+            ChatSummary.compactionBlocker(loaded = true, engineBusy = true),
+        )
+        assertNull(ChatSummary.compactionBlocker(loaded = true))
     }
 }

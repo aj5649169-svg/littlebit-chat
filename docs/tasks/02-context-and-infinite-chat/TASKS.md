@@ -39,10 +39,10 @@
 - **Status:** `[x]`
 - **Root cause:** `summarizeChat` returned silently at its `!isLoaded` guard, and `maybeSummarize()` simply did nothing when the model had been unloaded in the background.
 - **Fix:**
-  - Manual compaction with no model sets `NO_MODEL_FOR_SUMMARY` ("Load a model first to summarize this chat.") at `ui/ChatViewModel.kt:1941-1943`; a busy engine and a too-short chat each report too (`:1945`, `:1954`).
+  - Manual compaction with no model now reports through the pure `ChatSummary.compactionBlocker` (`data/ChatSummary.kt:55`), whose `NO_MODEL_MESSAGE` (`:43`) is wired at `ui/ChatViewModel.kt:1938` and aliased as `NO_MODEL_FOR_SUMMARY` (`:2184`) for the in-flight check; a running fold, a busy engine and a too-short chat each report too.
   - Deferred auto-compaction is recorded per session in a snapshot-backed set, surfaced through `compactionDeferred` (`ui/ChatViewModel.kt:413`), and explained by an inline notice (`maybeSummarize():2163`).
   - The chat sheet's "Summarize conversation now" is now tappable whenever there are ≥ 4 messages and explains itself when no model is loaded (`ui/ChatScreen.kt:1546`), instead of being disabled into silence.
-- **Evidence:** `ui/ChatViewModel.kt:1941`, `:1945`, `:1954`, `:413`, `:2163`, `ui/ChatScreen.kt:1546`.
+- **Evidence:** `data/ChatSummary.kt:43`, `:55`, `ui/ChatViewModel.kt:1938`, `:2184`, `:413`, `:2163`, `ui/ChatScreen.kt:1546`.
 
 ---
 
@@ -63,4 +63,5 @@
   - `test/java/com/littlebit/chat/ChatSummaryTest.kt:114` — budgeted selection: 70 % input budget, newest-first fitting, single-turn truncation, empty/no-budget, full transcript.
   - `test/java/com/littlebit/chat/PromptBudgetTest.kt` (new) — 512-token headroom, 256-token cap, unknown capacity, tiny windows, marker text.
 - **Acceptance:** JUnit 4, no Android/Robolectric; run by CI `:app:testOfflineReleaseUnitTest` / `:app:testStandardReleaseUnitTest`.
-- **Evidence:** `test/java/com/littlebit/chat/ChatSummaryTest.kt:117`, `:130`, `:142`, `test/java/com/littlebit/chat/PromptBudgetTest.kt:1`.
+- **Evidence:** `test/java/com/littlebit/chat/ChatSummaryTest.kt:117`, `:130`, `:142`, `:169` (CTX-03: no-model refusal, already-running refusal, busy-engine refusal), `test/java/com/littlebit/chat/PromptBudgetTest.kt:1`.
+- **Known limit (stated, not skipped):** "cancel state reset" is ViewModel state (`summarizing`, `summaryJob`), so it has no JVM-testable surface outside Robolectric, which this repo does not use. What *is* proven purely is the branch that reset must clear: `ChatSummary.ALREADY_RUNNING_MESSAGE` is returned whenever `summarizing` is still true (`ChatSummaryTest.kt:177`), so a cancel that failed to clear the flag is caught by that assertion instead of shipping as a silent stuck row.

@@ -39,6 +39,30 @@ object ChatSummary {
     /** Appended when a single turn is cut down to fit the summary budget. */
     const val TRUNCATION_MARKER = "\n[...truncated to fit context window]"
 
+    /** CTX-03: manual compaction with nothing loaded explains itself. */
+    const val NO_MODEL_MESSAGE = "Load a model first to summarize this chat."
+
+    const val ALREADY_RUNNING_MESSAGE = "A summary is already running."
+
+    const val ENGINE_BUSY_MESSAGE = "Finish the current task before compacting."
+
+    /**
+     * Why a fold cannot start, or null when it can.
+     *
+     * Kept pure so the refusal table is JVM-testable without an engine, and so
+     * the ViewModel cannot drift back into a silent `return`.
+     */
+    fun compactionBlocker(
+        loaded: Boolean,
+        summarizing: Boolean = false,
+        engineBusy: Boolean = false,
+    ): String? = when {
+        summarizing -> ALREADY_RUNNING_MESSAGE
+        !loaded -> NO_MODEL_MESSAGE
+        engineBusy -> ENGINE_BUSY_MESSAGE
+        else -> null
+    }
+
     /** Tokens a summary request may use for [contextCapacity]; 0 when unknown. */
     fun inputBudget(contextCapacity: Int): Int {
         if (contextCapacity <= 0) return 0

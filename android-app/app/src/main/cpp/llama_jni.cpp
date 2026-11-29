@@ -1129,7 +1129,7 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeLoadModel(
             LOGE("Vulkan offload requested without a usable Vulkan compute device; falling back to CPU/KleidiAI");
         }
         if (mali_vulkan) {
-            LOGE("ARM Mali/Immortalis Vulkan detected; using F16 KV cache and disabled flash attention");
+            LOGE("ARM Mali/Immortalis Vulkan detected; using F16 KV cache, disabled flash attention and a 32-token ubatch");
         }
 
         const int attempts[] = { vulkan_ready ? requested_gpu_layers : 0, 0 };
@@ -1165,7 +1165,11 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeLoadModel(
                 llama_context_params cparams = llama_context_default_params();
                 cparams.n_ctx           = std::clamp(n_ctx > 0 ? n_ctx : 2048, 128, 16384);
                 cparams.n_batch         = std::clamp(n_batch > 0 ? n_batch : 512, 1, std::min(512, static_cast<int>(cparams.n_ctx)));
-                cparams.n_ubatch        = std::min(cparams.n_batch, gemma4 ? 32u : (layers > 0 ? 128u : 64u));
+                // STAB-00: Mali-G615/G715 Vulkan stalls (or loses the device)
+                // when a single ubatch exceeds 32 tokens, so Mali never takes the
+                // wider default even with a large n_batch.
+                const unsigned ubatch_cap = mali_vulkan ? 32u : (gemma4 ? 32u : (layers > 0 ? 128u : 64u));
+                cparams.n_ubatch        = std::min(cparams.n_batch, ubatch_cap);
                 cparams.op_offload = layers > 0;
                 cparams.offload_kqv = layers > 0;
                 if (layers == 0) {

@@ -23,7 +23,8 @@
   - `ChatViewModel.sendSnapshot():1656` feeds it; `send():1671` takes the RELOAD branch for a remembered model (so `lastModelName` still one-tap reloads instead of reading as "no model") and otherwise sets `chatError` for any refusal.
   - `sendFrom():1687` reports instead of returning `false` silently; the mid-send stop now restores the draft and explains (`ChatViewModel.kt:1774`).
   - `benchmark():2751` is gated by `SendGuard.benchmarkBlocker` (`ChatViewModel.kt:2755`) and reports a missing model/path and message-less failures.
-- **Evidence:** `ui/SendGuard.kt:63`, `ui/ChatViewModel.kt:1656`, `:1671`, `:1687`, `:1774`, `:2751`, `:2755`.
+  - **Mali Vulkan defaults (requirement 6).** `cpp/llama_jni.cpp` detects the Mali/Immortalis family by backend name (`:395`), logs the forced profile (`:1132`), caps the never-safe wider default so Mali uses a 32-token ubatch (`:1171-1172`), and forces `LLAMA_FLASH_ATTN_TYPE_DISABLED` + F16 K/V instead of the AUTO + Q8_0 path that lets the Mali driver kill the process before the probe can report (`:1193-1197`). A failed `llama_process` returns a non-zero, human-readable error to Kotlin (`prefill_decode: rc=<n> chunk=<m>`, `:1499`) instead of returning silently.
+- **Evidence:** `ui/SendGuard.kt:63`, `ui/ChatViewModel.kt:1656`, `:1671`, `:1687`, `:1774`, `:2751`, `:2755`, `cpp/llama_jni.cpp:1171`, `:1197`, `:1499`.
 - **Acceptance:** Tapping Send with a loaded model at a 512-token context always appends the message or shows a specific banner; pure-JVM coverage in `test/java/com/littlebit/chat/SendGuardTest.kt` (`a loaded model with a draft always sends`, `every busy owner names itself and its exit`, `a remembered model reloads instead of reading as no model`).
 
 ---
@@ -66,6 +67,7 @@
 - **Fix:**
   - `data/CrashLog.kt:15` `format()` accepts `metadata` (blank values skipped) and a `causeChain` line, keeping the 3-argument call and output byte-identical for existing logs.
   - `data/CrashLog.kt:45` `causeChain()` prefers `ExceptionInInitializerError.getException` over `cause` and terminates on cycles/8 hops; `deviceMetadata():69` renders version/flavor/device/API from plain values (pure JVM, testable).
+  - `onTrimMemory` (`MainActivity.kt:148`) forwards to `onSystemMemoryPressure` (`ui/ChatViewModel.kt:1088`), which unloads an idle model but returns while `busy || isGenerating || benchmarking || studioBusy` (`:1093`), so a trim signal can never race a live generation.
   - `MainActivity.kt:124` passes `BuildConfig.VERSION_NAME/VERSION_CODE/FLAVOR`, `Build.MANUFACTURER/MODEL/VERSION.RELEASE/SDK_INT`; `MainActivity.kt:133` passes the cause chain. `printStackTrace` still supplies every `Caused by:` frame.
   - `app/proguard-rules.pro:16` keeps `SourceFile,LineNumberTable,Exceptions`; the JNI callback `-keep` rules for `LlamaJni`, `ProgressCallback` and `TokenCallback` were already present and are untouched.
 - **Evidence:** `data/CrashLog.kt:15`, `:45`, `:69`, `MainActivity.kt:124`, `:133`, `app/proguard-rules.pro:16`.

@@ -1934,17 +1934,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun summarizeChat(force: Boolean = false) {
         val session = currentSession ?: return
         if (!force && !settings.autoSummarize) return
-        if (summarizing) {
-            chatError = "A summary is already running."
-            return
-        }
-        // CTX-03: manual compaction with no model loaded used to return silently.
-        if (!isLoaded) {
-            chatError = NO_MODEL_FOR_SUMMARY
-            return
-        }
-        if (isGenerating || benchmarking || studioBusy || loadProgress >= 0f) {
-            chatError = "Finish the current task before compacting."
+        // CTX-03: every refusal names itself instead of returning silently.
+        ChatSummary.compactionBlocker(
+            loaded = isLoaded,
+            summarizing = summarizing,
+            engineBusy = isGenerating || benchmarking || studioBusy || loadProgress >= 0f,
+        )?.let { reason ->
+            chatError = reason
             return
         }
         val stored = store.allMessages(session.id)
@@ -2185,7 +2181,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         /** Prompt Lab answers are deliberately short so A/B stays quick. */
         const val LAB_MAX_TOKENS = 160
 
-        const val NO_MODEL_FOR_SUMMARY = "Load a model first to summarize this chat."
+        const val NO_MODEL_FOR_SUMMARY = ChatSummary.NO_MODEL_MESSAGE
         const val COMPACTION_FAILED = "Context compaction failed — older turns were preserved."
 
         /** Author's Note cap, generous enough for real editorial placement. */

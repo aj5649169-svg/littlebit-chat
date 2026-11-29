@@ -115,6 +115,16 @@ std::string label() {
 
 void progress(int n, int all, float, void *) {
     const int current_attempt = attempt_phase.load();
+    // IMG-00: re-arm the native cancel request on every step/tile hook. The
+    // cancel flag inside stable-diffusion.cpp is consumed by the step that
+    // observes it, so a cancel issued while a step was running could be missed
+    // until the render finished. Only re-arm once this attempt has reached
+    // sampling: a loader callback can fire before set_active(), and `active`
+    // may still name the previous context until then.
+    if (cancelled.load() && current_attempt >= PHASE_SAMPLING) {
+        std::lock_guard<std::mutex> guard(active_lock);
+        if (active) sd_cancel_generation(active, SD_CANCEL_ALL);
+    }
     const int rq = requested.load();
     if (current_attempt == PHASE_VAE) {
         // VAE tiling has its own denominator. Keep the decode phase and expose
