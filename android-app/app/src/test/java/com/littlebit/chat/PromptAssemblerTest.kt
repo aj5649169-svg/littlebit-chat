@@ -78,10 +78,8 @@ class PromptAssemblerTest {
             chatTemplate = ChatTemplate.MODEL_DEFAULT.id,
             customTemplate = "",
         )
-        // The authored templates resolve against the card's own scenario, in their
-        // own blocks rather than one run-on string.
-        assertTrue(prompt.system.contains("Speak to Ravi."))
-        assertTrue(prompt.system.contains("a port town"))
+        // The authored templates resolve both macros at once.
+        assertTrue(prompt.system.contains("Speak to Ravi in a port town."))
         // Raw user text is never macro-expanded.
         assertEquals("{{char}} typed by the user", prompt.turns.last().content)
         assertTrue(prompt.turns.any { it.content == "{{char}} is not a template" })

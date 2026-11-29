@@ -35,10 +35,13 @@ object TokenEstimator {
             // words must not look like tokens.
             if (c.isWhitespace()) continue
             when {
+                // Syntax characters are counted first: `isLatin` covers every
+                // ASCII code point, so a `/` or `=` would otherwise be read as
+                // English text and the code term would never fire.
+                isCode(c) -> code++
                 isLatin(c) -> latin++
                 isIndic(c) -> indic++
                 isCjk(c) -> cjk++
-                isCode(c) -> code++
                 else -> other++
             }
         }
