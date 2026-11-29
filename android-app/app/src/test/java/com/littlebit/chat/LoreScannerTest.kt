@@ -143,7 +143,7 @@ class LoreScannerTest {
     fun `case sensitive matching also respects token boundaries`() {
         val art = entry("art", listOf("art"), "Art history.", caseSensitive = true)
         assertFalse(LoreScanner.matches(art, listOf("Starting ART late")))
-        assertTrue(LoreScanner.matches(art, listOf("we discuss ART nightly")))
+        assertTrue(LoreScanner.matches(art, listOf("we discuss art nightly")))
     }
 
     @Test
