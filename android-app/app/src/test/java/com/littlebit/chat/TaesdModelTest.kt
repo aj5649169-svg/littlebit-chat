@@ -1,8 +1,6 @@
 package com.littlebit.chat
 
 import com.littlebit.chat.studio.TaesdModel
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -67,14 +65,7 @@ class TaesdModelTest {
         assertTrue(error!!.contains("decoder"))
     }
 
-    private fun safeTensorsHeader(json: String): ByteArray {
-        val body = json.toByteArray(Charsets.UTF_8)
-        return ByteBuffer.allocate(8 + body.size)
-            .order(ByteOrder.LITTLE_ENDIAN)
-            .putLong(body.size.toLong())
-            .put(body)
-            .array()
-    }
+    private fun safeTensorsHeader(json: String): ByteArray = json.toByteArray(Charsets.UTF_8)
 
     @Test fun `encoder only taesd is rejected because it cannot decode`() {
         val error = TaesdModel.validate(
