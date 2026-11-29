@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.littlebit.chat.data.Assistant
@@ -66,6 +67,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
@@ -88,7 +90,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         Thread(null, task, "LittleBit inference", 8L * 1024 * 1024)
     }.asCoroutineDispatcher()
     val diagnosticFile = File(app.filesDir, "inference-stage.txt")
-    private val engine: LlmEngine = LlamaEngine(diagnosticFile.path)
+    private val engine: LlamaEngine = LlamaEngine(diagnosticFile.path)
     val settings = SettingsStore(app)
     private val store = ChatStore(app, File(app.filesDir, "chats/chats.json"))
 
@@ -568,7 +570,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissChatError() { chatError = null }
 
-    val isLoaded: Boolean get() = engine.isLoaded
+    /**
+     * Snapshot-backed mirror of [LlamaEngine.loadedFlow].
+     *
+     * Compose only recomposes on snapshot state, and the engine's `@Volatile`
+     * handle is invisible to it — which is why the empty state kept saying
+     * "Load a GGUF model…" after Qwen3 finished loading. Mirroring the flow into
+     * `mutableStateOf` makes the empty state, backend chip and composer react the
+     * instant a model is loaded, switched or unloaded. Logic paths keep reading
+     * [LlamaEngine.isLoaded] so a one-frame lag can never gate a native call.
+     */
+    var isLoaded by mutableStateOf(false)
+        private set
+
+    init {
+        isLoaded = engine.isLoaded
+        viewModelScope.launch {
+            engine.loadedFlow.collect { isLoaded = it }
+        }
+    }
     val isUsingVulkan: Boolean get() = (modelInfo?.gpuLayers ?: 0) > 0
     val activeBackendLabel: String
         get() = if (isUsingVulkan) "GPU · Vulkan" else "CPU · KleidiAI"
@@ -839,7 +859,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val critical = level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE
         if (!critical) return
-        if (!isLoaded || busy || isGenerating || benchmarking || studioBusy) return
+        if (!engine.isLoaded || busy || isGenerating || benchmarking || studioBusy) return
         unloadModel(reason = "Model unloaded due to low device RAM")
     }
 
@@ -854,10 +874,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun scheduleIdleUnload() {
         idleJob?.cancel()
         val minutes = idleUnloadMinutes()
-        if (minutes <= 0 || !isLoaded) return
+        if (minutes <= 0 || !engine.isLoaded) return
         idleJob = viewModelScope.launch {
             delay(minutes * 60_000L)
-            if (!isLoaded) return@launch
+            if (!engine.isLoaded) return@launch
             if (busy || isGenerating || benchmarking || studioBusy) return@launch
             if (ttsController?.speakingId?.value != null) return@launch
             idleUnloaded = true
@@ -889,10 +909,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         try {
-            val retained = store.replaceMessages(s, currentMessages.toList())
-            if (retained != currentMessages.toList()) {
-                currentMessages.clear()
-                currentMessages.addAll(retained)
+            val before = currentMessages.toList()
+            val retained = store.replaceMessages(s, before)
+            if (retained != before) {
+                // Called from the inference thread as well as from the UI thread.
+                // Applying the cached list inside its own mutable snapshot keeps a
+                // background write from tearing a composition that is iterating it.
+                Snapshot.withMutableSnapshot {
+                    currentMessages.clear()
+                    currentMessages.addAll(retained)
+                }
             }
             store.touch(s)
             store.lastError?.let { chatError = it }
@@ -1087,7 +1113,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     fun selectDraft(uri: Uri?) {
-        if (busy || !isLoaded) return
+        if (busy || !engine.isLoaded) return
         cancelLoad = false
         canCancelLoad = true
         loadProgress = 0f
@@ -1341,7 +1367,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun send() {
         if (busy) return
         if (cloudMode && cloudSupported) { sendFrom(null); return }
-        if (!isLoaded && lastModelName != null && !(settings.calculator && input.trimStart().startsWith("/calc "))) {
+        if (!engine.isLoaded && lastModelName != null && !(settings.calculator && input.trimStart().startsWith("/calc "))) {
             sendAfterLoad = currentSession?.id to input
             reloadLastModel()
         } else sendFrom(null)
@@ -1384,10 +1410,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 cancelPrewarmSuspend()
                 fun commitUser(text: String, fast: Boolean = false) {
-                    if (replaceFrom != null) {
-                        while (currentMessages.size > replaceFrom) currentMessages.removeAt(currentMessages.lastIndex)
+                    // Runs on the inference thread: this chat list is snapshot
+                    // state read by the visible composition, so the edit is
+                    // applied atomically instead of racing the UI thread.
+                    Snapshot.withMutableSnapshot {
+                        if (replaceFrom != null) {
+                            while (currentMessages.size > replaceFrom) currentMessages.removeAt(currentMessages.lastIndex)
+                        }
+                        currentMessages.add(ChatMessage("user", text, fast = fast))
                     }
-                    currentMessages.add(ChatMessage("user", text, fast = fast))
                     appended = true
                 }
                 if (calc) {
@@ -1472,7 +1503,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             sendCloud(user.content, replaceFrom = null, replaceIndex = index)
             return
         }
-        if (!isLoaded) return
+        if (!engine.isLoaded) return
         invalidateDraft()
         clearAttachment()
         regenerateAssistant(

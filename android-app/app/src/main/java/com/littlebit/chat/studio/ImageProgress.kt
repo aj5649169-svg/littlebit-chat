@@ -96,6 +96,13 @@ object ImageProgress {
         if (total > 0) "Loading weights… ${percent(step, total)}%" else "Loading weights…"
 
     /**
+     * VAE decode label. Tiled decode reports tile progress, so the UI shows it
+     * instead of freezing on a bare "Decoding VAE…" at 90% for the last phase.
+     */
+    fun vaeLabel(step: Int, total: Int): String =
+        if (total > 0) "Decoding VAE (tile ${step.coerceIn(1, total)} / $total)…" else "Decoding VAE…"
+
+    /**
      * Classifies one native progress callback.
      *
      * A sampler callback is identified by its requested-step denominator. A
@@ -116,7 +123,7 @@ object ImageProgress {
     /** Single snapshot label, used when no run history is available. */
     fun label(phase: Int, step: Int, total: Int, requested: Int): String = when {
         phase == PHASE_DONE -> "Done"
-        phase == PHASE_VAE -> "Decoding VAE…"
+        phase == PHASE_VAE -> vaeLabel(step, total)
         isSampling(step, total, requested) -> samplingLabel(step, total, requested)
         // Weights just finished: prompt encoding runs before the first step.
         weightsFinished(step, total) -> ENCODING_LABEL
@@ -157,8 +164,10 @@ object ImageProgress {
             }
             if (current.phase == PHASE_VAE) {
                 weightsLoaded = true
+                // The decode owns the last stretch of the bar; tiles may only
+                // advance it, never rewind it.
                 maxFraction = maxOf(maxFraction, 0.92f)
-                return "Decoding VAE…" to maxFraction
+                return vaeLabel(current.step, current.total) to maxFraction
             }
             if (current.phase == PHASE_IDLE) return "Ready" to maxFraction
             if (isSampling(current.step, current.total, current.requested)) {

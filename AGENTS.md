@@ -1,73 +1,62 @@
-> **Before coding:** read `.agents/skills/using-superpowers/SKILL.md` and follow it. `.agents/skills/` holds Markdown-only guidance (`obra/superpowers`, GSD, Context7, `material-design-3-ui`, `mobile-android-design`); keep it free of scripts and `.git` folders.
+# LittleBit Chat — agent contract
 
-# LittleBit Chat — permanent engineering rules
+Android app (Kotlin, Compose, JNI native engines) for local GGUF chat. Two flavors:
+`offline` (zero network) and `standard`. Skills live in `.agents/skills/`; read the
+routed one before touching its area, one skill at a time.
 
-These rules apply to every change in this repository. They exist because the
-Android native engines are expensive to build and the offline edition makes a
-hard privacy promise.
+## 1. Four behavioral rules (Karpathy)
 
-## Builds: GitHub Actions only
+1. **Think before coding.** State assumptions. If two readings exist, name both and
+   pick one out loud. If blocked or ambiguous, stop and ask — do not guess silently.
+2. **Simplicity first.** Minimum code that solves the request. No speculative
+   abstraction, no unrequested configurability, no handling for impossible states.
+   If 200 lines could be 50, rewrite it.
+3. **Surgical changes.** Touch only what the task needs. Match existing style. Do not
+   refactor or "improve" adjacent code. Remove only orphans your own change created.
+   Every changed line must trace to the request.
+4. **Goal-driven execution.** Turn the task into a checkable result and verify it.
+   Build gate = CI; static gate = read/grep the real files; flavor gate = both source
+   sets. Report what you actually verified — never claim a run you did not make.
 
-- Never install a JDK, Android SDK, NDK, CMake or the Gradle wrapper in a cloud
-  sandbox, and never run `./gradlew` there. The sandbox has no Android toolchain
-  and a partial install produces misleading results.
-- Rely on `.github/workflows/build-android-apk.yml` for unit tests,
-  `assembleRelease` for both flavors, the offline manifest gate, the 16 KiB ELF
-  `LOAD` alignment check, `apksigner verify` and `aapt2 dump badging`.
-- Verify Kotlin/C++ changes statically (imports, signatures, JNI names, XML
-  references, flavor parity) before pushing, then let CI be the compiler.
+## 2. Hard repository rules
 
-## CI: never sleep
+- **No local Android builds.** Never install or invoke a JDK, SDK, NDK, CMake or the
+  Gradle wrapper, and never run `./gradlew`. Verify Kotlin/C++ statically and let
+  `.github/workflows/build-android-apk.yml` be the compiler.
+- **No new Gradle dependencies.** Use what `android-app/app/build.gradle.kts` already
+  has plus platform APIs.
+- **Never edit** `third_party/`, `scripts/apply-patches.sh`, or
+  `.github/workflows/build-android-apk.yml`. Never hand-edit the submodule; keep
+  `llama.cpp` at `6aee508` with both patches applying idempotently.
+- **Never push `v*` tags**, never force-push, never rewrite published history.
+- **Flavors:** `offline` has no `INTERNET`, no `ACCESS_NETWORK_STATE`, no networking
+  code and no cloud UI; networking lives only under `src/standard/`. `CloudFactory`
+  and `Search` keep identical signatures in both sets; shared code compiles in both.
+- **Secrets:** never log, copy or commit API keys, keystores, `local.properties` or
+  `.env*`. Use the `AndroidKeyStore` helper in `src/standard`; never
+  `EncryptedSharedPreferences`.
+- **SAF:** open documents via `contentResolver.openInputStream(uri)` or a
+  `ParcelFileDescriptor`; never open `/proc/self/fd/<N>` by path from Kotlin.
+- **Skill folders are Markdown only:** no scripts, no `.git`, and no folders beyond
+  the seven routed below.
 
-- Never run `sleep` loops while a workflow is running. Audit untouched modules
-  instead: Compose stability, lifecycle and descriptor leaks, flavor isolation,
-  JNI signatures, manifest rules, ProGuard keep rules.
-- Check the active run only between audit passes, and wait for it to finish
-  before pushing the next commit so runs are never cancelled by a new push.
+## 3. 2-Strike anti-loop rule
 
-## Engines
+If the same command, check or CI job fails the same way twice, STOP. No third attempt,
+no "try something else and see". Report the exact command, the exact error lines and
+both attempts, then ask. Never run `sleep`/poll loops waiting for CI; audit untouched
+code instead or end the turn.
 
-- Keep `third_party/llama.cpp` pinned at `6aee508`. `bash scripts/apply-patches.sh`
-  must apply `patches/0001-littlebit.diff` (LittleBit `Q1_0`) and
-  `patches/0002-android-saf-fd.diff` (Android SAF descriptor loading) cleanly and
-  idempotently. Never hand-edit the submodule.
-- Keep `stable-diffusion.cpp` isolated in `libsd_jni.so`: built with
-  `-fvisibility=hidden`, a linker version script, and lazily loaded from
-  `SdNative`. It must never be linked into `libllama_jni.so`.
-- Keep NDK r28c (`28.2.13676358`) and 16 KiB ELF `LOAD` alignment for every
-  packaged arm64 library.
+## 4. Skill routing
 
-## Flavors
+| When the task is | Read |
+| --- | --- |
+| Kotlin, Compose, ViewModel/Flow, edge-to-edge, JVM tests | `.agents/skills/kotlin-android-mastery/SKILL.md` |
+| `cpp/`, JNI, CMake, ggml, llama/sd engines, `.so`, ABI alignment | `.agents/skills/cpp-jni-systems/SKILL.md` |
+| Python scripts, repo automation, JSON/file tooling | `.agents/skills/python-tooling/SKILL.md` |
+| Any screen, theme, colour, chip, motion, Canvas drawing | `.agents/skills/ui-ux-craft-obsidian/SKILL.md` |
+| Scoping a release, sequencing work, ship decisions | `.agents/skills/ceo-product-orchestrator/SKILL.md` |
+| Reviewing a diff, CI red, CodeRabbit, flavor parity | `.agents/skills/code-review-and-shipping/SKILL.md` |
+| Adding or editing a skill | `.agents/skills/skill-hygiene-audit/SKILL.md` |
 
-- `offline` is strictly zero-internet: no `INTERNET`, no
-  `ACCESS_NETWORK_STATE`, no networking code, no cloud/API UI. All networking
-  lives under `android-app/app/src/standard/`.
-- `CloudFactory` and `Search` exist in both flavor source sets with identical
-  signatures; the offline versions are minimal no-ops.
-- Every new shared API must compile in both flavors.
-
-## Security and storage
-
-- Never use `androidx.security:security-crypto` / `EncryptedSharedPreferences`
-  (deprecated). Use the built-in `AndroidKeyStore` AES-GCM helper in
-  `src/standard` for API keys.
-- Never log, copy or commit API keys. Encrypted key files and staged image
-  models are excluded from backup rules.
-- Never open `/proc/self/fd/<N>` by path from Kotlin. Read SAF documents through
-  `contentResolver.openInputStream(uri)` or a `ParcelFileDescriptor`; only pass
-  `/proc/self/fd/<N>` to native engines that explicitly duplicate the descriptor.
-- Never commit `.jks`, `.keystore`, `.p12`, `keystore.properties`,
-  `local.properties`, `.env*` (except `.env.example`), or temp SDK/JDK folders.
-
-## Dependencies
-
-- Do not add third-party Gradle dependencies. Use the libraries already in
-  `android-app/app/build.gradle.kts` plus Android SDK APIs (`TextToSpeech`,
-  `HttpURLConnection`, `org.json`, `AndroidKeyStore`).
-
-## Skills
-
-- `.agents/skills/` contains Markdown-only design guidance
-  (`mobile-android-design`, `material-design-3-ui`). Apply it to Compose work:
-  semantic theme roles, 48 dp touch targets, real states, accessible sliders,
-  sheets and drawers. Keep those directories free of scripts and `.git` folders.
+If a skill ever disagrees with this file, this file wins and the skill is wrong.

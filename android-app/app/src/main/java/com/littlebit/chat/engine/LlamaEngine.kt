@@ -1,5 +1,8 @@
 package com.littlebit.chat.engine
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
 /**
  * Kotlin wrapper around the native LittleBit engine (libllama_jni.so).
  *
@@ -27,6 +30,18 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
     }
 
     @Volatile private var handle: Long = 0
+
+    /**
+     * Observable loaded flag for the UI layer.
+     *
+     * [handle] is a plain `@Volatile` field, so Compose never observes it: a
+     * screen that had already rendered "load a model" kept showing that state
+     * after a successful Qwen3 load until some unrelated state changed. This
+     * flow flips inside the same call that publishes or clears [handle], so
+     * load, switch and unload each notify the UI exactly once.
+     */
+    private val _loaded = MutableStateFlow(false)
+    val loadedFlow: StateFlow<Boolean> = _loaded
 
     override val isLoaded: Boolean get() = handle != 0L
 
@@ -56,6 +71,7 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
         val h = LlamaJni.nativeLoadModel(path, contextSize, threads, batch, nGpuLayers, flash, onProgress?.let { ProgressCallback(it) })
         check(h != 0L) { "nativeLoadModel returned 0" }
         handle = h
+        _loaded.value = true
         return ModelInfo(
             description = LlamaJni.nativeModelDesc(h),
             sizeBytes = LlamaJni.nativeModelSizeBytes(h),
@@ -68,6 +84,7 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
     override fun metrics() = LlamaJni.nativeMetrics(handle)
     override fun benchmarkContext() = LlamaEngine().also {
         it.handle = LlamaJni.nativeBenchmarkContext(handle)
+        it._loaded.value = true
         check(it.isLoaded) { "Could not allocate a benchmark context" }
     }
     override fun reset() = LlamaJni.nativeReset(handle)
@@ -112,6 +129,7 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
             clearDraft()
             LlamaJni.nativeUnload(h)
             handle = 0L
+            _loaded.value = false
         }
     }
 
