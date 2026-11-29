@@ -431,7 +431,7 @@ private fun CodeBlock(lang: String, code: String) {
     val clipboard = LocalClipboardManager.current
     val buzz = hapticAction()
     Surface(
-        color = Color(0xFF171A21),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier
@@ -443,20 +443,20 @@ private fun CodeBlock(lang: String, code: String) {
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF20242D))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                     .padding(start = 12.dp),
             ) {
                 Text(
                     text = lang.uppercase().ifBlank { "CODE" },
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFFC7CBD4),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(onClick = { buzz(); clipboard.setText(AnnotatedString(code)) }) {
                     Icon(
                         Icons.Default.ContentCopy,
                         contentDescription = "Copy code",
-                        tint = Color(0xFFC7CBD4),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -465,7 +465,7 @@ private fun CodeBlock(lang: String, code: String) {
                 softWrap = false,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 13.sp,
-                color = Color(0xFFF1F2F4),
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
             )
         }

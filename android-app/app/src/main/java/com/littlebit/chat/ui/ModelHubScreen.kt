@@ -55,9 +55,9 @@ import com.littlebit.chat.data.ModelsCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val HeavyRamColor = Color(0xFFE2A336)
-private val RecommendedColor = Color(0xFF35B37E)
-private val ExperimentalColor = Color(0xFF7C8CF8)
+private val HeavyRamColor = com.littlebit.chat.ui.theme.ObsidianAmber.warning
+private val RecommendedColor = com.littlebit.chat.ui.theme.ObsidianAmber.success
+private val ExperimentalColor = com.littlebit.chat.ui.theme.ObsidianAmber.experimental
 
 /**
  * Model Hub: grouped catalog from assets/models.json. Downloads are handed to

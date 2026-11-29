@@ -46,6 +46,9 @@ object ObsidianAmber {
     val warning = Color(0xFFFBBF24)
     val error = Color(0xFFF87171)
 
+    /** Badge hue for experimental options; never the brand accent. */
+    val experimental = Color(0xFF7C8CF8)
+
     /** Warm light counterpart: never a pure-white canvas. */
     val canvasLight = Color(0xFFFAF9F6)
     val cardLight = Color(0xFFFFFFFF)
