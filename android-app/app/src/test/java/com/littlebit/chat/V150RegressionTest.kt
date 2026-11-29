@@ -80,6 +80,30 @@ class V150RegressionTest {
     }
 
     @Test
+    fun `malformed json header is rejected even when a pattern matches`() {
+        val broken = "{\"decoder.0.weight\":{\"dtype\":}}".toByteArray()
+        assertNull(TaesdModel.tensorNames(broken))
+        assertNotNull(TaesdModel.validate("taesd.safetensors", 9_793_292L, broken))
+    }
+
+    @Test
+    fun `unrelated decoder namespaces are rejected`() {
+        val json = header("transformer.decoder.layers.0.weight")
+        assertNotNull(TaesdModel.validate("taesd.safetensors", 9_793_292L, json))
+    }
+
+    @Test
+    fun `taesd namespaced decoder tensors are accepted`() {
+        val json = header("taesd.decoder.0.weight", "taesd.encoder.0.weight")
+        assertNull(TaesdModel.validate("renamed (1).safetensors", 9_793_292L, json))
+    }
+
+    @Test
+    fun `failed probe is rejected even for a taesd filename`() {
+        assertNotNull(TaesdModel.validate("taesd.safetensors", 9_793_292L, null, headerRead = true))
+    }
+
+    @Test
     fun `non safetensors extension and tiny files are rejected`() {
         val json = header("decoder.0.weight")
         assertNotNull(TaesdModel.validate("model.gguf", 9_793_292L, json))
@@ -122,8 +146,8 @@ class V150RegressionTest {
         assertEquals("Step 5 / 5", atStep.first)
         val stepFraction = atStep.second
 
-        val decode = tracker.update(ImageProgress.Snapshot(ImageProgress.PHASE_VAE, 2, 4, 5))
-        assertEquals("Decoding VAE (tile 2 / 4)…", decode.first)
+        val decode = tracker.update(ImageProgress.Snapshot(ImageProgress.PHASE_VAE, 5, 5, 5))
+        assertEquals("Decoding VAE…", decode.first)
         assertTrue(decode.second >= stepFraction)
 
         // The GPU→CPU fallback replays the loader; the UI must not fall back with it.
@@ -142,8 +166,10 @@ class V150RegressionTest {
     }
 
     @Test
-    fun `vae label falls back to a plain decode message without tile counts`() {
-        assertEquals("Decoding VAE…", ImageProgress.vaeLabel(0, 0))
+    fun `sampler counters never leak into the decode label`() {
+        // Native leaves the final sampler counters in the snapshot when it enters
+        // the decode phase; those are steps, not tiles.
+        assertEquals("Decoding VAE…", ImageProgress.label(ImageProgress.PHASE_VAE, 20, 20, 20))
         assertEquals("Decoding VAE…", ImageProgress.label(ImageProgress.PHASE_VAE, 0, 0, 5))
     }
 }

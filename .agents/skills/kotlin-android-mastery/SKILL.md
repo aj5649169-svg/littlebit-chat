@@ -1,6 +1,6 @@
 ---
 name: kotlin-android-mastery
-description: Kotlin, Android, Jetpack Compose and Material 3 Expressive rules for LittleBit Chat. Use for any Kotlin source change, ViewModel/UiState/Flow work, Compose screen or recomposition bug, edge-to-edge or IME inset problem, LazyColumn jank, theme wiring, or pure-JVM unit test.
+description: Kotlin, Android, Jetpack Compose and Material 3 Expressive rules for LittleBit Chat, covering any Kotlin source change, ViewModel/UiState/Flow work, Compose recomposition bug, edge-to-edge or IME inset problem, LazyColumn jank, theme wiring or pure-JVM unit test.
 ---
 
 # Kotlin & Android mastery

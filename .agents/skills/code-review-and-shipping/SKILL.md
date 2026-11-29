@@ -1,6 +1,6 @@
 ---
 name: code-review-and-shipping
-description: Triage, self-review and shipping discipline for LittleBit Chat. Use when a diff is ready for review, CI or CodeRabbit reports findings, a build job fails, flavor parity must be proven, or a commit/PR/merge needs a go or no-go decision.
+description: Triage, self-review and shipping discipline for LittleBit Chat, covering a finished diff, CI or CodeRabbit findings, a failing build job, flavor parity proof and commit, PR or merge go-no-go decisions.
 ---
 
 # Code review and shipping

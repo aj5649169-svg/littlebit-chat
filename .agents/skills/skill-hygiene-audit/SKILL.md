@@ -1,6 +1,6 @@
 ---
 name: skill-hygiene-audit
-description: Authoring and audit rules for skills in .agents/skills/. Use when adding, editing, merging or deleting a skill, when a skill is suspected of contradicting AGENTS.md, bloating the context, or causing repeated loops, or when the routing table needs to match the folder list.
+description: Authoring and audit rules for skills in .agents/skills/, covering adding, editing, merging or deleting a skill, suspected contradictions with AGENTS.md, context bloat, repeated loops and keeping the routing table matched to the folders.
 ---
 
 # Skill hygiene and audit
@@ -26,16 +26,11 @@ turn, so the bar for adding one is high and the bar for deleting one is low.
 
 ## 3. Contradiction rules
 
-A skill must never instruct the agent to do any of the following:
-
-- **Do not** run `./gradlew`, install an SDK/NDK/JDK, or "build locally to check" — CI
-  compiles.
-- **Do not** spawn subagents, parallel workers, or background daemons.
-- **Do not** run TDD-first loops, "keep iterating until green", browser checks, or
-  wait-and-poll loops.
-- **Do not** add Gradle dependencies, or edit `third_party/`, `scripts/apply-patches.sh`,
-  or the build workflow.
-- **Do not** push `v*` tags, force-push, or auto-merge.
+The hard bans live in `AGENTS.md` §2 (no local Gradle/SDK builds, no new Gradle
+dependencies, no edits to `third_party/`, `scripts/apply-patches.sh` or the build
+workflow, no `v*` tags, no force-push) and §3 (2-strike cap). A skill must not
+contradict them. Skills add their own bans on top: no subagent fan-out, no
+TDD/keep-iterating loops, no browser checks, no wait-and-poll loops, no auto-merge.
 
 If `AGENTS.md` and a skill disagree, `AGENTS.md` wins and the skill is the bug.
 

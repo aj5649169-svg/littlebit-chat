@@ -1,6 +1,6 @@
 ---
 name: ui-ux-craft-obsidian
-description: Obsidian-Amber design system, anti-slop polish and Material 3 Expressive motion for LittleBit Chat. Use for any Compose screen, theme, colour role, chip/badge, empty state, settings row, bottom sheet, onboarding, Canvas drawing, animation or reduced-motion work.
+description: Obsidian-Amber design system, anti-slop polish and Material 3 Expressive motion for LittleBit Chat, covering any Compose screen, theme, colour role, chip or badge, empty state, settings row, bottom sheet, onboarding, Canvas drawing, animation or reduced-motion work.
 ---
 
 # UI/UX craft — Obsidian-Amber

@@ -1,6 +1,6 @@
 ---
 name: ceo-product-orchestrator
-description: Acts as CEO, engineering lead, design lead and QA reviewer for LittleBit Chat release work. Use when scoping a version, sequencing a multi-part fix, deciding what ships, cutting scope, or turning a vague request into an ordered, verifiable plan.
+description: CEO, engineering lead, design lead and QA reviewer for LittleBit Chat release work, covering version scoping, sequencing a multi-part fix, ship decisions, scope cuts and turning a vague request into an ordered, verifiable plan.
 ---
 
 # CEO / Eng / Design / QA orchestrator

@@ -1,6 +1,6 @@
 ---
 name: python-tooling
-description: Python 3 rules for LittleBit Chat repo scripts and automation. Use when writing or editing scripts/*.py, patch or release helpers, JSON/CSV inspection, file layout checks, or any one-off automation that must run with no third-party packages.
+description: Python 3 rules for LittleBit Chat repo scripts and automation, covering scripts/*.py, patch or release helpers, JSON and file inspection, layout checks and one-off automation that must run with no third-party packages.
 ---
 
 # Python tooling
