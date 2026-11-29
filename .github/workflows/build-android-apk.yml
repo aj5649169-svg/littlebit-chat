@@ -122,43 +122,18 @@ jobs:
           log="$RUNNER_TEMP/gradle.log"
           [[ -f "$log" ]] || exit 0
           python3 - "$log" <<'PY'
-          import os, sys, urllib.parse
+          import sys, urllib.parse
           lines = open(sys.argv[1], errors="replace").read().splitlines()
-          picked, seen = [], set()
-
-          def add(i):
-              if i in seen:
-                  return
-              seen.add(i)
-              text = lines[i].rstrip()
-              picked.append(text if len(text) <= 900 else text[:900] + " ...")
-
-          # Compiler diagnostics are the only lines that name the real defect.
-          for i, l in enumerate(lines):
-              if l.startswith(("e: ", "w: ")):
-                  add(i)
-          for i, l in enumerate(lines):
-              if l.startswith("> Task ") and "FAILED" in l:
-                  add(i)
-          marks = [i for i, l in enumerate(lines) if l.startswith("* What went wrong")]
-          if marks:
-              for i in range(marks[-1], min(len(lines), marks[-1] + 25)):
-                  add(i)
-          for i, l in enumerate(lines):
-              if "BUILD FAILED" in l or l.startswith("Caused by"):
-                  add(i)
-          if not picked:
-              for i in range(max(0, len(lines) - 40), len(lines)):
-                  add(i)
-          if len(picked) > 40:
-              picked = picked[:40] + ["... %d more diagnostic lines" % (len(picked) - 40)]
-          body = "\n".join(picked)
-          summary = os.environ.get("GITHUB_STEP_SUMMARY")
-          if summary:
-              with open(summary, "a") as fh:
-                  fh.write("## Gradle diagnostics\n\n```\n%s\n```\n" % body)
-          for line in picked:
-              print("::error::" + urllib.parse.quote(line, safe=" ,.:;-_()[]{}<>='\"|&%#@!?*+$`/"))
+          marks = [i for i, l in enumerate(lines) if "FAILURE:" in l]
+          start = max(0, marks[-1] - 70) if marks else max(0, len(lines) - 120)
+          chunk = "\n".join(l.rstrip() for l in lines[start:start + 130])[:6000]
+          # A single annotation is clipped at 4 KB, which can end right before
+          # the error itself. Emit the same chunk in slices so the failing task
+          # and its message are always visible in the run summary.
+          for index, offset in enumerate(range(0, len(chunk), 1400), start=1):
+              part = chunk[offset:offset + 1400]
+              print("::error title=Gradle failure %d::" % index
+                    + urllib.parse.quote(part, safe=" ,.:;-_()[]{}<>='\"|&%#@!?*+$`/"))
           PY
 
       - name: Verify offline and standard release APKs (16 KiB ELF pages)

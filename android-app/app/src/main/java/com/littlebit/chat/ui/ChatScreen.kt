@@ -1006,17 +1006,21 @@ private fun EmptyState(
     // viewport, so it scrolls rather than clipping its action tiles. The inner
     // `heightIn(min = maxHeight)` keeps normal screens vertically centred.
     BoxWithConstraints(Modifier.fillMaxSize()) {
+        // BoxWithConstraintsScope and ColumnScope share a DSL marker, so a
+        // member of the outer scope is only reachable implicitly outside the
+        // Column content lambda. Capture it once here instead.
+        val viewportHeight = maxHeight
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = maxHeight)
+                .heightIn(min = viewportHeight)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
             LittleBitEmblem(
-                size = if (maxHeight < 520.dp) 64.dp else 84.dp,
+                size = if (viewportHeight < 520.dp) 64.dp else 84.dp,
                 breathing = modelLoaded,
             )
             Spacer(Modifier.height(16.dp))

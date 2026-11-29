@@ -29,9 +29,9 @@
 - **Status:** `[x]`
 - **Priority:** `P1 — High`
 - **Root cause:** `EmptyState` was a `Column(Modifier.fillMaxSize())`. At `390×740` with `2.0x` font scale the starter grid is taller than the viewport, so the last tiles were clipped and unreachable (the column also could not scroll).
-- **Fix:** `ui/ChatScreen.kt:1008` wraps the content in `BoxWithConstraints`; the column is `verticalScroll(rememberScrollState())` with `heightIn(min = maxHeight)` (`:1012`, `:1014`) so it still centres on a normal screen but scrolls once the content exceeds the viewport. The emblem shrinks to `64.dp` when `maxHeight < 520.dp` (`:1020`), and all starter tiles keep their `>= 48.dp` targets. Comment at `:1005` records the failure case.
+- **Fix:** `ui/ChatScreen.kt:1008` wraps the content in `BoxWithConstraints`; the scope's `maxHeight` is captured once as `viewportHeight` (`:1012`) — `BoxWithConstraintsScope` and `ColumnScope` share a DSL marker, so the outer member is not implicitly reachable inside the column lambda — and the column is `verticalScroll(rememberScrollState())` with `heightIn(min = viewportHeight)` (`:1016`, `:1017`) so it still centres on a normal screen but scrolls once the content exceeds the viewport. The emblem shrinks to `64.dp` when `viewportHeight < 520.dp` (`:1023`), and all starter tiles keep their `>= 48.dp` targets. Comment at `:1005` records the failure case.
 - **Acceptance:** `EmptyState` never clips its action buttons at `390×740` / `2.0x`.
-- **Proof (`file:line`):** `ui/ChatScreen.kt:1005`, `:1008`, `:1012`, `:1020`.
+- **Proof (`file:line`):** `ui/ChatScreen.kt:1005`, `:1008`, `:1012`, `:1016`, `:1023`.
 
 ---
 
@@ -49,10 +49,10 @@
 - **Priority:** `P1 — High`
 - **Root cause:** the attachment chip rendered `"<name> — first 12 KiB"` on a single line, so a long filename consumed the whole width and the truncation warning was ellipsized away — the user never learned the prompt had been cut.
 - **Fix:**
-  1. `ui/ChatScreen.kt:1163` renders the filename on line 1 (`maxLines = 1`, `TextOverflow.Ellipsis`) and `"first 12 KiB"` as its own visible second line (`:1169`), so the warning survives any filename length.
-  2. The same ellipsis discipline plus a `48.dp` target applies to the TTS notice row (`:1218`) and to `StatusPill` (`ui/ChatScreen.kt:1683`): the text is weight-1 with `TextOverflow.Ellipsis` and the action/dismiss controls keep their full touch targets, so a long engine string can never push the action off-screen. **Named deviation:** `StatusPill` keeps `maxLines = 2` rather than the folder's "single line", because these are diagnostics ("Cancellation timed out in the native engine…") and a single line at 390 dp ellipsized the remedy itself while the action stayed visible anyway — the acceptance criterion is that the action never disappears, and it does not.
+  1. `ui/ChatScreen.kt:1170` renders the filename on line 1 (`maxLines = 1`, `TextOverflow.Ellipsis`) and `"first 12 KiB"` as its own visible second line (`:1169`), so the warning survives any filename length.
+  2. The same ellipsis discipline plus a `48.dp` target applies to the TTS notice row (`:1206`) and to `StatusPill` (`ui/ChatScreen.kt:1687`): the text is weight-1 with `TextOverflow.Ellipsis` and the action/dismiss controls keep their full touch targets, so a long engine string can never push the action off-screen. **Named deviation:** `StatusPill` keeps `maxLines = 2` rather than the folder's "single line", because these are diagnostics ("Cancellation timed out in the native engine…") and a single line at 390 dp ellipsized the remedy itself while the action stayed visible anyway — the acceptance criterion is that the action never disappears, and it does not.
 - **Acceptance:** Long filenames ellipsize cleanly while `"first 12 KiB"` stays fully visible.
-- **Proof (`file:line`):** `ui/ChatScreen.kt:1163`, `:1169`, `:1222`, `:1683`.
+- **Proof (`file:line`):** `ui/ChatScreen.kt:1170`, `:1173`, `:1206`, `:1687`.
 
 ---
 

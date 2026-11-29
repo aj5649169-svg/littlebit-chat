@@ -14,13 +14,13 @@
 - **Status:** `[x]`
 - **Priority:** `P1 — High`
 - **Implementation:**
-  1. `android.permission.RECORD_AUDIO` added at `app/src/main/AndroidManifest.xml:19`, requested at runtime **only** on the first mic tap (`ui/ChatScreen.kt:1138`, launched at `:1354`). No network permission is added; `app/src/offline/AndroidManifest.xml` still declares none and `:app:verifyOfflineReleaseManifest` keeps it that way.
+  1. `android.permission.RECORD_AUDIO` added at `app/src/main/AndroidManifest.xml:19`, requested at runtime **only** on the first mic tap (`ui/ChatScreen.kt:1142`, launched at `:1358`). No network permission is added; `app/src/offline/AndroidManifest.xml` still declares none and `:app:verifyOfflineReleaseManifest` keeps it that way.
   2. New `engine/OfflineAsrController.kt` (`class:33`) — prefers `SpeechRecognizer.createOnDeviceSpeechRecognizer()` on API 31+ (`:118`), falls back to the device recogniser with `RecognizerIntent.EXTRA_PREFER_OFFLINE = true` on every path (`:89`), and classifies errors into an actionable `NO_OFFLINE_PACK` message (`:233`). `stop()` (`:61`) delivers the final transcript; `cancel()` abandons it.
-  3. Mic button in the composer: `ui/ChatScreen.kt:1324` (`TextField` trailing slot, `48.dp` target, pulse ring while listening), partial transcript placeholder (`:1308-1309`), and a unified notice row that names a missing offline speech pack.
+  3. Mic button in the composer: `ui/ChatScreen.kt:1362` (`TextField` trailing slot, `48.dp` target, pulse ring while listening), partial transcript placeholder (`:1312-1313`), and a unified notice row that names a missing offline speech pack.
   4. `ui/ChatViewModel.kt:297` exposes the controller, `:304`/`:308` the `dictating`/`dictationNotice` state, `:316` `startDictation()`, `:328` `appendDictation()` (typed text is never lost — the transcript is appended, not substituted). `ui/PermissionLabels.kt` labels the microphone for the permission rationale.
   5. Special-use query for `android.speech.RecognitionService` at `AndroidManifest.xml:28` so speech packs resolve on Android 11+.
 - **Acceptance:** Offline dictation works with zero new Gradle deps and zero network permissions in the `offline` flavor; a missing pack shows "Install a speech pack…" instead of failing silently.
-- **Proof (`file:line`):** `AndroidManifest.xml:19`, `:28`, `engine/OfflineAsrController.kt:33`, `:58`, `:61`, `:89`, `:118`, `:233`, `ui/ChatScreen.kt:1138`, `:1308`, `:1324`, `:1354`, `ui/ChatViewModel.kt:297`, `:316`, `:328`.
+- **Proof (`file:line`):** `AndroidManifest.xml:19`, `:28`, `engine/OfflineAsrController.kt:33`, `:58`, `:61`, `:89`, `:118`, `:233`, `ui/ChatScreen.kt:1142`, `:1312`, `:1362`, `:1358`, `ui/ChatViewModel.kt:297`, `:316`, `:328`.
 
 ---
 
@@ -29,10 +29,10 @@
 - **Priority:** `P1 — High`
 - **Implementation:**
   1. `engine/OfflineTtsController.kt:42` `needsInstall: StateFlow<Boolean>` is set on `NO_VOICE` / engine init failure / a failed speak (`:57`, `:101`, `:109`, `:150`), so "no offline voice" is no longer a silent no-op.
-  2. Inline notice with a one-tap **Install voice** button at `ui/ChatScreen.kt:1222`, launching `TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA` (`:1228`) with a `com.android.settings.TTS_SETTINGS` fallback when no handler exists.
+  2. Inline notice with a one-tap **Install voice** button at `ui/ChatScreen.kt:1225`, launching `TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA` (`:1232`) with a `com.android.settings.TTS_SETTINGS` fallback (`:1241`) when no handler exists.
   3. TTS is stopped on backgrounding, on chat exit and on every new send: `ui/ChatViewModel.kt:749`, `:1173`, `:1781`, `:3310`.
 - **Acceptance:** Zero silent TTS failures; a missing voice pack always offers an actionable one-tap fix.
-- **Proof (`file:line`):** `engine/OfflineTtsController.kt:42`, `:57`, `:101`, `:109`, `:150`, `ui/ChatScreen.kt:1222`, `:1228`, `ui/ChatViewModel.kt:749`, `:1781`.
+- **Proof (`file:line`):** `engine/OfflineTtsController.kt:42`, `:57`, `:101`, `:109`, `:150`, `ui/ChatScreen.kt:1225`, `:1232`, `:1241`, `ui/ChatViewModel.kt:749`, `:1781`.
 
 ---
 

@@ -41,8 +41,8 @@
 - **Fix:**
   - Manual compaction with no model now reports through the pure `ChatSummary.compactionBlocker` (`data/ChatSummary.kt:55`), whose `NO_MODEL_MESSAGE` (`:43`) is wired at `ui/ChatViewModel.kt:1990` and aliased as `NO_MODEL_FOR_SUMMARY` (`:2232`) for the in-flight check; a running fold, a busy engine and a too-short chat each report too.
   - Deferred auto-compaction is recorded per session in a snapshot-backed set, surfaced through `compactionDeferred` (`ui/ChatViewModel.kt:441`), and explained by an inline notice (`maybeSummarize():2163`).
-  - The chat sheet's "Summarize conversation now" is now tappable whenever there are ≥ 4 messages and explains itself when no model is loaded (`ui/ChatScreen.kt:1550`), instead of being disabled into silence.
-- **Evidence:** `data/ChatSummary.kt:43`, `:55`, `ui/ChatViewModel.kt:1990`, `:2232`, `:441`, `:2211`, `ui/ChatScreen.kt:1550`.
+  - The chat sheet's "Summarize conversation now" is now tappable whenever there are ≥ 4 messages and explains itself when no model is loaded (`ui/ChatScreen.kt:1554`), instead of being disabled into silence.
+- **Evidence:** `data/ChatSummary.kt:43`, `:55`, `ui/ChatViewModel.kt:1990`, `:2232`, `:441`, `:2211`, `ui/ChatScreen.kt:1554`.
 
 ---
 
@@ -60,7 +60,7 @@
 ## CTX-05 — Pure-JVM Regression Tests (Folder 02)
 - **Status:** `[x]`
 - **Files:**
-  - `test/java/com/littlebit/chat/ChatSummaryTest.kt:114` — budgeted selection: 70 % input budget, newest-first fitting, single-turn truncation, empty/no-budget, full transcript.
+  - `test/java/com/littlebit/chat/ChatSummaryTest.kt:115` — budgeted selection: 70 % input budget, newest-first fitting, single-turn truncation, empty/no-budget, full transcript.
   - `test/java/com/littlebit/chat/PromptBudgetTest.kt` (new) — 512-token headroom, 256-token cap, unknown capacity, tiny windows, marker text.
 - **Acceptance:** JUnit 4, no Android/Robolectric; run by CI `:app:testOfflineReleaseUnitTest` / `:app:testStandardReleaseUnitTest`.
 - **Evidence:** `test/java/com/littlebit/chat/ChatSummaryTest.kt:117`, `:130`, `:142`, `:169` (CTX-03: no-model refusal, already-running refusal, busy-engine refusal), `test/java/com/littlebit/chat/PromptBudgetTest.kt:1`.
