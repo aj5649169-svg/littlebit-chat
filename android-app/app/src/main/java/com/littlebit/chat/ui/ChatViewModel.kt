@@ -68,6 +68,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import com.littlebit.chat.studio.StudioHandoff
 
 /**
  * Shared state holder for the chat UI, model hub and settings screens.
@@ -287,6 +289,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var studioNativeLoaded by mutableStateOf(false)
         private set
 
+    /** The active Image Studio render, so a chat load can cancel and join it. */
+    private var studioJob: Job? = null
+
     /**
      * True while a rolling summary is generated.
      *
@@ -306,7 +311,54 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelImage() {
         if (!studioBusy) return
         studioNote = "Cancelling…"
+        studioState.cancelling = true
+        // The native call is blocking: this flag makes it return, and its exit
+        // path frees the cached `sd_ctx` and releases the shared engine lock.
+        // `studioBusy` clears in renderImage's finally, so Model Hub is never
+        // left looking at a chat that is still "busy".
         runCatching { com.littlebit.chat.studio.SdNative.cancel() }
+    }
+
+    /**
+     * Busy state that blocks starting a GGUF load.
+     *
+     * An Image Studio job is deliberately not part of this: a GGUF load cancels
+     * and releases the image engine instead of refusing to start.
+     */
+    private val busyForLlmLoad: Boolean
+        get() = summarizing || isGenerating || benchmarking || loadProgress >= 0f || ramWarning != null
+
+    /**
+     * Cancels a running/stalled Image Studio render and frees the cached native
+     * `sd_ctx` before the chat engine needs the RAM.
+     *
+     * A native render is a blocking call that owns the shared engine lock, so
+     * the join is bounded: once it returns, both the lock and its context are
+     * released. Staged image weights on disk are never deleted.
+     */
+    private suspend fun stopStudioForLlmLoad() {
+        val job = studioJob
+        if (job != null) {
+            runCatching { com.littlebit.chat.studio.SdNative.cancel() }
+            job.cancel()
+            withTimeoutOrNull(STUDIO_RELEASE_TIMEOUT_MS) { job.join() }
+            if (studioJob === job) studioJob = null
+        }
+        freeImageEngine()
+    }
+
+    /**
+     * Frees the cached stable-diffusion.cpp context immediately when no render
+     * owns it, and signals cancel when one does. No staged file is touched.
+     */
+    private fun freeImageEngine() {
+        if (!studioNativeLoaded) return
+        StudioHandoff.releaseImageEngine(
+            stagedFiles = studioState.stagedFiles(),
+            cancelRender = { if (studioBusy) runCatching { com.littlebit.chat.studio.SdNative.cancel() } },
+            unloadImageEngine = { runCatching { com.littlebit.chat.studio.SdNative.unload() } },
+        )
+        studioNativeLoaded = false
     }
 
     fun renderImage(notice: String? = null, render: () -> android.graphics.Bitmap) {
@@ -325,7 +377,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: LinkageError) {
             studioBusy = false; studioNote = null; studioError = e.message; return
         }
-        viewModelScope.launch(inference) {
+        val job = viewModelScope.launch(inference) {
             try {
                 cancelPrewarmSuspend()
                 engineMutex.withLock {
@@ -334,6 +386,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     cacheSession = null; capacity = 0
                     studioResult = render()
                 }
+            } catch (e: CancellationException) {
+                // A chat load cancelled this run so it could unload the engine
+                // and take the shared lock; the native exit already freed
+                // `sd_ctx`, so there is nothing to report.
+                studioError = null
+                throw e
             } catch (e: Exception) {
                 // Native cancel surfaces as IllegalStateException("Cancelled").
                 if (e.message == "Cancelled") {
@@ -349,9 +407,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } finally {
                 studioBusy = false
+                studioState.cancelling = false
                 if (notice == null && studioNote?.startsWith("Freed chat model RAM") == true) studioNote = null
             }
         }
+        studioJob = job
+        job.invokeOnCompletion { if (studioJob === job) studioJob = null }
     }
     // A pending RAM dialog also blocks re-entry, so a second tap cannot replace
     // the stored pending load while the modal is open.
@@ -819,7 +880,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** One-tap recovery from the `Model error` banner after a direct load failed. */
     fun importPrivateCopy() {
         val uri = lastDirectUri ?: return
-        if (busy) return
+        if (busyForLlmLoad) return
         copyFallbackAvailable = false
         openDocument(uri, preview = false, copyApproved = true)
     }
@@ -827,7 +888,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun loadModelFromUri(uri: Uri) = openDocument(uri, preview = false)
 
     private fun openDocument(uri: Uri, preview: Boolean, copyApproved: Boolean = false, ramApproved: Boolean = false) {
-        if (busy) return
+        if (busyForLlmLoad) return
+        // Picking a file (preview) must not disturb the Studio; an actual load
+        // releases the image engine before the RAM check.
+        if (!preview) freeImageEngine()
         val app = getApplication<Application>()
         cancelLoad = false
         canCancelLoad = true
@@ -981,12 +1045,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadLocalModel(file: File) {
-        if (busy) return
+        if (busyForLlmLoad) return
+        // Free the image engine first: the RAM estimate below must not count a
+        // cached `sd_ctx` that this load is about to replace.
+        freeImageEngine()
         guardRam(file.length(), file.name) { startLocalLoad(file) }
     }
 
     private fun startLocalLoad(file: File) {
-        if (busy) return
+        if (busyForLlmLoad) return
+        freeImageEngine()
         cancelLoad = false
         canCancelLoad = true
         loadProgress = 0f
@@ -1047,6 +1115,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 "Only .gguf model files can be loaded."
             }
 
+            // symmetric auto-unload: a running or stalled Image Studio job is
+            // cancelled, its native context freed, and only then does llama.cpp
+            // take the shared engine lock. Staged weights are left on disk.
+            stopStudioForLlmLoad()
             cancelPrewarmSuspend()
             engineMutex.withLock {
                 // Always release: a previous model and the provider descriptor it
@@ -1380,6 +1452,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
         /** Author's Note cap, generous enough for real editorial placement. */
         const val MAX_NOTE_CHARS = 8 * 1024
+
+        /** How long a GGUF load waits for a cancelled native image render to exit. */
+        const val STUDIO_RELEASE_TIMEOUT_MS = 8_000L
     }
     fun continueReply(index: Int) {
         if (busy || !isLoaded || index != currentMessages.lastIndex) return

@@ -53,6 +53,15 @@ class StudioState {
     /** True between pressing Cancel and the native call returning. */
     var cancelling by mutableStateOf(false)
 
+    /**
+     * Every staged Image Studio weight on disk.
+     *
+     * Chat model loads use this only to prove the files are left alone: staged
+     * weights do not count as active RAM once `sd_ctx` is unloaded.
+     */
+    fun stagedFiles(): List<File> =
+        slots.filterNotNull().mapNotNull { it.file } + listOfNotNull(taesd)
+
     /** True once a photo or mask exists, for the inpainting requirement. */
     val hasPhoto: Boolean get() = source != null
 

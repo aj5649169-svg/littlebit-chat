@@ -43,8 +43,73 @@ class ImageProgressTest {
 
     @Test fun `img2img sampling is distinct from weight loading`() {
         val effective = ImageProgress.effectiveSteps(20, hasInitImage = true, strength = .75f)
-        assertEquals("Loading weights…", ImageProgress.label(ImageProgress.PHASE_LOADING, 300, 686, effective))
+        assertEquals("Loading weights… 43%", ImageProgress.label(ImageProgress.PHASE_LOADING, 300, 686, effective))
         assertEquals("Step 3 / 15", ImageProgress.label(ImageProgress.PHASE_SAMPLING, 3, effective, effective))
+    }
+
+    @Test fun `ten steps at 0_75 denoise runs seven steps`() {
+        assertEquals(7, ImageProgress.effectiveSteps(steps = 10, hasInitImage = true, strength = .75f))
+        assertEquals(10, ImageProgress.effectiveSteps(steps = 10, hasInitImage = false, strength = .75f))
+    }
+
+    @Test fun `a sampler denominator one step off the request is still a step`() {
+        // stable-diffusion.cpp rounds floor(10 * .75) to its own effective count;
+        // a +/-1 denominator used to be misread as weight loading.
+        val effective = ImageProgress.effectiveSteps(10, hasInitImage = true, strength = .75f)
+        assertEquals(7, effective)
+        assertEquals("Step 3 / 7", ImageProgress.label(ImageProgress.PHASE_LOADING, 3, 8, effective))
+        assertEquals("Step 1 / 7", ImageProgress.label(ImageProgress.PHASE_SAMPLING, 1, 8, effective))
+    }
+
+    @Test fun `weights reaching one hundred percent switch to prompt encoding`() {
+        assertEquals("Encoding prompt…", ImageProgress.label(ImageProgress.PHASE_LOADING, 686, 686, 7))
+        assertEquals("Encoding prompt…", ImageProgress.label(ImageProgress.PHASE_LOADING, 100, 100, 0))
+        assertEquals("Loading weights… 99%", ImageProgress.label(ImageProgress.PHASE_LOADING, 685, 686, 7))
+    }
+
+    @Test fun `a tracker never rewinds to weight loading after the checkpoint loaded`() {
+        val tracker = ImageProgress.Tracker()
+        tracker.reset()
+        assertEquals(
+            "Loading weights… 0%",
+            tracker.label(ImageProgress.Snapshot(ImageProgress.PHASE_LOADING, 0, 686, 7)),
+        )
+        assertEquals(
+            "Encoding prompt…",
+            tracker.label(ImageProgress.Snapshot(ImageProgress.PHASE_LOADING, 686, 686, 7)),
+        )
+        assertEquals(
+            "Step 1 / 7",
+            tracker.label(ImageProgress.Snapshot(ImageProgress.PHASE_SAMPLING, 1, 8, 7)),
+        )
+        // A lazy tensor load mid-sampling used to reset the label to
+        // "Loading weights… 100%" and leave the Studio stuck there.
+        assertEquals(
+            "Step 1 / 7",
+            tracker.label(ImageProgress.Snapshot(ImageProgress.PHASE_LOADING, 686, 686, 7)),
+        )
+        assertEquals(
+            "Step 2 / 7",
+            tracker.label(ImageProgress.Snapshot(ImageProgress.PHASE_SAMPLING, 2, 8, 7)),
+        )
+        assertEquals(
+            "Decoding VAE…",
+            tracker.label(ImageProgress.Snapshot(ImageProgress.PHASE_VAE, 0, 0, 7)),
+        )
+        assertEquals(
+            "Done",
+            tracker.label(ImageProgress.Snapshot(ImageProgress.PHASE_DONE, 0, 0, 7)),
+        )
+    }
+
+    @Test fun `a tracker reset starts a new run at weight loading`() {
+        val tracker = ImageProgress.Tracker()
+        tracker.label(ImageProgress.Snapshot(ImageProgress.PHASE_LOADING, 686, 686, 4))
+        tracker.reset()
+        assertEquals(
+            "Loading weights… 50%",
+            tracker.label(ImageProgress.Snapshot(ImageProgress.PHASE_LOADING, 5, 10, 4)),
+        )
     }
 
     @Test fun vaeAndDoneLabels() {
