@@ -121,11 +121,12 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
     }
 
     /** Formats the conversation with the model's own GGUF chat template. */
-    override fun formatChat(systemPrompt: String, messages: List<Pair<String, String>>, thinking: Boolean): String {
-        check(handle != 0L) { "No model loaded" }
+    @Synchronized override fun formatChat(systemPrompt: String, messages: List<Pair<String, String>>, thinking: Boolean): String {
+        val h = handle
+        check(h != 0L) { "No model loaded" }
         val roles = messages.map { it.first }.toTypedArray()
         val contents = messages.map { it.second }.toTypedArray()
-        return LlamaJni.nativeFormatChat(handle, systemPrompt, roles, contents, thinking)
+        return LlamaJni.nativeFormatChat(h, systemPrompt, roles, contents, thinking)
     }
 
     /** Blocking generation loop. Call from a background thread. */

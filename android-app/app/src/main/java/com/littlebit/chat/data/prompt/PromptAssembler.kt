@@ -41,6 +41,10 @@ data class AuthorNote(val text: String = "", val depth: Int = 4) {
  */
 object PromptAssembler {
 
+    /** Shared Author's Note / lore depth bounds enforced by both sliders and storage. */
+    const val MIN_AUTHOR_NOTE_DEPTH = 1
+    const val MAX_AUTHOR_NOTE_DEPTH = 99
+
     /** Empty-state sentinel for "no Author's Note". */
     val NO_NOTE = AuthorNote()
 
@@ -197,7 +201,7 @@ object PromptAssembler {
     }
 
     /** Clamps an Author's Note or lore depth to a usable range. */
-    fun normalizeDepth(depth: Int): Int = depth.coerceIn(1, 99)
+    fun normalizeDepth(depth: Int): Int = depth.coerceIn(MIN_AUTHOR_NOTE_DEPTH, MAX_AUTHOR_NOTE_DEPTH)
 }
 
 /** Marks a synthetic system turn so it is not double-injected or hashed twice. */

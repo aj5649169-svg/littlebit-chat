@@ -45,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,11 +54,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.littlebit.chat.data.lore.LoreEntry
 import com.littlebit.chat.data.lore.LorePosition
-import com.littlebit.chat.data.lore.LoreScanner
 import com.littlebit.chat.data.lore.Lorebook
+import com.littlebit.chat.data.lore.LorebookJson
 import com.littlebit.chat.data.prompt.PromptAssembler
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.util.UUID
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * World Info / Lorebooks & Author's Note screen.
@@ -70,6 +76,7 @@ import kotlin.math.roundToInt
 @Composable
 fun LorebooksScreen(vm: ChatViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var editingBook by remember { mutableStateOf<Lorebook?>(null) }
     var editingEntryTarget by remember { mutableStateOf<Pair<Lorebook, LoreEntry>?>(null) }
     var noteText by remember(vm.authorNote.text) { mutableStateOf(vm.authorNote.text) }
@@ -81,24 +88,30 @@ fun LorebooksScreen(vm: ChatViewModel, onBack: () -> Unit) {
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val name = uri.lastPathSegment?.substringAfterLast('/') ?: "lorebook"
-        val bytes = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        }.getOrNull()
-        if (bytes == null || bytes.isEmpty()) {
-            importFeedback = "Could not read that file."
-            return@rememberLauncherForActivityResult
+        scope.launch {
+            val name = uri.lastPathSegment?.substringAfterLast('/') ?: "lorebook"
+            val maxBytes = LorebookJson.MAX_DOC_CHARS.toInt()
+            val bytes = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        readBoundedBytes(stream, maxBytes)
+                    }
+                }.getOrNull()
+            }
+            if (bytes == null || bytes.isEmpty()) {
+                importFeedback = "Could not read that file."
+                return@launch
+            }
+            val err = vm.importLorebookAsync(bytes, name)
+            importFeedback = err ?: "Imported lorebook."
         }
-        vm.importLorebook(bytes, name)
-        importFeedback = vm.chatError ?: "Imported lorebook."
     }
 
-    val historyLines = remember(vm.currentMessages.size, vm.input) {
-        vm.currentMessages.map { it.visibleContent } +
-            listOfNotNull(vm.input.takeIf { it.isNotBlank() })
-    }
-    val matchedEntries = remember(activeBook, historyLines) {
-        activeBook?.takeIf { it.enabled }?.let { LoreScanner.scan(it, historyLines) }.orEmpty()
+    val historySnapshot = vm.currentMessages.toList()
+    val matchedEntries = remember(activeBook, historySnapshot, vm.input) {
+        activeBook?.takeIf { it.enabled }?.let { book ->
+            vm.previewLoreMatches(book, historySnapshot, vm.input)
+        }.orEmpty()
     }
 
     Scaffold(
@@ -158,8 +171,8 @@ fun LorebooksScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         LittleBitSlider(
                             value = noteDepth.toFloat(),
                             onValueChange = { noteDepth = PromptAssembler.normalizeDepth(it.roundToInt()) },
-                            valueRange = 1f..16f,
-                            steps = 14,
+                            valueRange = PromptAssembler.MIN_AUTHOR_NOTE_DEPTH.toFloat()..PromptAssembler.MAX_AUTHOR_NOTE_DEPTH.toFloat(),
+                            steps = PromptAssembler.MAX_AUTHOR_NOTE_DEPTH - PromptAssembler.MIN_AUTHOR_NOTE_DEPTH - 1,
                             display = noteDepth.toString(),
                             contentDescription = "Author's Note depth",
                         )
@@ -221,6 +234,28 @@ fun LorebooksScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp),
                     )
+                }
+                vm.chatError?.let { err ->
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    ) {
+                        Row(
+                            Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TonalPillButton(text = "Dismiss", onClick = vm::dismissChatError)
+                        }
+                    }
                 }
             }
 
@@ -411,18 +446,24 @@ fun LorebooksScreen(vm: ChatViewModel, onBack: () -> Unit) {
 
     editingBook?.let { book ->
         var name by remember(book.id) { mutableStateOf(book.name) }
+        var saveError by remember(book.id) { mutableStateOf<String?>(null) }
         AlertDialog(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             onDismissRequest = { editingBook = null },
             title = { Text(if (vm.lorebooks.any { it.id == book.id }) "Rename lorebook" else "New lorebook") },
             text = {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Book name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it; saveError = null },
+                        label = { Text("Book name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    saveError?.let { error ->
+                        Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
             },
             confirmButton = {
                 TonalPillButton(
@@ -431,9 +472,12 @@ fun LorebooksScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     enabled = name.isNotBlank(),
                     onClick = {
                         val saved = book.copy(name = name.trim().take(80))
-                        vm.saveLorebook(saved)
-                        if (activeId.isBlank()) vm.selectLorebook(saved.id)
-                        editingBook = null
+                        if (vm.saveLorebook(saved)) {
+                            if (activeId.isBlank()) vm.selectLorebook(saved.id)
+                            editingBook = null
+                        } else {
+                            saveError = vm.chatError ?: "Could not save that lorebook."
+                        }
                     },
                 )
             },
@@ -444,18 +488,36 @@ fun LorebooksScreen(vm: ChatViewModel, onBack: () -> Unit) {
     }
 
     editingEntryTarget?.let { (book, entry) ->
+        var entryError by remember(book.id, entry.id) { mutableStateOf<String?>(null) }
         LoreEntryEditorDialog(
             entry = entry,
+            errorMessage = entryError,
             onDismiss = { editingEntryTarget = null },
             onSave = { updated ->
                 val list = book.entries.toMutableList()
                 val idx = list.indexOfFirst { it.id == updated.id }
                 if (idx >= 0) list[idx] = updated else list.add(updated)
-                vm.saveLorebook(book.copy(entries = list))
-                editingEntryTarget = null
+                if (vm.saveLorebook(book.copy(entries = list))) {
+                    editingEntryTarget = null
+                } else {
+                    entryError = vm.chatError ?: "Could not save that lorebook entry."
+                }
             },
         )
     }
+}
+
+private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray {
+    val limit = maxBytes + 1
+    val out = ByteArrayOutputStream()
+    val buf = ByteArray(8192)
+    while (out.size() < limit) {
+        val toRead = minOf(buf.size, limit - out.size())
+        val n = stream.read(buf, 0, toRead)
+        if (n <= 0) break
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
 }
 
 @Composable
@@ -520,6 +582,7 @@ private fun LoreEntryCard(
 @Composable
 private fun LoreEntryEditorDialog(
     entry: LoreEntry,
+    errorMessage: String? = null,
     onDismiss: () -> Unit,
     onSave: (LoreEntry) -> Unit,
 ) {
@@ -596,6 +659,9 @@ private fun LoreEntryEditorDialog(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Case-sensitive match", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                     Switch(checked = caseSensitive, onCheckedChange = { caseSensitive = it })
+                }
+                errorMessage?.let { error ->
+                    Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
             }
         },

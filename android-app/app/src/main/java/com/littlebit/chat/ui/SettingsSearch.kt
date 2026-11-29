@@ -34,7 +34,7 @@ internal object SettingsSearch {
                 "model", "engine", "threads", "context", "vulkan", "gpu", "layers",
                 "offload", "flash", "attention", "kv", "cache", "unload", "idle", "ram",
                 "benchmark", "notification", "summarize", "instant", "fast", "thinking",
-                "batch",
+                "batch", "cloud", "api", "endpoint", "openai",
             ),
         ),
         SettingsCategory(
@@ -65,10 +65,14 @@ internal object SettingsSearch {
     fun matching(query: String): List<SettingsCategory> {
         val needle = query.trim()
         if (needle.isEmpty()) return categories
+        val words = needle.split(Regex("\\s+")).filter { it.isNotEmpty() }
         return categories.filter { category ->
-            category.title.contains(needle, ignoreCase = true) ||
-                category.summary.contains(needle, ignoreCase = true) ||
-                category.keywords.any { it.contains(needle, ignoreCase = true) }
+            val haystack = buildString {
+                append(category.title).append(' ')
+                append(category.summary).append(' ')
+                category.keywords.joinTo(this, " ")
+            }
+            words.all { word -> haystack.contains(word, ignoreCase = true) }
         }
     }
 

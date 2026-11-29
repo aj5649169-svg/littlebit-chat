@@ -789,6 +789,7 @@ private fun <T> SegmentedSelector(
             options.forEach { (value, label) ->
                 val active = value == selected
                 Surface(
+                    selected = active,
                     onClick = { if (enabled) onSelect(value) },
                     enabled = enabled,
                     shape = RoundedCornerShape(20.dp),

@@ -23,6 +23,7 @@ class SillyTavernImportTest {
         assertEquals(1, chats.size)
         assertEquals("Elena", chats[0].title)
         assertEquals(3, chats[0].messages.size)
+        assertEquals(listOf("user", "assistant", "assistant"), chats[0].messages.map { it.role })
     }
 
     @Test

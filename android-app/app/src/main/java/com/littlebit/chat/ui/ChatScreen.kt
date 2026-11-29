@@ -421,8 +421,8 @@ fun ChatScreen(
                 count = vm.currentMessages.size,
                 key = { index -> vm.messageKey(index) },
             ) { index ->
-                if (vm.streamActive && vm.regeneratingIndex == index) return@items
                 val message = vm.currentMessages[index]
+                if (vm.streamActive && vm.regeneratingMessageId == message.id) return@items
                 MessageRow(
                     message = message,
                     messageKey = vm.messageKey(index),
@@ -512,7 +512,6 @@ private fun MessageRow(
                 fontSize = vm.settings.font.sp,
             )
         } else {
-            val variantDuration = if (isLast) vm.lastThinkingSeconds else null
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -531,11 +530,22 @@ private fun MessageRow(
                             }
                         },
                         label = "variant-swipe",
-                    ) { _ ->
-                        AssistantMessageBody(message = message, thinkDurationSeconds = variantDuration)
+                    ) { variantIdx ->
+                        val variantContent = message.variants.getOrNull(variantIdx)?.content ?: message.visibleContent
+                        val variantDuration = if (vm.lastThinkingOwner == (message.id to variantIdx)) {
+                            vm.lastThinkingSeconds
+                        } else {
+                            null
+                        }
+                        AssistantMessageBody(content = variantContent, thinkDurationSeconds = variantDuration)
                     }
                 } else {
-                    AssistantMessageBody(message = message, thinkDurationSeconds = variantDuration)
+                    val variantDuration = if (isLast && vm.lastThinkingOwner == (message.id to message.activeVariant)) {
+                        vm.lastThinkingSeconds
+                    } else {
+                        null
+                    }
+                    AssistantMessageBody(content = message.visibleContent, thinkDurationSeconds = variantDuration)
                 }
 
                 // Swipe picker: only once a reply has been regenerated, and only
@@ -583,8 +593,8 @@ private fun MessageRow(
 }
 
 @Composable
-private fun AssistantMessageBody(message: ChatMessage, thinkDurationSeconds: Double?) {
-    val split = remember(message.visibleContent) { ThinkBlocks.split(message.visibleContent) }
+private fun AssistantMessageBody(content: String, thinkDurationSeconds: Double?) {
+    val split = remember(content) { ThinkBlocks.split(content) }
     SelectionContainer {
         Column {
             if (split.think != null) {
@@ -919,6 +929,7 @@ private fun EmptyState(
         Text(
             text = when {
                 cloudMode -> "Cloud responses stream directly from your configured endpoint."
+                modelLoaded && BuildConfig.WEB_SEARCH -> "Inference stays on-device · opt-in web search sends only your query."
                 modelLoaded -> "On-device inference ready — your messages never leave this phone."
                 else -> "Load a GGUF model to start chatting privately on this device."
             },
@@ -1370,8 +1381,8 @@ private fun AuthorNoteDialog(
                 LittleBitSlider(
                     value = depth.toFloat(),
                     onValueChange = { depth = PromptAssembler.normalizeDepth(it.toInt()) },
-                    valueRange = 0f..PromptAssembler.MAX_AUTHOR_NOTE_DEPTH.toFloat(),
-                    steps = (PromptAssembler.MAX_AUTHOR_NOTE_DEPTH - 1).coerceAtLeast(0),
+                    valueRange = PromptAssembler.MIN_AUTHOR_NOTE_DEPTH.toFloat()..PromptAssembler.MAX_AUTHOR_NOTE_DEPTH.toFloat(),
+                    steps = PromptAssembler.MAX_AUTHOR_NOTE_DEPTH - PromptAssembler.MIN_AUTHOR_NOTE_DEPTH - 1,
                     display = "$depth",
                     contentDescription = "Author's Note injection depth",
                 )

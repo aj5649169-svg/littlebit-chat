@@ -389,11 +389,14 @@ fun QuickModelSwitcherSheet(
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(items = locals, key = { "local-${it.absolutePath}" }) { file ->
-                        val active = vm.isLoaded && vm.modelName == file.name
+                        val active = vm.isLoaded && vm.activeModelPath == file.absolutePath
                         val budget = if (totalRam > 0L) {
                             RamBudgetEstimator.estimate(
                                 modelFileBytes = file.length(),
@@ -422,7 +425,7 @@ fun QuickModelSwitcherSheet(
                         )
                     }
                     items(items = linked, key = { "saf-${it.first}" }) { (uri, name) ->
-                        val active = vm.isLoaded && vm.modelName == name
+                        val active = vm.isLoaded && vm.activeModelPath == uri
                         QuickSwitcherRow(
                             title = modelTitle(name),
                             quant = modelQuantLabel(name),

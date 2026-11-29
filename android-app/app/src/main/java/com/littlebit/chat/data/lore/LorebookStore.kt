@@ -51,6 +51,13 @@ class LorebookStore(context: Context) {
     fun find(id: String): Lorebook? = books.firstOrNull { it.id == id }
 
     fun upsert(book: Lorebook): Boolean {
+        val written = writeFile(book) ?: return false
+        commitUpsert(written)
+        return true
+    }
+
+    /** Writes [book] atomically to disk on an I/O thread; returns the stamped book or null on error. */
+    fun writeFile(book: Lorebook): Lorebook? {
         val stamped = if (book.createdAt > 0L) book else book.copy(createdAt = System.currentTimeMillis())
         val target = File(root, fileFor(stamped.id))
         return try {
@@ -71,21 +78,34 @@ class LorebookStore(context: Context) {
             } finally {
                 runCatching { temp.delete() }
             }
-            val index = books.indexOfFirst { it.id == stamped.id }
-            if (index >= 0) books[index] = stamped else books.add(stamped)
-            books.sortBy { it.name.lowercase() }
             lastError = null
-            true
+            stamped
         } catch (t: Throwable) {
             lastError = "Could not save that lorebook: ${t.message ?: t.javaClass.simpleName}"
             Log.e("LittleBitLore", lastError!!, t)
-            false
+            null
         }
     }
 
-    fun delete(id: String) {
+    /** Updates Compose snapshot book list on the main thread after a successful [writeFile]. */
+    fun commitUpsert(stamped: Lorebook) {
+        val index = books.indexOfFirst { it.id == stamped.id }
+        if (index >= 0) books[index] = stamped else books.add(stamped)
+        books.sortBy { it.name.lowercase() }
+        lastError = null
+    }
+
+    fun delete(id: String): Boolean {
+        val target = File(root, fileFor(id))
+        val removed = !target.exists() || runCatching { target.delete() }.getOrDefault(false)
+        if (!removed) {
+            lastError = "Could not delete that lorebook."
+            Log.e("LittleBitLore", lastError!!)
+            return false
+        }
         books.removeAll { it.id == id }
-        runCatching { File(root, fileFor(id)).delete() }
+        lastError = null
+        return true
     }
 
     /** Imports a book document or a bare entry array. */

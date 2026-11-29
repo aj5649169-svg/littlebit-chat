@@ -115,6 +115,7 @@ fun AssistantsScreen(
                     assistant = assistant,
                     linkedCardName = vm.characters.firstOrNull { it.id == assistant.linkedCharacterId }?.label,
                     selected = assistant.id == vm.activeAssistantId,
+                    canSelect = vm.canSelectAssistant(assistant),
                     canDelete = assistant.id != Assistants.GENERAL_ID,
                     onSelect = { vm.selectAssistant(assistant.id) },
                     onEdit = { editing = assistant },
@@ -219,6 +220,7 @@ fun AssistantsScreen(
         NoteEditor(
             note = note,
             currentChatId = vm.currentSession?.id,
+            canScopeToCurrentChat = vm.isCurrentSessionPersisted,
             onDismiss = { editingNote = null },
             onSave = { vm.saveNote(it); editingNote = null },
         )
@@ -359,6 +361,7 @@ private fun AssistantCard(
     assistant: Assistant,
     linkedCardName: String?,
     selected: Boolean,
+    canSelect: Boolean,
     canDelete: Boolean,
     onSelect: () -> Unit,
     onEdit: () -> Unit,
@@ -423,7 +426,7 @@ private fun AssistantCard(
                 TonalPillButton(
                     text = if (selected) "Selected" else "Use",
                     primary = !selected,
-                    enabled = !selected,
+                    enabled = !selected && canSelect,
                     onClick = onSelect,
                 )
             }
@@ -542,7 +545,7 @@ private fun AssistantEditor(
                         )
                     }
                 }
-                if (availableModels.isNotEmpty()) {
+                if (availableModels.isNotEmpty() || modelUri.isNotBlank()) {
                     Text("Preferred model", style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = modelUri.isBlank(), onClick = { modelUri = "" }, label = { Text("Any", maxLines = 1, softWrap = false) })
@@ -614,12 +617,15 @@ private fun AssistantEditor(
 private fun NoteEditor(
     note: ContextNote,
     currentChatId: String?,
+    canScopeToCurrentChat: Boolean,
     onDismiss: () -> Unit,
     onSave: (ContextNote) -> Unit,
 ) {
     var title by remember(note.id) { mutableStateOf(note.title) }
     var text by remember(note.id) { mutableStateOf(note.text) }
-    var global by remember(note.id) { mutableStateOf(note.chatId == null) }
+    var global by remember(note.id, canScopeToCurrentChat) {
+        mutableStateOf(note.chatId == null || !canScopeToCurrentChat)
+    }
     var enabled by remember(note.id) { mutableStateOf(note.enabled) }
 
     AlertDialog(
@@ -634,7 +640,7 @@ private fun NoteEditor(
                     FilterChip(selected = global, onClick = { global = true }, label = { Text("Global", maxLines = 1, softWrap = false) })
                     FilterChip(
                         selected = !global,
-                        enabled = currentChatId != null,
+                        enabled = currentChatId != null && canScopeToCurrentChat,
                         onClick = { global = false },
                         label = { Text("This chat", maxLines = 1, softWrap = false) },
                     )

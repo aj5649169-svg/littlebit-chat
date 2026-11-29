@@ -147,6 +147,7 @@ fun MessageActions(
     val modelReady = vm.isLoaded || (vm.cloudMode && vm.cloudSupported)
     if (editMode != null) {
         val resend = editMode == "resend"
+        val canConfirm = content.isNotBlank() && !vm.busy && (!resend || modelReady)
         AlertDialog(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 4.dp,
@@ -162,10 +163,10 @@ fun MessageActions(
                 TonalPillButton(
                     text = if (resend) "Resend" else "Save",
                     primary = true,
-                    enabled = content.isNotBlank(),
+                    enabled = canConfirm,
                     onClick = {
-                        close()
-                        if (resend) vm.resend(index, content) else vm.editMessage(index, content)
+                        val accepted = if (resend) vm.resend(index, content) else vm.editMessage(index, content)
+                        if (accepted) close()
                     },
                 )
             },

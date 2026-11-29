@@ -169,8 +169,8 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     // The opening mark is a cold-launch moment only: a rotation
                     // restores the flag and goes straight to Chat.
-                    val launchSplash = androidx.compose.runtime.saveable.rememberSaveable {
-                        androidx.compose.runtime.mutableStateOf(savedInstanceState == null)
+                    val launchSplash = remember {
+                        mutableStateOf(savedInstanceState == null)
                     }
                     RootScaffold(vm)
                     if (launchSplash.value) {

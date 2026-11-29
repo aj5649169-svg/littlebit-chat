@@ -34,7 +34,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.littlebit.chat.data.lore.LoreScanner
 import com.littlebit.chat.engine.TokenEstimator
 
 /**
@@ -57,7 +56,7 @@ fun PromptInspectorScreen(vm: ChatViewModel, onBack: () -> Unit) {
         vm.authorNote,
         vm.currentSession?.id,
         vm.currentSession?.summaryText,
-        prior.size,
+        prior,
         previewInput,
         vm.fastMode,
         vm.isLoaded,
@@ -66,9 +65,7 @@ fun PromptInspectorScreen(vm: ChatViewModel, onBack: () -> Unit) {
     }
     val activeBook = vm.lorebooks.firstOrNull { it.id == vm.settings.activeLorebookId }?.takeIf { it.enabled }
     val matchedLore = remember(activeBook, prior, previewInput) {
-        activeBook?.let { book ->
-            LoreScanner.scan(book, prior.map { it.visibleContent } + previewInput)
-        }.orEmpty()
+        activeBook?.let { book -> vm.previewLoreMatches(book, prior, previewInput) }.orEmpty()
     }
     val systemTokens = remember(assembled.system) { TokenEstimator.estimate(assembled.system) }
     val turnTokens = remember(assembled.turns) {

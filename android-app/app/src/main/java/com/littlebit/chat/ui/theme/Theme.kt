@@ -49,12 +49,12 @@ object ObsidianAmber {
     /** Badge hue for experimental options; never the brand accent. */
     val experimental = Color(0xFF7C8CF8)
 
-    /** Warm light counterpart: never a pure-white canvas. */
+    /** Warm light counterpart: never a pure-white canvas; Amber >= 4.5:1 vs white onPrimary. */
     val canvasLight = Color(0xFFFAF9F6)
     val cardLight = Color(0xFFFFFFFF)
     val pillLight = Color(0xFFF3F1EC)
     val hairlineLight = Color(0xFFE7E5E4)
-    val accentLight = Color(0xFFD97706)
+    val accentLight = Color(0xFFB45309)
     val textPrimaryLight = Color(0xFF1C1D22)
     val textSecondaryLight = Color(0xFF5F6368)
 }
@@ -121,15 +121,27 @@ fun LittleBitTheme(settings: SettingsStore, content: @Composable () -> Unit) {
     )
     val context = LocalContext.current
     // The system animator scale is the user's own "reduce motion" switch; treat a
-    // zero duration scale as a request for instant state changes.
-    val animatorScale = remember(context) {
-        runCatching {
-            android.provider.Settings.Global.getFloat(
-                context.contentResolver,
-                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f,
-            )
-        }.getOrDefault(1f)
+    // zero duration scale as a request for instant state changes and observe changes live.
+    fun readAnimatorScale(): Float = runCatching {
+        android.provider.Settings.Global.getFloat(
+            context.contentResolver,
+            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f,
+        )
+    }.getOrDefault(1f)
+
+    var animatorScale by remember(context) { mutableFloatStateOf(readAnimatorScale()) }
+    DisposableEffect(context) {
+        val resolver = context.contentResolver
+        val uri = android.provider.Settings.Global.getUriFor(android.provider.Settings.Global.ANIMATOR_DURATION_SCALE)
+        val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                animatorScale = readAnimatorScale()
+            }
+        }
+        runCatching { resolver.registerContentObserver(uri, false, observer) }
+        animatorScale = readAnimatorScale()
+        onDispose { runCatching { resolver.unregisterContentObserver(observer) } }
     }
     val typography = Typography()
     val body = settings.font.sp
