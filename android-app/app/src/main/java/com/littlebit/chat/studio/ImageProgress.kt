@@ -279,7 +279,9 @@ object ImageProgress {
                 // pass keeps the last step visible, and prompt encoding comes
                 // first.
                 maxFraction = maxOf(maxFraction, 0.33f)
-                return stepLabel to maxFraction
+                // stepLabel is a mutable property, so the null check above does
+                // not smart-cast it; keep the declared Pair<String, Float> type.
+                return (stepLabel ?: ENCODING_LABEL) to maxFraction
             }
             val frac = if (current.total > 0) {
                 (percent(current.step, current.total) / 100f) * 0.30f
