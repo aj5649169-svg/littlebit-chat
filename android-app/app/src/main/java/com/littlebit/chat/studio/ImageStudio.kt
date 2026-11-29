@@ -157,12 +157,13 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                     val bytes = resolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
                     // Validate the SafeTensors header, not the filename: a browser
                     // download lands as `diffusion_pytorch_model (1).safetensors`.
-                    val header = if (bytes > 0) {
+                    // Probe even when the provider cannot report a size: readHeader
+                    // tolerates fileSize <= 0 and keeps its own allocation cap.
+                    val header = runCatching {
                         resolver.openInputStream(uri)?.use { TaesdModel.readHeader(it, bytes) }
-                    } else {
-                        null
-                    }
-                    TaesdModel.validate(name, bytes, header)?.let { throw IllegalArgumentException(it) }
+                    }.getOrNull()
+                    TaesdModel.validate(name, bytes, header, headerRead = true)
+                        ?.let { throw IllegalArgumentException(it) }
                     ImageModelStaging.stage(context, uri, TaesdModel.FILE_NAME, bytes)
                 }
             }.onSuccess { file ->

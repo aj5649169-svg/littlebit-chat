@@ -80,6 +80,30 @@ class V150RegressionTest {
     }
 
     @Test
+    fun `malformed json header is rejected even when a pattern matches`() {
+        val broken = "{\"decoder.0.weight\":{\"dtype\":}}".toByteArray()
+        assertNull(TaesdModel.tensorNames(broken))
+        assertNotNull(TaesdModel.validate("taesd.safetensors", 9_793_292L, broken))
+    }
+
+    @Test
+    fun `unrelated decoder namespaces are rejected`() {
+        val json = header("transformer.decoder.layers.0.weight")
+        assertNotNull(TaesdModel.validate("taesd.safetensors", 9_793_292L, json))
+    }
+
+    @Test
+    fun `taesd namespaced decoder tensors are accepted`() {
+        val json = header("taesd.decoder.0.weight", "taesd.encoder.0.weight")
+        assertNull(TaesdModel.validate("renamed (1).safetensors", 9_793_292L, json))
+    }
+
+    @Test
+    fun `failed probe is rejected even for a taesd filename`() {
+        assertNotNull(TaesdModel.validate("taesd.safetensors", 9_793_292L, null, headerRead = true))
+    }
+
+    @Test
     fun `non safetensors extension and tiny files are rejected`() {
         val json = header("decoder.0.weight")
         assertNotNull(TaesdModel.validate("model.gguf", 9_793_292L, json))

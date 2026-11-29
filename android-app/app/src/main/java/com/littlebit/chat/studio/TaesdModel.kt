@@ -1,5 +1,6 @@
 package com.littlebit.chat.studio
 
+import com.littlebit.chat.character.MiniJson
 import java.io.File
 import java.io.InputStream
 import java.nio.ByteBuffer
@@ -100,7 +101,12 @@ object TaesdModel {
      * (the caller could not open the file) validation falls back to the filename
      * signals only, so the picker still rejects obvious mistakes.
      */
-    fun validate(displayName: String, bytes: Long, header: ByteArray? = null): String? {
+    fun validate(
+        displayName: String,
+        bytes: Long,
+        header: ByteArray? = null,
+        headerRead: Boolean = false,
+    ): String? {
         val name = displayName.lowercase()
         if (!name.endsWith(".safetensors")) {
             return "Fast VAE needs a SafeTensors model, not a GGUF or checkpoint."
@@ -109,8 +115,13 @@ object TaesdModel {
             return "This file is too small to be a TAESD model ($DISPLAY_SIZE expected for the full encoder+decoder)."
         }
         if (header == null) {
-            // The caller could not read the file. Name signals are the only
-            // evidence left, so keep the strict legacy check rather than letting
+            if (headerRead) {
+                // A probe was attempted and failed: the file's own header is not
+                // readable SafeTensors, so a matching filename must not rescue it.
+                return "This file is not a valid SafeTensors model: its header could not be read."
+            }
+            // The caller never probed (legacy two-argument call). Name signals are
+            // the only evidence left, so keep the strict check rather than letting
             // an unreadable VAE checkpoint through.
             return when {
                 name.contains("encoder") -> ENCODER_ONLY
@@ -126,7 +137,10 @@ object TaesdModel {
         if (tensors.isEmpty()) {
             return "This file contains no SafeTensors tensors."
         }
-        val hasDecoder = tensors.any { it.contains("decoder", ignoreCase = true) }
+        // Official TAESD tensors are `decoder.<n>.<param>`, optionally prefixed
+        // with `taesd.`. A bare substring check also accepted unrelated
+        // checkpoints such as `transformer.decoder.layers.0.weight`.
+        val hasDecoder = tensors.any { TAESD_DECODER.matches(it) }
         if (!hasDecoder) {
             return if (tensors.any { it.contains("encoder", ignoreCase = true) }) {
                 ENCODER_ONLY
@@ -145,14 +159,18 @@ object TaesdModel {
      */
     fun tensorNames(header: ByteArray): List<String>? {
         val text = String(header, Charsets.UTF_8).trimEnd('\u0000', '\n', ' ')
-        if (text.length < 2 || text.first() != '{' || text.last() != '}') return null
+        // A structural parse, not a pattern match: `{"decoder.0.weight":{"dtype":}}`
+        // is malformed JSON that a regex happily "found" tensors in.
+        val root = MiniJson.parse(text) as? Map<*, *> ?: return null
         val names = ArrayList<String>()
-        for (match in TENSOR_ENTRY.findAll(text)) {
-            names.add(match.groupValues[1])
+        for ((key, value) in root) {
+            val name = key as? String ?: continue
+            val entry = value as? Map<*, *> ?: continue
+            // `__metadata__` is an object with no dtype, so it is not a tensor.
+            if (entry.containsKey("dtype")) names.add(name)
         }
         return names
     }
 
-    private val TENSOR_ENTRY =
-        Regex("\"([A-Za-z0-9_.\\-]+)\"\\s*:\\s*\\{[^{}]*\"dtype\"\\s*:")
+    private val TAESD_DECODER = Regex("^(?:taesd\\.)?decoder\\.\\d+\\.")
 }
