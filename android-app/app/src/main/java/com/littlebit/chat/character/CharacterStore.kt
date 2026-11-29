@@ -1,0 +1,134 @@
+package com.littlebit.chat.character
+
+import android.content.Context
+import android.util.Log
+import androidx.compose.runtime.mutableStateListOf
+import java.io.File
+import java.util.UUID
+
+/**
+ * Persistent character card storage.
+ *
+ * Cards live next to the chat database in `filesDir/characters/` as one JSON
+ * document per card (`<id>.json`). Imports accept `.json` documents and PNGs
+ * carrying a `chara` text chunk; a rejected import never loses the already
+ * loaded cards.
+ */
+class CharacterStore(context: Context) {
+
+    val cards = mutableStateListOf<CharacterCard>()
+
+    @Volatile var lastError: String? = null
+        private set
+
+    private val root = File(context.applicationContext.filesDir, "characters")
+
+    init {
+        if (!root.exists()) root.mkdirs()
+    }
+
+    /** Reloads every stored card from disk, sorted by name. */
+    fun load() {
+        cards.clear()
+        lastError = null
+        val files = root.listFiles { file -> file.isFile && file.name.endsWith(".json") } ?: emptyArray()
+        val loaded = ArrayList<CharacterCard>(files.size)
+        for (file in files) {
+            val text = runCatching { file.readText() }.getOrNull() ?: continue
+            when (val result = CharacterJson.parse(text, fallbackId = file.nameWithoutExtension)) {
+                is CharacterJson.Result.Success -> {
+                    if (!result.card.isBlank) loaded.add(result.card.copy(id = file.nameWithoutExtension))
+                }
+                is CharacterJson.Result.Failure -> {
+                    Log.w("LittleBitCharacters", "Skipped card ${file.name}: ${result.message}")
+                }
+            }
+        }
+        loaded.sortBy { it.name.lowercase() }
+        cards.addAll(loaded)
+    }
+
+    fun has(id: String): Boolean = cards.any { it.id == id }
+
+    fun find(id: String): CharacterCard? = cards.firstOrNull { it.id == id }
+
+    /** Creates or updates one card, writing it atomically. */
+    fun upsert(card: CharacterCard): Boolean {
+        val stamped = if (card.createdAt > 0L) card else card.copy(createdAt = System.currentTimeMillis())
+        val target = File(root, fileFor(stamped.id))
+        return try {
+            root.mkdirs()
+            val temp = File(root, fileFor(stamped.id) + ".tmp")
+            temp.writeText(CharacterJson.write(stamped))
+            if (target.exists()) target.delete()
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+            val index = cards.indexOfFirst { it.id == stamped.id }
+            if (index >= 0) cards[index] = stamped else cards.add(stamped)
+            cards.sortBy { it.name.lowercase() }
+            lastError = null
+            true
+        } catch (t: Throwable) {
+            lastError = "Could not save that card: ${t.message ?: t.javaClass.simpleName}"
+            Log.e("LittleBitCharacters", lastError!!, t)
+            false
+        }
+    }
+
+    fun delete(id: String) {
+        cards.removeAll { it.id == id }
+        runCatching { File(root, fileFor(id)).delete() }
+    }
+
+    /**
+     * Imports card bytes from a `.json` document or a PNG carrying a `chara`
+     * text chunk. [name] only suggests the stored id, so re-importing the same
+     * file updates the card instead of duplicating it.
+     */
+    fun importBytes(bytes: ByteArray, name: String): CharacterJson.Result {
+        if (bytes.isEmpty()) return CharacterJson.Result.Failure("That file is empty.")
+        if (bytes.size > CharacterJson.MAX_DECODED_CHARS) {
+            return CharacterJson.Result.Failure(
+                "Card is ${bytes.size / (1024 * 1024)} MB, above the 2 MB limit.",
+            )
+        }
+        val text = if (PngTextChunk.isPng(bytes)) {
+            val embedded = PngTextChunk.readText(bytes)
+            if (embedded.isNullOrBlank()) {
+                return CharacterJson.Result.Failure("No character card found in that PNG.")
+            }
+            embedded
+        } else {
+            String(bytes, Charsets.UTF_8)
+        }
+        if (text.isBlank()) return CharacterJson.Result.Failure("That file is empty.")
+        // A partial parse is refused, so a truncated import can never overwrite a
+        // stored card with missing fields.
+        val parsed = runCatching { CharacterJson.parse(text) }
+            .getOrElse { CharacterJson.Result.Failure("Could not read that card: ${it.message}") }
+        if (parsed !is CharacterJson.Result.Success) return parsed
+        val card = parsed.card
+        val id = if (card.id.isBlank()) Companion.sanitizeId(name) else card.id
+        val merged = card.copy(id = id, createdAt = card.createdAt.takeIf { it > 0L } ?: 0L)
+        return if (upsert(merged)) {
+            CharacterJson.Result.Success(merged)
+        } else {
+            CharacterJson.Result.Failure(lastError ?: "Could not save that card.")
+        }
+    }
+
+    private fun fileFor(id: String): String = sanitizeId(id) + ".json"
+
+    companion object {
+        /** Id safe for a filename: non-alphanumerics collapse to `_`. */
+        fun sanitizeId(raw: String): String {
+            val cleaned = raw.map { if (it.isLetterOrDigit() || it == '-' || it == '_') it else '_' }
+                .joinToString("")
+                .trim('_')
+                .take(64)
+            return cleaned.ifBlank { "card" }
+        }
+    }
+}

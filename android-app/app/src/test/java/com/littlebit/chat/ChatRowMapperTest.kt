@@ -23,6 +23,8 @@ class ChatRowMapperTest {
             sources = listOf("https://one.example", "https://two.example"),
             searchQuery = "query",
             createdAt = 1_700_000_000_000L,
+            // The row id is the stored identity, so the round trip is exact.
+            id = ChatSql.messageId("chat-a", 7),
         )
 
         val row = ChatSql.toMessageRecord(original, chatId = "chat-a", ordinal = 7)

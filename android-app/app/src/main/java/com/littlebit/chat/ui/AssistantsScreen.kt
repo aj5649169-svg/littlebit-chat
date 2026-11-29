@@ -1,5 +1,7 @@
 package com.littlebit.chat.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -43,6 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.littlebit.chat.data.Assistant
+import androidx.compose.ui.platform.LocalContext
+import com.littlebit.chat.character.CharacterJson
 import com.littlebit.chat.data.ContextNote
 import java.util.UUID
 
@@ -56,6 +60,7 @@ import java.util.UUID
 fun AssistantsScreen(vm: ChatViewModel, onBack: () -> Unit) {
     var editing by remember { mutableStateOf<Assistant?>(null) }
     var editingNote by remember { mutableStateOf<ContextNote?>(null) }
+    var linking by remember { mutableStateOf<com.littlebit.chat.character.CharacterCard?>(null) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -98,6 +103,28 @@ fun AssistantsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     Spacer(Modifier.padding(4.dp))
                     Text("Create Assistant")
                 }
+            }
+            item(key = "characters-title") {
+                Spacer(Modifier.height(10.dp))
+                Text("Character cards", style = MaterialTheme.typography.titleMedium)
+            }
+            item(key = "characters-hint") {
+                Text(
+                    "Import a SillyTavern card (.json or .png), then link it to an assistant to apply its description, personality and scenario.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            item(key = "characters-import") {
+                CharacterImportRow(vm)
+            }
+            items(vm.characters, key = { it.id }) { card ->
+                CharacterCardRow(
+                    card = card,
+                    linkedTo = vm.assistants.firstOrNull { it.linkedCharacterId == card.id }?.name,
+                    onLink = { linking = card },
+                    onDelete = { vm.deleteCharacter(card.id) },
+                )
             }
             item(key = "notes-title") {
                 Spacer(Modifier.height(6.dp))
@@ -147,6 +174,136 @@ fun AssistantsScreen(vm: ChatViewModel, onBack: () -> Unit) {
             onSave = { vm.saveNote(it); editingNote = null },
         )
     }
+    linking?.let { card ->
+        LinkCharacterDialog(card = card, vm = vm, onDismiss = { linking = null })
+    }
+}
+
+/**
+ * Card import row. Reads the picked file on the UI thread only after closing
+ * the stream: a 2 MB cap keeps this off the main-thread work list.
+ */
+@Composable
+private fun CharacterImportRow(vm: ChatViewModel) {
+    val context = LocalContext.current
+    var message by remember { mutableStateOf<String?>(null) }
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val name = uri.lastPathSegment?.substringAfterLast('/') ?: "card"
+        val bytes = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }.getOrNull()
+        if (bytes == null || bytes.isEmpty()) {
+            message = "Could not read that file."
+            return@rememberLauncherForActivityResult
+        }
+        when (val result = vm.importCharacter(bytes, name)) {
+            is CharacterJson.Result.Success -> message = "Imported ${result.card.name}"
+            is CharacterJson.Result.Failure -> message = result.message
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(
+            onClick = { picker.launch(arrayOf("image/png", "application/json", "text/plain", "*/*")) },
+        ) {
+            Icon(Icons.Default.Add, contentDescription = null)
+            Spacer(Modifier.padding(4.dp))
+            Text("Import character card")
+        }
+        message?.let {
+            Spacer(Modifier.padding(6.dp))
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CharacterCardRow(
+    card: com.littlebit.chat.character.CharacterCard,
+    linkedTo: String?,
+    onLink: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Card(
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+            Text(card.label, style = MaterialTheme.typography.titleSmall)
+            if (card.description.isNotBlank()) {
+                Text(
+                    card.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (card.tags.isNotEmpty()) {
+                Text(
+                    card.tags.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onLink) {
+                    Text(if (linkedTo == null) "Link" else "Linked to $linkedTo")
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onDelete) { Text("Delete") }
+            }
+        }
+    }
+}
+
+/** Assistant picker for the card being linked. */
+@Composable
+private fun LinkCharacterDialog(
+    card: com.littlebit.chat.character.CharacterCard,
+    vm: ChatViewModel,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Link ${card.label}") },
+        text = {
+            Column {
+                Text(
+                    "Picking an assistant applies this card's text to that persona.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                vm.assistants.forEach { assistant ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        FilterChip(
+                            selected = assistant.linkedCharacterId == card.id,
+                            onClick = { vm.linkCharacter(assistant.id, card.id); onDismiss() },
+                            label = { Text(assistant.name) },
+                        )
+                    }
+                }
+                val linked = vm.assistants.firstOrNull { it.linkedCharacterId == card.id }
+                if (linked != null) {
+                    TextButton(onClick = { vm.linkCharacter(linked.id, card.id); onDismiss() }) {
+                        Text("Unlink from ${linked.name}")
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
 }
 
 @Composable

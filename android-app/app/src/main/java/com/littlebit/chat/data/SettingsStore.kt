@@ -156,6 +156,9 @@ class SettingsStore(context: Context) {
     var haptics by flag("chat_haptics", true)
     var calculator by flag("plugin_calc", true)
     var clock by flag("plugin_clock", false)
+
+    /** Folds older turns into a rolling summary at ~80% of context. */
+    var autoSummarize by flag("auto_summarize", true)
     var benchmarkHistory by label("benchmarks", "[]")
     var customPrompt by label("custom_prompt", systemPrompt)
     var persona by label("persona", if (systemPrompt == DEFAULT_SYSTEM_PROMPT) "Concise" else "Custom")
