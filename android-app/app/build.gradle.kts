@@ -144,7 +144,10 @@ val verifyDistributionSigning by tasks.registering {
         check(file(System.getenv("ANDROID_RELEASE_STORE_FILE")).isFile) { "Distribution keystore file is missing" }
     }
 }
-tasks.matching { it.name in listOf("preOfflineReleaseBuild", "preStandardReleaseBuild") }.configureEach { dependsOn(verifyDistributionSigning) }
+// AGP schedules release pre-build tasks in debug-only builds too, so gate the
+// release artifact tasks instead: only signed builds need the distribution secrets.
+tasks.matching { it.name.endsWith("Release") && (it.name.startsWith("assemble") || it.name.startsWith("bundle")) }
+    .configureEach { dependsOn(verifyDistributionSigning) }
 
 // The signed APK workflow invokes assembleRelease. Run the JVM regression suite
 // on that entry point so a failed test cannot produce a distribution artifact.
