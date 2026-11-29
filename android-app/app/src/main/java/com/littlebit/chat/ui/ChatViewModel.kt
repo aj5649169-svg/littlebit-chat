@@ -184,7 +184,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         persona = settings.persona,
         attachments = if (attachment != null) 1 else 0,
         unloadBannerVisible = false,
-        swipesVisible = messages.lastOrNull()?.hasSwipes == true,
     )
 
     private fun currentMessagesFlow(): Flow<List<ChatMessage>> =
