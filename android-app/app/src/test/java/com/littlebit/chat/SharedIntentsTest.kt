@@ -116,4 +116,23 @@ class SharedIntentsTest {
         assertEquals(SharedIntents.IntentActions.PROCESS_TEXT, result.action)
         assertEquals(64 * 1024, SharedIntents.MAX_CHARS)
     }
+
+    @Test
+    fun `a shared payload never wipes the active draft`() {
+        assertEquals("typed draft\nshared text", SharedIntents.mergeDraft("typed draft", "shared text"))
+        assertEquals("line one\nline two\nshared", SharedIntents.mergeDraft("line one\nline two\n", "shared"))
+    }
+
+    @Test
+    fun `an empty composer takes the payload as-is`() {
+        assertEquals("shared text", SharedIntents.mergeDraft("", "  shared text  "))
+        assertEquals("shared text", SharedIntents.mergeDraft("   ", "shared text"))
+    }
+
+    @Test
+    fun `a repeated delivery is idempotent`() {
+        val once = SharedIntents.mergeDraft("typed draft", "shared")
+        assertEquals(once, SharedIntents.mergeDraft(once, "shared"))
+        assertEquals("typed draft", SharedIntents.mergeDraft("typed draft", "   "))
+    }
 }

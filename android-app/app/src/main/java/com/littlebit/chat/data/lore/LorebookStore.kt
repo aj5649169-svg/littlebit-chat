@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.mutableStateListOf
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * Persistent lorebook storage under `filesDir/lore/`.
@@ -55,10 +57,19 @@ class LorebookStore(context: Context) {
             root.mkdirs()
             val temp = File(root, fileFor(stamped.id) + ".tmp")
             temp.writeText(LorebookJson.write(stamped))
-            if (target.exists()) target.delete()
-            if (!temp.renameTo(target)) {
-                temp.copyTo(target, overwrite = true)
-                temp.delete()
+            // Replace the finished file in one move. Deleting the old file
+            // first meant a failed write left no book at all.
+            try {
+                Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: Exception) {
+                Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                runCatching { temp.delete() }
             }
             val index = books.indexOfFirst { it.id == stamped.id }
             if (index >= 0) books[index] = stamped else books.add(stamped)

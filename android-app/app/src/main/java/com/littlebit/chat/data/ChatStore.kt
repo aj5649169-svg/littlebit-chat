@@ -145,14 +145,23 @@ class ChatStore(
      * [foldedCount] counts the turns the summary now covers. A blank
      * [produced] leaves the previous notes untouched so a refused generation
      * never erases usable history context.
+     *
+     * Returns false when the chat was deleted while the summary was being
+     * generated. In that case nothing is written: upserting would resurrect the
+     * deleted chat, and touching [session] would leave a detached session that
+     * disagrees with SQLite. On success the in-memory session and the row are
+     * updated together.
      */
     @Synchronized
-    fun setSummary(session: ChatSession, produced: String, foldedCount: Int) {
+    fun setSummary(session: ChatSession, produced: String, foldedCount: Int): Boolean {
+        if (sessions.none { it.id == session.id } || !dao.hasChat(session.id)) return false
         val merged = ChatSummary.mergeSummary(session.summaryText.orEmpty(), produced).trim()
-        session.summaryText = merged.ifBlank { null }
-        session.summarizedUntilOrdinal =
-            if (merged.isBlank()) ChatSummary.NO_SUMMARY else foldedCount.coerceAtLeast(0)
-        dao.upsertChat(recordOf(session))
+        val stored = merged.ifBlank { null }
+        val until = if (merged.isBlank()) ChatSummary.NO_SUMMARY else foldedCount.coerceAtLeast(0)
+        dao.upsertChat(recordOf(session).copy(summaryText = stored, summarizedUntilOrdinal = until))
+        session.summaryText = stored
+        session.summarizedUntilOrdinal = until
+        return true
     }
 
     /** Stores a recoverable streaming draft for the currently loaded message range. */

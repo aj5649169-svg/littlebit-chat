@@ -97,7 +97,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = snapshotOf(emptyList(), "", false, null),
+            // A static default snapshot: the previous `snapshotOf(...)` call read
+            // `streamActive` and other `by mutableStateOf` delegates before they
+            // were initialized, which crashed the app on every launch.
+            initialValue = ChatUiState.Initial,
         )
 
     /** Routes one [ChatAction] to the existing behaviour. */
@@ -130,7 +133,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             ChatAction.ReloadLastModel -> reloadLastModel()
             is ChatAction.QuickSwitchModel -> loadModelFromUri(android.net.Uri.parse(action.uri))
             ChatAction.DismissUnloadBanner -> Unit
-            is ChatAction.ImportSharedText -> input = action.text
+            is ChatAction.ImportSharedText -> acceptSharedText(action.text)
             is ChatAction.ImportChatJson -> importChat(action.text)
             is ChatAction.ImportSillyTavern -> importSillyTavern(action.text)
             is ChatAction.ImportOpenAi -> importOpenAiConversations(action.text)
@@ -284,6 +287,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var studioNativeLoaded by mutableStateOf(false)
         private set
 
+    /**
+     * True while a rolling summary is generated.
+     *
+     * It is part of [busy], so the chat cannot be deleted or replaced under a
+     * summary that is about to be persisted. Declared before `init` runs.
+     */
+    private var summarizing by mutableStateOf(false)
+
     /** Persisted Image Studio state: navigating back never wipes the prompt or kills an active run. */
     val studioState = StudioState()
 
@@ -352,7 +363,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     var ramWarning by mutableStateOf<RamWarning?>(null)
         private set
-    val busy get() = studioBusy || isGenerating || benchmarking || loadProgress >= 0f || ramWarning != null
+    val busy get() = studioBusy || summarizing || isGenerating || benchmarking || loadProgress >= 0f || ramWarning != null
     private var cacheSession: String? = null
     private var cacheSystem: String? = null
     val sortedSessions get() = sessions.sortedWith(compareByDescending<ChatSession> { it.pinned }.thenByDescending { it.updatedAt })
@@ -402,9 +413,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         )
         if (extracted !is SharedIntents.Result.Text) return
         val text = extracted.text.take(SharedIntents.MAX_CHARS).takeIf { it.isNotBlank() } ?: return
-        // A selection the user just made replaces the leftover draft.
-        if (SharedIntents.shouldReplaceDraft(extracted.action)) input = text
+        // Staged only. The composer keeps whatever the user was typing until
+        // the confirmation dialog is answered; the intent itself is consumed by
+        // the activity, so a repeated delivery cannot overwrite newly typed text.
         sharedText = text
+    }
+
+    /**
+     * Applies a confirmed share / select-text payload.
+     *
+     * The active draft is merged, never replaced, so confirming a share can not
+     * silently drop text the user already typed.
+     */
+    fun acceptSharedText(text: String) {
+        val merged = SharedIntents.mergeDraft(input, text)
+        sharedText = null
+        if (merged != input) onInputChange(merged)
     }
     private var backgroundJob: Job? = null
     fun foregrounded() { backgroundJob?.cancel() }
@@ -485,27 +509,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private var prewarmJob: Job? = null
 
     private val engineMutex = Mutex()
-
-    init {
-        store.load()
-        store.lastError?.let { chatError = it }
-        val restored = store.sessions.firstOrNull()
-        if (restored != null) activate(restored) else if (!store.oversized) createChat()
-        refreshLocalModels()
-        val (loadedAssistants, active) = assistantStore.load(settings.persona, settings.systemPrompt, settings.customPrompt)
-        assistants = loadedAssistants
-        activeAssistantId = active
-        notes = notesStore.load()
-        lorebookStore.load()
-        if (active != null) applyAssistant(loadedAssistants.firstOrNull { it.id == active }, persist = false)
-        if (cloudClient.supported) cloudMode = settings.cloudMode
-        refreshKvCacheSize()
-        // A 6 GB-class phone keeps the safe 2K window on first launch. An explicit
-        // user choice is never overwritten.
-        if (!settings.contextSizeChosen && RamBudgetEstimator.isSmallDevice(ramInfo().first)) {
-            settings.contextSize = 2048
-        }
-    }
 
     // ------------------------------------------------------------ RAM guard
 
@@ -1329,6 +1332,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (turns.isEmpty()) return
         val prompt = ChatSummary.buildSummaryPrompt(session.summaryText.orEmpty(), turns)
         if (prompt.isBlank()) return
+        // The chat stays busy until the fold is persisted or abandoned, so it
+        // cannot be deleted while the write is in flight.
+        summarizing = true
         viewModelScope.launch(inference) {
             try {
                 engineMutex.withLock {
@@ -1341,15 +1347,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         if (produced.length < ChatSummary.MAX_SUMMARY_CHARS) produced.append(piece)
                     }
                     if (result.status >= 0 && produced.isNotBlank()) {
-                        store.setSummary(session, produced.toString(), turns.size)
-                        // The summary is now part of the system prompt.
-                        cacheSession = null
-                        invalidateDraft()
+                        // A chat deleted mid-summary is not resurrected: the
+                        // store refuses the write and the in-memory session is
+                        // left untouched.
+                        if (store.setSummary(session, produced.toString(), turns.size)) {
+                            // The summary is now part of the system prompt.
+                            cacheSession = null
+                            invalidateDraft()
+                        }
                     }
                 }
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 // A refused or failed summary must never break the chat.
+            } finally {
+                summarizing = false
             }
         }
     }
@@ -2384,6 +2396,31 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 streamActive = false
                 isGenerating = false
             }
+        }
+    }
+
+    // Deliberately the LAST thing in the class body: property initializers run in
+    // source order, and this block reaches into `busy`, `input`, `currentMessages`
+    // and other snapshot state through `createChat()`/`activate()`. Running it
+    // before those delegates existed threw an NPE during ViewModel construction.
+    init {
+        store.load()
+        store.lastError?.let { chatError = it }
+        val restored = store.sessions.firstOrNull()
+        if (restored != null) activate(restored) else if (!store.oversized) createChat()
+        refreshLocalModels()
+        val (loadedAssistants, active) = assistantStore.load(settings.persona, settings.systemPrompt, settings.customPrompt)
+        assistants = loadedAssistants
+        activeAssistantId = active
+        notes = notesStore.load()
+        lorebookStore.load()
+        if (active != null) applyAssistant(loadedAssistants.firstOrNull { it.id == active }, persist = false)
+        if (cloudClient.supported) cloudMode = settings.cloudMode
+        refreshKvCacheSize()
+        // A 6 GB-class phone keeps the safe 2K window on first launch. An explicit
+        // user choice is never overwritten.
+        if (!settings.contextSizeChosen && RamBudgetEstimator.isSmallDevice(ramInfo().first)) {
+            settings.contextSize = 2048
         }
     }
 

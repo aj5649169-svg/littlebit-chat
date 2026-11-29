@@ -140,6 +140,22 @@ class MarkdownParseTest {
     }
 
     @Test
+    fun `parseStream memoizes a custom renderer's stable blocks`() {
+        val memo = HashMap<String, List<String>>()
+        val parsed = mutableListOf<String>()
+        val parser: (String) -> List<String> = { text ->
+            parsed.add(text)
+            listOf(text)
+        }
+        MarkdownParser.parseStream("stable\n\ntail", memo, parser)
+        val firstPass = parsed.toList()
+        MarkdownParser.parseStream("stable\n\ntail", memo, parser)
+        // Only the tail is reparsed; the finished prefix comes from the memo.
+        assertEquals(firstPass + "tail", parsed)
+        assertEquals(listOf("stable"), memo.keys.toList())
+    }
+
+    @Test
     fun `parseStream does not rewrite already committed blocks`() {
         val memo = HashMap<String, List<Block>>()
         val early = MarkdownParser.parseStream("alpha\n\nbeta", memo)

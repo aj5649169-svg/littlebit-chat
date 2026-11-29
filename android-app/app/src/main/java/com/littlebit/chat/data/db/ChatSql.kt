@@ -6,6 +6,7 @@ import com.littlebit.chat.data.ReplyVariant
 import com.littlebit.chat.data.ChatSession
 import com.littlebit.chat.engine.ReplyTiming
 import com.littlebit.chat.net.JsonScan
+import java.util.UUID
 
 /**
  * SQLite schema and pure row mappings for chat history.
@@ -78,7 +79,9 @@ object ChatSql {
             pinned INTEGER NOT NULL DEFAULT 0,
             trimmed INTEGER NOT NULL DEFAULT 0,
             assistant_id TEXT NOT NULL DEFAULT '',
-            link TEXT NOT NULL DEFAULT ''
+            link TEXT NOT NULL DEFAULT '',
+            summary_text TEXT,
+            summarized_until_ordinal INTEGER NOT NULL DEFAULT -1
         )
     """.trimIndent()
 
@@ -95,6 +98,7 @@ object ChatSql {
             search_query TEXT NOT NULL DEFAULT '',
             timing_json TEXT,
             created_at INTEGER NOT NULL DEFAULT 0,
+            active_variant INTEGER NOT NULL DEFAULT 0,
             FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
         )
     """.trimIndent()
@@ -127,20 +131,63 @@ object ChatSql {
         "CREATE INDEX IF NOT EXISTS idx_variants_message_ordinal ON variants(message_id, ordinal)"
 
     /**
-     * v1 -> v2, applied in [ChatDb.onUpgrade]. Every statement is additive, so
-     * an existing history is never dropped or rewritten. SQLite ignores a
-     * duplicate column name only if the statement is not replayed, so the
-     * upgrade runs exactly once per version step and is idempotent per run.
+     * Fresh-install schema: the complete v2 shape, byte for byte what a v1
+     * database reaches through [V2_STEPS]. `onCreate` previously installed only
+     * the v1 tables, so every fresh v1.3.7/v1.3.9 install was missing the summary
+     * columns, `active_variant` and the `variants` table.
      */
-    val UPGRADE_STATEMENTS: List<String> = listOf(
-        "ALTER TABLE ${Chats.TABLE} ADD COLUMN ${Chats.SUMMARY_TEXT} TEXT",
-        // -1 mirrors [com.littlebit.chat.data.ChatSummary.NO_SUMMARY]; the schema file
-        // stays free of data-layer imports.
-        "ALTER TABLE ${Chats.TABLE} ADD COLUMN ${Chats.SUMMARIZED_UNTIL} INTEGER NOT NULL DEFAULT -1",
-        "ALTER TABLE ${Messages.TABLE} ADD COLUMN ${Messages.ACTIVE_VARIANT} INTEGER NOT NULL DEFAULT 0",
+    val CREATE_STATEMENTS: List<String> = listOf(
+        CREATE_CHATS,
+        CREATE_MESSAGES,
+        CREATE_SOURCES,
+        CREATE_MESSAGES_INDEX,
         CREATE_VARIANTS,
         CREATE_VARIANTS_INDEX,
     )
+
+    /** One v1 -> v2 upgrade step. */
+    sealed interface Step {
+        /** `ALTER TABLE ... ADD COLUMN`; skipped when the column already exists. */
+        data class AddColumn(val table: String, val column: String, val sql: String) : Step
+        /** DDL that is already idempotent (`CREATE ... IF NOT EXISTS`). */
+        data class Raw(val sql: String) : Step
+    }
+
+    /**
+     * v1 -> v2, applied in [ChatDb.onUpgrade]. Every step is additive, so an
+     * existing history is never dropped or rewritten. Column steps are guarded
+     * by a `PRAGMA table_info` check, so replaying a partially applied upgrade
+     * cannot fail with a duplicate column.
+     */
+    val V2_STEPS: List<Step> = listOf(
+        Step.AddColumn(
+            table = Chats.TABLE,
+            column = Chats.SUMMARY_TEXT,
+            sql = "ALTER TABLE ${Chats.TABLE} ADD COLUMN ${Chats.SUMMARY_TEXT} TEXT",
+        ),
+        // -1 mirrors [com.littlebit.chat.data.ChatSummary.NO_SUMMARY]; the schema file
+        // stays free of data-layer imports.
+        Step.AddColumn(
+            table = Chats.TABLE,
+            column = Chats.SUMMARIZED_UNTIL,
+            sql = "ALTER TABLE ${Chats.TABLE} ADD COLUMN ${Chats.SUMMARIZED_UNTIL} INTEGER NOT NULL DEFAULT -1",
+        ),
+        Step.AddColumn(
+            table = Messages.TABLE,
+            column = Messages.ACTIVE_VARIANT,
+            sql = "ALTER TABLE ${Messages.TABLE} ADD COLUMN ${Messages.ACTIVE_VARIANT} INTEGER NOT NULL DEFAULT 0",
+        ),
+        Step.Raw(CREATE_VARIANTS),
+        Step.Raw(CREATE_VARIANTS_INDEX),
+    )
+
+    /** Flat view of [V2_STEPS] for tests and migration tooling. */
+    val UPGRADE_STATEMENTS: List<String> = V2_STEPS.map { step ->
+        when (step) {
+            is Step.AddColumn -> step.sql
+            is Step.Raw -> step.sql
+        }
+    }
 
     val SELECT_CHATS = """
         SELECT id, title, created_at, updated_at, pinned, trimmed, assistant_id, link,
@@ -207,6 +254,19 @@ object ChatSql {
 
     fun messageId(chatId: String, ordinal: Int): String = "$chatId#$ordinal"
 
+    /**
+     * Stored id for a message row.
+     *
+     * A message's own UUID is kept unless it is already taken. `messages.id` is
+     * a global primary key, so forking a chat or importing the same document
+     * twice must give the copy a fresh identity instead of colliding.
+     */
+    fun storedMessageId(
+        preferredId: String,
+        takenIds: Set<String>,
+        fresh: () -> String = { UUID.randomUUID().toString() },
+    ): String = if (preferredId.isNotBlank() && preferredId !in takenIds) preferredId else fresh()
+
     fun timingJson(timing: ReplyTiming?): String? {
         if (timing == null) return null
         return buildString {
@@ -259,7 +319,7 @@ object ChatSql {
         message: ChatMessage,
         chatId: String,
         ordinal: Int,
-        id: String = messageId(chatId, ordinal),
+        id: String = message.id.ifBlank { messageId(chatId, ordinal) },
         createdAt: Long = message.createdAt,
     ): MessageRecord = MessageRecord(
         id = id,
@@ -290,6 +350,26 @@ object ChatSql {
                 createdAt = variant.createdAt,
             )
         }
+
+    /**
+     * Every persisted chat column, including the v2 summary pair.
+     *
+     * [ChatDao.upsertChat] writes exactly these values, so a summary stored by
+     * [com.littlebit.chat.data.ChatStore.setSummary] survives a restart. Null
+     * means SQL NULL.
+     */
+    fun chatColumns(chat: ChatRecord): LinkedHashMap<String, Any?> = linkedMapOf<String, Any?>(
+        Chats.ID to chat.id,
+        Chats.TITLE to chat.title,
+        Chats.CREATED_AT to chat.createdAt,
+        Chats.UPDATED_AT to chat.updatedAt,
+        Chats.PINNED to chat.pinned,
+        Chats.TRIMMED to chat.trimmed,
+        Chats.ASSISTANT_ID to chat.assistantId,
+        Chats.LINK to chat.link,
+        Chats.SUMMARY_TEXT to chat.summaryText?.takeIf { it.isNotBlank() },
+        Chats.SUMMARIZED_UNTIL to chat.summarizedUntilOrdinal,
+    )
 
     fun fromChatSession(session: ChatSession): ChatRecord = ChatRecord(
         id = session.id,

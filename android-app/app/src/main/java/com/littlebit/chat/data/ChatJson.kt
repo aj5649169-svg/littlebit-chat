@@ -89,7 +89,10 @@ object ChatJson {
                 if (index > 0) out.append(',')
                 writeVariant(out, variant)
             }
-            out.append("]")
+            // The closing bracket already ends the array; appending `","` here
+            // produced `],,"activeVariant"`, which made every swiped export
+            // malformed JSON.
+            out.append(']')
             out.append(",\"activeVariant\":").append(message.activeVariant.toString())
         }
         out.append('}')

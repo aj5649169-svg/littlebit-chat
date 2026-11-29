@@ -173,15 +173,29 @@ object MarkdownParser {
      * The finished blocks are keyed by their source text, so a growing stream
      * only re-parses the tail that [splitStablePrefix] hands back.
      */
-    fun parseStream(markdown: String, memo: MutableMap<String, List<Block>>): List<Block> {
+    fun parseStream(markdown: String, memo: MutableMap<String, List<Block>>): List<Block> =
+        parseStream(markdown, memo) { parse(it) }
+
+    /**
+     * [parseStream] for a caller that renders its own block type.
+     *
+     * Only the growing tail is re-parsed: the stable prefix is parsed once per
+     * distinct value and then reused from [memo]. Streaming UI code uses this so
+     * the renderer keeps its richer block set (tables, math) while finished
+     * blocks are never handed to [parse] again.
+     */
+    fun <T> parseStream(
+        markdown: String,
+        memo: MutableMap<String, List<T>>,
+        parse: (String) -> List<T>,
+    ): List<T> {
         val (stable, tail) = splitStablePrefix(markdown)
-        if (stable.isEmpty()) return parse(tail)
-        val cached = memo[stable]
-        if (cached != null) return cached + parse(tail)
-        val parsed = parse(stable)
-        if (memo.size > MAX_MEMO) memo.clear()
-        memo[stable] = parsed
-        return parsed + parse(tail)
+        if (stable.isEmpty()) return if (tail.isEmpty()) emptyList() else parse(tail)
+        val parsed = memo[stable] ?: parse(stable).also {
+            if (memo.size > MAX_MEMO) memo.clear()
+            memo[stable] = it
+        }
+        return if (tail.isEmpty()) parsed else parsed + parse(tail)
     }
 
     /** Bounded cache size keeps the memo from growing without limit. */

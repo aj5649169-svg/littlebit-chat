@@ -73,6 +73,19 @@ data class ChatUiState(
 
     /** True when the newest reply carries swipes, so a switcher is worth drawing. */
     val swipesVisible: Boolean get() = messages.lastOrNull()?.hasSwipes == true
+
+    companion object {
+        /**
+         * Static launch snapshot.
+         *
+         * It is built from the data-class defaults alone, so constructing it
+         * reads no `ChatViewModel` delegate. [com.littlebit.chat.ui.ChatViewModel]
+         * uses it as the `stateIn` initial value: an eagerly captured snapshot
+         * read `streamActive` before that delegate existed and crashed the app
+         * on launch.
+         */
+        val Initial = ChatUiState()
+    }
 }
 
 /** Everything the UI can ask the app to do. */

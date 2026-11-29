@@ -51,6 +51,22 @@ object SharedIntents {
     fun shouldReplaceDraft(action: String?, readOnly: Boolean = false): Boolean =
         action == IntentActions.PROCESS_TEXT || action == IntentActions.SEND || readOnly
 
+    /**
+     * Composes a confirmed share / select-text payload with the active draft.
+     *
+     * The composer is never wiped: an incoming selection is appended to what the
+     * user already typed, and a repeated delivery of text that is already at the
+     * end of the draft is a no-op.
+     */
+    fun mergeDraft(draft: String, incoming: String): String {
+        val existing = draft.trimEnd()
+        val addition = incoming.trim()
+        if (existing.isBlank()) return addition
+        if (addition.isBlank()) return draft
+        if (existing.endsWith(addition)) return draft
+        return existing + "\n" + addition
+    }
+
     object IntentActions {
         const val SEND = "android.intent.action.SEND"
         const val SEND_MULTIPLE = "android.intent.action.SEND_MULTIPLE"

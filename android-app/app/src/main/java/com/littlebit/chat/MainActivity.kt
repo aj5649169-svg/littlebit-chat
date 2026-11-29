@@ -99,12 +99,27 @@ class MainActivity : ComponentActivity() {
         // The activity is already running: replacing the stored intent first
         // keeps a later restart from replaying an older selection.
         setIntent(intent)
-        chat.receiveText(intent)
+        stageSharedText(intent)
     }
+
+    /**
+     * Hands incoming share / select-text to the ViewModel, then consumes it.
+     *
+     * The payload is staged for confirmation rather than written into the
+     * composer, and removing the extras means a repeated delivery of the same
+     * intent cannot overwrite text typed after the first one.
+     */
+    private fun stageSharedText(intent: android.content.Intent?) {
+        if (intent == null) return
+        chat.receiveText(intent)
+        intent.removeExtra(android.content.Intent.EXTRA_TEXT)
+        intent.removeExtra(android.content.Intent.EXTRA_PROCESS_TEXT)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         installCrashLogHandler()
-        if (savedInstanceState == null) chat.receiveText(intent)
+        if (savedInstanceState == null) stageSharedText(intent)
         val permission = android.Manifest.permission.POST_NOTIFICATIONS
         val prefs = getSharedPreferences("notifications", MODE_PRIVATE)
         if (android.os.Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("asked", false) &&
@@ -157,7 +172,8 @@ private fun RootScaffold(vm: ChatViewModel = viewModel()) {
                 for (task in listOf("Summarize", "Explain", "Fix grammar", "Send as-is")) {
                     androidx.compose.material3.TextButton(enabled = !vm.busy, onClick = {
                         screen = AppScreen.CHAT
-                        vm.onInputChange(if (task == "Send as-is") shared else "$task:\n$shared")
+                        // Merged with the active draft, never written over it.
+                        vm.acceptSharedText(if (task == "Send as-is") shared else "$task:\n$shared")
                         vm.dismissShared()
                     }) { Text(task) }
                 }

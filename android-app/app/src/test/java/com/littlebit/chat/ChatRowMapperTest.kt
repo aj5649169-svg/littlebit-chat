@@ -23,8 +23,9 @@ class ChatRowMapperTest {
             sources = listOf("https://one.example", "https://two.example"),
             searchQuery = "query",
             createdAt = 1_700_000_000_000L,
-            // The row id is the stored identity, so the round trip is exact.
-            id = ChatSql.messageId("chat-a", 7),
+            // A non-derived id: the fixture must fail if the mapper replaces a
+            // message's own UUID with `chatId#ordinal`.
+            id = "3f0c8b1e-6a42-4d1f-9a7e-8e5b2c9d0a11",
         )
 
         val row = ChatSql.toMessageRecord(original, chatId = "chat-a", ordinal = 7)
@@ -33,8 +34,23 @@ class ChatRowMapperTest {
         assertEquals(original, restored)
         assertEquals("chat-a", row.chatId)
         assertEquals(7, row.ordinal)
-        assertEquals(ChatSql.messageId("chat-a", 7), row.id)
+        assertEquals("3f0c8b1e-6a42-4d1f-9a7e-8e5b2c9d0a11", row.id)
         assertEquals(listOf("https://one.example", "https://two.example"), restored.sources)
+    }
+
+    @Test fun `a message keeps its own id when its ordinal changes`() {
+        val message = ChatMessage("assistant", "stored", id = "uuid-7")
+        val first = ChatSql.toMessageRecord(message, chatId = "chat-a", ordinal = 3)
+        val moved = ChatSql.toMessageRecord(message, chatId = "chat-a", ordinal = 9)
+
+        assertEquals("uuid-7", first.id)
+        assertEquals("uuid-7", moved.id)
+        assertEquals("uuid-7", ChatSql.toChatMessage(moved).id)
+    }
+
+    @Test fun `a blank id still falls back to the chat ordinal`() {
+        val row = ChatSql.toMessageRecord(ChatMessage("user", "hi", id = ""), chatId = "chat-a", ordinal = 4)
+        assertEquals(ChatSql.messageId("chat-a", 4), row.id)
     }
 
     @Test fun `missing timing maps to null instead of a partial timing`() {

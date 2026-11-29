@@ -25,6 +25,23 @@ class ChatUiStateTest {
     }
 
     @Test
+    fun `the launch snapshot is static and safe`() {
+        // ChatViewModel used to build this value by reading `streamActive` and
+        // friends while the ViewModel was still being constructed, which threw
+        // before the first frame. The initial value must now be data only.
+        val initial = ChatUiState.Initial
+        assertEquals(ChatUiState(), initial)
+        assertFalse(initial.streaming)
+        assertEquals("", initial.stream)
+        assertFalse(initial.isPrefilling)
+        assertFalse(initial.modelLoaded)
+        assertTrue(initial.messages.isEmpty())
+        assertEquals(-1, initial.summarizedUntil)
+        // A second read never mutates the shared launch value.
+        assertEquals(initial, ChatUiState())
+    }
+
+    @Test
     fun `context fraction is clamped and zero without capacity`() {
         assertEquals(0f, ChatUiState(contextCapacity = 0, usedTokens = 500).contextFraction, 0f)
         assertEquals(0.9f, ChatUiState(usedTokens = 900, contextCapacity = 1000).contextFraction, 1e-6f)
