@@ -26,6 +26,9 @@ class SettingsStore(context: Context) {
             "Answer general knowledge, coding, math, and creative questions directly using your training knowledge. " +
                 "Only mention that you are offline if the user specifically asks for live, real-time data " +
                 "(such as today's weather, live scores, or breaking news)."
+        /** Warm luminous amber is the first impression; other swatches stay available. */
+        const val DEFAULT_ACCENT = "Amber"
+
         const val DEFAULT_SYSTEM_PROMPT =
             "You are LittleBit Chat, a helpful on-device AI assistant. Be concise and accurate. $OFFLINE"
 
@@ -151,7 +154,7 @@ class SettingsStore(context: Context) {
         set(value) { samplerConfig = samplerConfig.copy(minP = value / 100.0) }
     var maxTokens by number("max_tokens", 1024)
     var theme by label("appearance_mode", "System")
-    var accent by label("appearance_accent", "Emerald")
+    var accent by label("appearance_accent", DEFAULT_ACCENT)
     var font by number("chat_font_sp", 15)
     var haptics by flag("chat_haptics", true)
     var calculator by flag("plugin_calc", true)

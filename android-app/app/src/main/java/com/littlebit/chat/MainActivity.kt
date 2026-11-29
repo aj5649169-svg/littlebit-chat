@@ -136,7 +136,17 @@ class MainActivity : ComponentActivity() {
             }
             LittleBitTheme(vm.settings) {
                 Surface(modifier = Modifier.fillMaxSize()) {
+                    // The opening mark is a cold-launch moment only: a rotation
+                    // restores the flag and goes straight to Chat.
+                    val launchSplash = androidx.compose.runtime.saveable.rememberSaveable {
+                        androidx.compose.runtime.mutableStateOf(savedInstanceState == null)
+                    }
                     RootScaffold(vm)
+                    if (launchSplash.value) {
+                        com.littlebit.chat.ui.LaunchSplashOverlay(
+                            onFinished = { launchSplash.value = false },
+                        )
+                    }
                 }
             }
         }

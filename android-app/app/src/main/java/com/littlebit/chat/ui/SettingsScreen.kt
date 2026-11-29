@@ -12,7 +12,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -68,6 +72,10 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val settings = vm.settings
     var advanced by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    // Settings is a hub of focused sub-pages, never one endless scroll wall.
+    var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val inPage: (String) -> Boolean = { id -> page == id }
+    val pageTitle = SettingsSearch.byId(page)?.title ?: "Settings"
     val crashFile = remember { File(context.filesDir, "last_crash.txt") }
     var crashLog by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
@@ -104,9 +112,9 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Settings") },
+                title = { Text(pageTitle) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { if (page != null) page = null else onBack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -120,8 +128,11 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 .padding(horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item(key = "ram") { RamBanner(totalRam, availRam) }
-            if (crashLog != null) {
+            if (page == null) {
+                item(key = "settings-hub") { SettingsHub(onOpen = { page = it }) }
+            }
+            if (inPage("model")) item(key = "ram") { RamBanner(totalRam, availRam) }
+            if (inPage("privacy") && crashLog != null) {
                 item(key = "last-crash-log") {
                     Card(
                         shape = RoundedCornerShape(16.dp),
@@ -165,7 +176,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     }
                 }
             }
-            item(key = "privacy") {
+            if (inPage("privacy")) item(key = "privacy") {
                 SettingPanel("Privacy & permissions") {
                     val requested = remember {
                         runCatching {
@@ -193,7 +204,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     )
                 }
             }
-            item(key = "history-import") {
+            if (inPage("storage")) item(key = "history-import") {
                 var importStatus by remember { mutableStateOf<String?>(null) }
                 val scope = androidx.compose.runtime.rememberCoroutineScope()
                 val picker = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -237,7 +248,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     }
                 }
             }
-            item { SettingPanel("Backend & Model") {
+            if (inPage("model")) item { SettingPanel("Backend & Model") {
                     SliderRow(
                         label = "CPU Threads",
                         value = threads,
@@ -315,10 +326,10 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     }
                 }
             } }
-            if (vm.isLoaded && reloadNeeded) item { SettingPanel("Engine settings changed") {
+            if (inPage("model") && vm.isLoaded && reloadNeeded) item { SettingPanel("Engine settings changed") {
                 TextButton(enabled = !vm.busy, onClick = vm::reloadLastModel) { Text("Reload now") }
             } }
-            item { SettingPanel("Background behavior") {
+            if (inPage("model")) item { SettingPanel("Background behavior") {
                 Choices("Thinking budget", listOf("Off","256","512","1024","Unlimited"), settings.thinkingBudget) { settings.thinkingBudget = it; vm.invalidateDraft() }
                 SwitchRow("Generation notification", "Show speed and Stop during replies", settings.notifyGeneration) { settings.notifyGeneration = it }
                 SwitchRow(
@@ -351,15 +362,15 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     checked = settings.ramSafetyWarnings,
                 ) { settings.ramSafetyWarnings = it }
             } }
-            item { SettingPanel("Chat display") {
+            if (inPage("appearance")) item { SettingPanel("Chat display") {
                 SwitchRow(
                     title = "Show context usage bar",
                     subtitle = "Context used / max under the composer",
                     checked = settings.showContextBar,
                 ) { settings.showContextBar = it }
             } }
-            if (vm.cloudSupported) item { SettingPanel("Cloud API · Standard edition") { CloudSettings(vm) } }
-            item { SettingPanel("Appearance") {
+            if (inPage("model") && vm.cloudSupported) item { SettingPanel("Cloud API · Standard edition") { CloudSettings(vm) } }
+            if (inPage("appearance")) item { SettingPanel("Appearance") {
                     Choices("Theme", listOf("System","Dark","Light","AMOLED Pure Black"), settings.theme) { settings.theme = it }
                     Choices("Accent", listOf("Emerald","Ocean Blue","Violet","Amber","Rose"), settings.accent) { settings.accent = it }
                     Choices("Chat text", listOf("Compact 13sp","Normal 15sp","Large 17sp"),
@@ -369,7 +380,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     SwitchRow("Haptics", "Feedback on chat actions", settings.haptics) { settings.haptics = it }
                     Choices("Performance caption", listOf("Off", "Minimal", "Detailed"), settings.captionMode) { settings.captionMode = it }
             } }
-            item { SettingPanel("Persona & Prompt") {
+            if (inPage("prompt")) item { SettingPanel("Persona & Prompt") {
                 val presets = mapOf("Concise" to SettingsStore.DEFAULT_SYSTEM_PROMPT,
                     "Coder" to "Write correct code. Explain choices briefly.",
                     "Study Tutor" to "Teach step by step, with examples and checks for understanding.",
@@ -435,7 +446,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 }
             }
             }
-            if (vm.isLoaded || settings.benchmarkHistory != "[]") item {
+            if (inPage("model") && (vm.isLoaded || settings.benchmarkHistory != "[]")) item {
                 Card { Column(Modifier.padding(14.dp)) {
                     Text("Quick benchmark", style = MaterialTheme.typography.titleMedium)
                     Text("Runs a fixed Fast prompt on the loaded backend. Reload with the other backend to compare.",
@@ -456,10 +467,10 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall)
                 } }
             }
-            item(key = "features-header") {
+            if (inPage("model")) item(key = "features-header") {
                 Text("Features", style = MaterialTheme.typography.titleMedium)
             }
-            item(key = "instant") {
+            if (inPage("model")) item(key = "instant") {
                 SwitchRow(
                     title = "Instant Reply (Background Pre-Warm)",
                     subtitle = "Drafts your reply while you type — shows a “Pre-warming…” dot in the chat bar.",
@@ -467,7 +478,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     onCheckedChange = vm::updateInstantReply,
                 )
             }
-            item(key = "fastmode") {
+            if (inPage("model")) item(key = "fastmode") {
                 SwitchRow(
                     title = "Fast Mode by default",
                     subtitle = "Skip the reasoning chain (/no_think) — faster answers, less heat.",
@@ -475,13 +486,13 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     onCheckedChange = vm::updateFastMode,
                 )
             }
-            item {
+            if (inPage("prompt")) item {
                 androidx.compose.material3.OutlinedCard(modifier = Modifier.fillMaxWidth()) { TextButton(onClick = { advanced = !advanced }) {
                     Text(if (advanced) "Advanced Sampling & Engine  ▴" else "Advanced Sampling & Engine  ▾")
                 }
                 }
             }
-            if (advanced) {
+            if (inPage("prompt") && advanced) {
                 item { TextButton(onClick = {
                     settings.batch = 512; settings.flash = true
                     settings.maxTokens = 1024; reloadNeeded = true
@@ -508,6 +519,58 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
             }
             item(key = "footer") { Spacer(Modifier.height(16.dp)) }
         }
+    }
+}
+
+/**
+ * The settings landing view: five category cards and a working search, so a
+ * setting is one tap away instead of buried at the bottom of a long scroll.
+ */
+@Composable
+private fun SettingsHub(onOpen: (String) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val needle = query.trim()
+    val shown = SettingsSearch.matching(needle)
+    Column(Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Search settings") },
+        )
+        Spacer(Modifier.height(12.dp))
+        if (shown.isEmpty()) {
+            Text(
+                "No settings match \"$needle\".",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 12.dp),
+            )
+        }
+        shown.forEach { category ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable { onOpen(category.id) }
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp))
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+            ) {
+                Text(category.title, style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    category.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
     }
 }
 

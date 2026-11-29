@@ -3,12 +3,73 @@ package com.littlebit.chat.ui.theme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
 import com.littlebit.chat.data.SettingsStore
 
 val LocalHapticsEnabled = compositionLocalOf { true }
+
+/** True when motion would delay or disturb the user; every animated surface checks it. */
+val LocalReduceMotion = compositionLocalOf { false }
+
+/**
+ * LittleBit "Obsidian-Amber" tokens.
+ *
+ * A dark-first, warm-lit palette: one amber accent doing real work on calm
+ * layered surfaces. Screens read these through [MaterialTheme.colorScheme], so
+ * the swatches and the AMOLED option re-tint everything together.
+ */
+object ObsidianAmber {
+    /** Canvas behind everything; AMOLED swaps in pure black. */
+    val canvasDark = Color(0xFF0B0C10)
+    val canvasAmoled = Color(0xFF000000)
+    val cardDark = Color(0xFF14161D)
+    val pillDark = Color(0xFF1B1E28)
+    val cardAmoled = Color(0xFF0E0E11)
+    val pillAmoled = Color(0xFF17171C)
+
+    /** Hairline outlines replace shadows on cards and floating pills. */
+    val hairline = Color.White.copy(alpha = 0.06f)
+    val pillHighlight = Color.White.copy(alpha = 0.08f)
+
+    val primary = Color(0xFFF59E0B)
+    val glow = Color(0xFFFBBF24)
+    val onAccent = Color(0xFF111216)
+
+    val textPrimary = Color(0xFFF3F4F6)
+    val textSecondary = Color(0xFF9CA3AF)
+    val textMuted = Color(0xFF6B7280)
+
+    val success = Color(0xFF34D399)
+    val warning = Color(0xFFFBBF24)
+    val error = Color(0xFFF87171)
+
+    /** Warm light counterpart: never a pure-white canvas. */
+    val canvasLight = Color(0xFFFAF9F6)
+    val cardLight = Color(0xFFFFFFFF)
+    val pillLight = Color(0xFFF3F1EC)
+    val hairlineLight = Color(0xFFE7E5E4)
+    val accentLight = Color(0xFFD97706)
+    val textPrimaryLight = Color(0xFF1C1D22)
+    val textSecondaryLight = Color(0xFF5F6368)
+}
+
+/** One accent swatch: the dark tone, its luminous glow and the light-theme tone. */
+private data class AccentSwatch(val dark: Color, val glow: Color, val light: Color)
+
+/**
+ * Amber is the first impression; the other swatches stay available and re-tint
+ * the logo, glow and active-row highlight together.
+ */
+private fun swatchFor(name: String): AccentSwatch = when (name) {
+    "Emerald" -> AccentSwatch(Color(0xFF34D399), Color(0xFF6EE7B7), Color(0xFF047857))
+    "Ocean Blue" -> AccentSwatch(Color(0xFF6366F1), Color(0xFF818CF8), Color(0xFF4338CA))
+    "Violet" -> AccentSwatch(Color(0xFFA78BFA), Color(0xFFC4B5FD), Color(0xFF6D28D9))
+    "Rose" -> AccentSwatch(Color(0xFFFB7185), Color(0xFFFDA4AF), Color(0xFFBE123C))
+    else -> AccentSwatch(ObsidianAmber.primary, ObsidianAmber.glow, ObsidianAmber.accentLight)
+}
 
 @Composable
 fun LittleBitTheme(settings: SettingsStore, content: @Composable () -> Unit) {
@@ -17,34 +78,75 @@ fun LittleBitTheme(settings: SettingsStore, content: @Composable () -> Unit) {
         "Light" -> false
         else -> true
     }
-    val accents = when (settings.accent) {
-        "Ocean Blue" -> 0xFF84CAFF to 0xFF005E98
-        "Violet" -> 0xFFD3B5FF to 0xFF684397
-        "Amber" -> 0xFFFFBD54 to 0xFF825100
-        "Rose" -> 0xFFFFB1C5 to 0xFFA02D54
-        else -> 0xFF63DEB3 to 0xFF006B51
-    }
-    val base = if (dark) darkColorScheme() else lightColorScheme()
     val black = settings.theme == "AMOLED Pure Black"
-    val accent = Color(if (dark) accents.first else accents.second)
-    val paper = when { black -> Color.Black; dark -> Color(0xFF0F1115); else -> Color(0xFFF8F9FA) }
-    val card = when { black -> Color(0xFF0E0E11); dark -> Color(0xFF171A21); else -> Color.White }
-    val pill = when { black -> Color(0xFF17171C); dark -> Color(0xFF20242D); else -> Color(0xFFEEF0F3) }
-    val edge = when { black -> Color(0xFF24242B); dark -> Color(0xFF323641); else -> Color(0xFFE2E5EA) }
-    val ink = if (dark) Color(0xFFF0F0F3) else Color(0xFF21252B)
-    val muted = if (dark) Color(0xFFB9BDC7) else Color(0xFF535B66)
-    val tint = accent.copy(alpha = .14f).compositeOver(card)
-    val colors = base.copy(primary = accent, secondary = accent, tertiary = accent,
-        onPrimary = if (dark) Color.Black else Color.White,
-        primaryContainer = tint, onPrimaryContainer = ink, secondaryContainer = tint, onSecondaryContainer = ink,
-        background = paper, onBackground = ink, surface = paper, onSurface = ink, onSurfaceVariant = muted,
+    val swatch = swatchFor(settings.accent)
+    val base = if (dark) darkColorScheme() else lightColorScheme()
+    val accent = if (dark) swatch.dark else swatch.light
+    val paper = when {
+        black -> ObsidianAmber.canvasAmoled
+        dark -> ObsidianAmber.canvasDark
+        else -> ObsidianAmber.canvasLight
+    }
+    val card = when {
+        black -> ObsidianAmber.cardAmoled
+        dark -> ObsidianAmber.cardDark
+        else -> ObsidianAmber.cardLight
+    }
+    val pill = when {
+        black -> ObsidianAmber.pillAmoled
+        dark -> ObsidianAmber.pillDark
+        else -> ObsidianAmber.pillLight
+    }
+    val edge = if (dark) ObsidianAmber.hairline.compositeOver(card) else ObsidianAmber.hairlineLight
+    val ink = if (dark) ObsidianAmber.textPrimary else ObsidianAmber.textPrimaryLight
+    val muted = if (dark) ObsidianAmber.textSecondary else ObsidianAmber.textSecondaryLight
+    val tint = accent.copy(alpha = if (dark) .14f else .12f).compositeOver(card)
+    val colors = base.copy(
+        primary = accent,
+        secondary = if (dark) swatch.glow else accent,
+        tertiary = ObsidianAmber.success,
+        onPrimary = if (dark) ObsidianAmber.onAccent else Color.White,
+        primaryContainer = tint, onPrimaryContainer = ink,
+        secondaryContainer = tint, onSecondaryContainer = ink,
+        background = paper, onBackground = ink,
+        surface = paper, onSurface = ink, onSurfaceVariant = muted,
         surfaceContainerLowest = paper, surfaceContainerLow = card, surfaceContainer = card,
-        surfaceContainerHigh = card, surfaceContainerHighest = card, surfaceVariant = pill, outlineVariant = edge)
+        surfaceContainerHigh = card, surfaceContainerHighest = card,
+        surfaceVariant = pill, outlineVariant = edge,
+        outline = muted.copy(alpha = .45f),
+        error = if (dark) ObsidianAmber.error else Color(0xFFDC2626),
+    )
+    val context = LocalContext.current
+    // The system animator scale is the user's own "reduce motion" switch; treat a
+    // zero duration scale as a request for instant state changes.
+    val animatorScale = remember(context) {
+        runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            )
+        }.getOrDefault(1f)
+    }
     val typography = Typography()
-    CompositionLocalProvider(LocalHapticsEnabled provides settings.haptics) {
-        MaterialTheme(colorScheme = colors,
-            typography = typography.copy(headlineSmall = typography.headlineSmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif),
-                labelSmall = typography.labelSmall.copy(letterSpacing = .45.sp), bodyLarge = typography.bodyLarge.copy(fontSize = settings.font.sp, lineHeight = (settings.font * 1.5f).sp)),
-            content = content)
+    val body = settings.font.sp
+    CompositionLocalProvider(
+        LocalHapticsEnabled provides settings.haptics,
+        LocalReduceMotion provides (animatorScale == 0f),
+    ) {
+        MaterialTheme(
+            colorScheme = colors,
+            typography = typography.copy(
+                headlineSmall = typography.headlineSmall.copy(
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                ),
+                labelSmall = typography.labelSmall.copy(letterSpacing = .45.sp),
+                bodyLarge = typography.bodyLarge.copy(
+                    fontSize = body,
+                    lineHeight = (settings.font * 1.55f).sp,
+                ),
+            ),
+            content = content,
+        )
     }
 }
