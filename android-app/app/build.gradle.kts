@@ -7,6 +7,17 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Only hand CMake a compiler launcher when ccache is actually installed, so
+// local builds without ccache keep compiling with the NDK compiler directly.
+val ccacheOnPath = System.getenv("PATH").orEmpty()
+    .split(java.io.File.pathSeparatorChar)
+    .filter { it.isNotBlank() }
+    .any { dir ->
+        listOf("ccache", "ccache.exe").any { name ->
+            java.io.File(dir, name).let { it.isFile && it.canExecute() }
+        }
+    }
+
 android {
     namespace = "com.littlebit.chat"
     compileSdk = 35
@@ -59,6 +70,12 @@ android {
                     // survives an NDK downgrade.
                     "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
                 )
+                if (ccacheOnPath) {
+                    arguments += listOf(
+                        "-DCMAKE_C_COMPILER_LAUNCHER=ccache",
+                        "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache",
+                    )
+                }
                 val vulkanSdk = System.getenv("VULKAN_SDK")
                 val vulkanInclude = System.getenv("VULKAN_INCLUDE_DIR")
                     ?: vulkanSdk?.let { "$it/include" }
