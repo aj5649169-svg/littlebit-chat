@@ -73,4 +73,10 @@ object TokenEstimator {
             code in 0x20000..0x2FA1F
     }
 
-    private fun isCode(c: Char): Boolean = c in "{}[]()<>;:=+-*/%$#@|&!~^\\\"'_"
+    private val CODE_CHARS = charArrayOf(
+    '{', '}', '[', ']', '(', ')', '<', '>', ';', ':', '=', '+', '-', '*', '/', '%',
+    '$', '#', '@', '|', '&', '!', '~', '^', '\\', '"', '\'', '_',
+)
+
+/** Dense syntax characters that make a line estimate higher than prose. */
+private fun isCode(c: Char): Boolean = c in CODE_CHARS

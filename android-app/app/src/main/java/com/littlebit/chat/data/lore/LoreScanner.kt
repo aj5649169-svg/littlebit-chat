@@ -74,17 +74,16 @@ object LoreScanner {
 
     private fun contains(text: String, needle: String, caseSensitive: Boolean): Boolean {
         if (needle.isEmpty()) return false
-        return if (caseSensitive) text.contains(needle) else {
-            val haystack = text.lowercase()
-            val key = needle.lowercase()
-            var from = 0
-            while (true) {
-                val at = haystack.indexOf(key, from)
-                if (at < 0) return false
-                // Only whole-token hits, so "art" does not fire inside "start".
-                if (isBoundary(haystack, at, key.length)) return true
-                from = at + 1
-            }
+        if (caseSensitive) return text.contains(needle)
+        val haystack = text.lowercase()
+        val key = needle.lowercase()
+        var from = 0
+        while (true) {
+            val at = haystack.indexOf(key, from)
+            if (at < 0) return false
+            // Only whole-token hits, so "art" does not fire inside "start".
+            if (isBoundary(haystack, at, key.length)) return true
+            from = at + 1
         }
     }
 

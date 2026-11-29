@@ -2,7 +2,7 @@ package com.littlebit.chat.data.lore
 
 import com.littlebit.chat.data.ChatBudget
 import com.littlebit.chat.character.MiniJson
-import com.littlebit.chat.character.writeJsonObject
+import com.littlebit.chat.character.toJson
 
 /**
  * SillyTavern World Info entries and books.
@@ -178,6 +178,6 @@ object LorebookJson {
                 put("scan_depth", entry.scanDepth)
             }
         }
-        return StringBuilder().also { writeJsonObject(it, root) }.toString()
+        return toJson(root)
     }
 }

@@ -9,7 +9,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.littlebit.chat.data.Assistant
@@ -64,7 +64,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.snapshotFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -497,10 +496,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         assistants = loadedAssistants
         activeAssistantId = active
         notes = notesStore.load()
-        // The Author's Note is stored with the settings so it survives a restart.
-        if (settings.authorNote.isNotBlank() || settings.authorNoteDepth != authorNote.depth) {
-            setAuthorNote(settings.authorNote, settings.authorNoteDepth)
-        }
         lorebookStore.load()
         if (active != null) applyAssistant(loadedAssistants.firstOrNull { it.id == active }, persist = false)
         if (cloudClient.supported) cloudMode = settings.cloudMode
@@ -1976,8 +1971,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------- lorebooks & notes
     val lorebooks: List<Lorebook> get() = lorebookStore.books.toList()
 
-    /** Author's Note text and depth, persisted with the settings. */
-    var authorNote by mutableStateOf(AuthorNote())
+    /**
+     * Author's Note text and depth, persisted with the settings.
+     *
+     * Initialized from the settings directly: an `init` block would run before
+     * this initializer and read an unset value.
+     */
+    var authorNote by mutableStateOf(
+        AuthorNote(settings.authorNote, PromptAssembler.normalizeDepth(settings.authorNoteDepth)),
+    )
         private set
 
     fun loadLorebooks() = lorebookStore.load()
