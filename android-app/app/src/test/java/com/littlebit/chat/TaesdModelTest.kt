@@ -65,6 +65,51 @@ class TaesdModelTest {
         assertTrue(error!!.contains("decoder"))
     }
 
+    @Test fun `diffusers layout and the 9_79 mb full model are accepted`() {
+        assertNull(
+            TaesdModel.validate(
+                displayName = "diffusion_pytorch_model.safetensors",
+                bytes = 9_790_000L,
+                header = safeTensorsHeader(
+                    """{"decoder.layers.0.weight":{"dtype":"F32"},"decoder.layers.0.bias":{"dtype":"F32"},"encoder.layers.0.weight":{"dtype":"F32"}}""",
+                ),
+                headerRead = true,
+            ),
+        )
+        // The namespaced variant of the same Diffusers layout.
+        assertNull(
+            TaesdModel.validate(
+                displayName = "diffusion_pytorch_model.safetensors",
+                bytes = 9_793_292L,
+                header = safeTensorsHeader("""{"taesd.decoder.layers.1.bias":{"dtype":"F32"}}"""),
+                headerRead = true,
+            ),
+        )
+    }
+
+    @Test fun `diffusers encoder only file is still rejected`() {
+        val error = TaesdModel.validate(
+            displayName = "diffusion_pytorch_model.safetensors",
+            bytes = 9_790_000L,
+            header = safeTensorsHeader("""{"encoder.layers.0.weight":{"dtype":"F32"}}"""),
+            headerRead = true,
+        )
+        assertNotNull(error)
+        assertTrue(error!!.contains("decode"))
+    }
+
+    @Test fun `a decoder prefix inside another namespace is not a taesd decoder`() {
+        val error = TaesdModel.validate(
+            displayName = "diffusion_pytorch_model.safetensors",
+            bytes = 9_790_000L,
+            header = safeTensorsHeader(
+                """{"unet.decoder.layers.0.weight":{"dtype":"F32"},"transformer.decoder.layers.1.weight":{"dtype":"F32"}}""",
+            ),
+            headerRead = true,
+        )
+        assertNotNull(error)
+    }
+
     private fun safeTensorsHeader(json: String): ByteArray = json.toByteArray(Charsets.UTF_8)
 
     @Test fun `encoder only taesd is rejected because it cannot decode`() {

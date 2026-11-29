@@ -88,8 +88,22 @@ import com.littlebit.chat.studio.StudioHandoff
  */
 class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
+    // A Throwable that escapes a runnable on this thread reaches the process
+    // default handler and kills the app — the release `ExceptionInInitializerError`
+    // crash. Wrap the runnable so a native startup failure becomes a banner.
     private val inference = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
-        Thread(null, task, "LittleBit inference", 8L * 1024 * 1024)
+        Thread(
+            null,
+            {
+                try {
+                    task.run()
+                } catch (t: Throwable) {
+                    if (t !is CancellationException) ui { chatError = EngineInitState.describe(t) }
+                }
+            },
+            "LittleBit inference",
+            8L * 1024 * 1024,
+        )
     }.asCoroutineDispatcher()
     val diagnosticFile = File(app.filesDir, "inference-stage.txt")
     private val engine: LlamaEngine = LlamaEngine(diagnosticFile.path)
@@ -642,6 +656,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 "Vulkan stopped responding during the last reply. CPU · KleidiAI is active for this session."
         }
         isLoaded = engine.isLoaded
+        // A missing or unloadable libllama_jni.so is a device/build failure, not
+        // a crash: name it once here, and refuse further model loads below.
+        engine.initError?.let { chatError = it }
         viewModelScope.launch {
             engine.loadedFlow.collect { isLoaded = it }
         }
@@ -1087,6 +1104,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun openDocument(uri: Uri, preview: Boolean, copyApproved: Boolean = false, ramApproved: Boolean = false) {
         if (busyForLlmLoad) return
+        // Nothing can load into an engine that failed to start; surface the one
+        // line that says why instead of failing again inside nativeInit.
+        engine.initError?.let { chatError = it; return }
         // Picking a file (preview) must not disturb the Studio; an actual load
         // releases the image engine before the RAM check.
         if (!preview) freeImageEngine()
@@ -1569,10 +1589,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     if (matched == null && query.isBlank()) tryWarmKvCache(prior)
                     generateReply(prompt, matched, sources = sources.map { it.first }, warm = false, searched = query)
                 }
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 uiNow {
                     if (!appended && input.isBlank()) { input = text }
-                    chatError = e.message ?: "Generation failed"
+                    chatError = EngineInitState.readable(t)
                 }
             } finally { endTurn() }
         }
@@ -1665,11 +1686,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         appendContinuation = false,
                     )
                 }
-            } catch (e: Exception) {
-                ui { chatError = e.message ?: "Regeneration failed" }
-            } finally {
-                endTurn()
-            }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                ui { chatError = EngineInitState.readable(t) }
+            } finally { endTurn() }
         }
     }
 
@@ -1806,7 +1826,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         appendContinuation = true,
                     )
                 }
-            } catch (e: Exception) { ui { chatError = e.message } } finally { endTurn() }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                ui { chatError = EngineInitState.readable(t) }
+            } finally { endTurn() }
         }
     }
     private fun endTurn() {
@@ -2103,9 +2126,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 } else continued.copy(tokens = continued.tokens + draft.tokens,
                     timing = draft.result?.timing?.followedBy(continued.timing) ?: continued.timing)
             }
-        } } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            GenerateResult(-1, pieces, 0.0, output.toString(), e.message)
+        } } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            GenerateResult(-1, pieces, 0.0, output.toString(), EngineInitState.readable(t))
         } finally {
             if (guardArmed) VulkanCrashGuard.clear(getApplication<Application>().filesDir)
         }

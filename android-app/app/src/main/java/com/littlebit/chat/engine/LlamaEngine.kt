@@ -49,9 +49,35 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
     var isGenerating: Boolean = false
         private set
 
+    /**
+     * Null while `libllama_jni.so` and its `nativeInit()` are usable. Otherwise
+     * one short line explaining why the engine cannot start.
+     *
+     * The engine is constructed with the ViewModel, so a library that will not
+     * load must not throw here: [com.littlebit.chat.ui.ChatViewModel] shows this
+     * line once and refuses new model loads. Native startup is serialized by the
+     * JVM, so recording the failure is enough to fail fast afterwards.
+     */
+    val initError: String?
+
     init {
-        LlamaJni.nativeInit()
-        diagnosticPath?.let(LlamaJni::nativeSetDiagnosticPath)
+        var failure = LlamaJni.load()
+        if (failure == null) {
+            failure = try {
+                LlamaJni.nativeInit()
+                diagnosticPath?.let(LlamaJni::nativeSetDiagnosticPath)
+                null
+            } catch (t: Throwable) {
+                EngineInitState.describe(t)
+            }
+        }
+        initError = failure
+    }
+
+    /** One readable line instead of `UnsatisfiedLinkError` from a dead engine. */
+    private fun requireReady() {
+        val error = initError
+        if (error != null) throw IllegalStateException(error)
     }
 
     /**
@@ -67,6 +93,7 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
         flash: Boolean,
         onProgress: ((Float) -> Unit)?,
     ): ModelInfo {
+        requireReady()
         check(handle == 0L) { "A model is already loaded. Unload it first." }
         val h = LlamaJni.nativeLoadModel(path, contextSize, threads, batch, nGpuLayers, flash, onProgress?.let { ProgressCallback(it) })
         check(h != 0L) { "nativeLoadModel returned 0" }
@@ -81,14 +108,38 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
         )
     }
 
-    override fun metrics() = LlamaJni.nativeMetrics(handle)
-    override fun benchmarkContext() = LlamaEngine().also {
-        it.handle = LlamaJni.nativeBenchmarkContext(handle)
-        it._loaded.value = true
-        check(it.isLoaded) { "Could not allocate a benchmark context" }
+    override fun metrics(): DoubleArray {
+        requireReady()
+        return LlamaJni.nativeMetrics(handle)
     }
-    override fun reset() = LlamaJni.nativeReset(handle)
-    override fun promptSize(prompt: String) = LlamaJni.nativePromptSize(handle, prompt)
+
+    /**
+     * Allocates a second context on the same weights for benchmarking.
+     *
+     * The child engine is constructed (and therefore loads the library) on the
+     * inference thread; a startup failure is reported as a readable exception
+     * here instead of escaping as `ExceptionInInitializerError`.
+     */
+    override fun benchmarkContext(): LlmEngine {
+        requireReady()
+        check(handle != 0L) { "No model loaded" }
+        val bench = LlamaEngine()
+        bench.initError?.let { throw IllegalStateException(it) }
+        bench.handle = LlamaJni.nativeBenchmarkContext(handle)
+        bench._loaded.value = true
+        check(bench.isLoaded) { "Could not allocate a benchmark context" }
+        return bench
+    }
+
+    override fun reset() {
+        requireReady()
+        LlamaJni.nativeReset(handle)
+    }
+
+    override fun promptSize(prompt: String): Int {
+        requireReady()
+        return LlamaJni.nativePromptSize(handle, prompt)
+    }
 
     override fun countTokens(text: String, parseSpecial: Boolean) =
         if (handle == 0L) 0 else LlamaJni.nativeCountTokens(handle, text, parseSpecial)
@@ -107,8 +158,11 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
 
     override fun attachDraft(path: String, threads: Int, progress: (Float) -> Unit) {
         clearDraft()
+        requireReady()
+        check(handle != 0L) { "No model loaded" }
         val candidate = LlamaEngine()
         try {
+            candidate.initError?.let { throw IllegalStateException(it) }
             candidate.loadModel(path, metrics()[3].toInt(), threads, 0, 128, false, progress)
             check(LlamaJni.nativeAttachDraft(handle, candidate.handle)) { "Incompatible vocabulary or attention architecture" }
             draft = candidate
@@ -140,6 +194,7 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
 
     /** Formats the conversation with the model's own GGUF chat template. */
     @Synchronized override fun formatChat(systemPrompt: String, messages: List<Pair<String, String>>, thinking: Boolean): String {
+        requireReady()
         val h = handle
         check(h != 0L) { "No model loaded" }
         val roles = messages.map { it.first }.toTypedArray()
@@ -171,6 +226,7 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
         onToken: (String) -> Unit,
         prefill: (Int, Int) -> Unit = { _, _ -> },
     ): GenerateResult {
+        requireReady()
         check(handle != 0L) { "No model loaded" }
         isGenerating = true
         return try {
