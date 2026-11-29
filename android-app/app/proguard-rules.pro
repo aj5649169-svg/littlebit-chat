@@ -10,3 +10,7 @@
 -keepnames class com.littlebit.chat.data.ChatSession
 
 -keep class com.littlebit.chat.studio.SdNative { *; }
+
+# STAB-04: last_crash.txt must keep real file names and line numbers, so a
+# release report points at the failing frame instead of "Unknown Source".
+-keepattributes SourceFile,LineNumberTable,Exceptions

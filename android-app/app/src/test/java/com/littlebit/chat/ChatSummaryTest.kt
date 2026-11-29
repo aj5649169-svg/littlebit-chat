@@ -110,4 +110,58 @@ class ChatSummaryTest {
         assertTrue(selected.size <= ChatSummary.MAX_TURNS_PER_SUMMARY)
         assertEquals("turn 374", selected.first().content)
     }
+
+    // ---------------------------------------------------------------- CTX-02
+
+    @Test
+    fun `the summary input budget leaves thirty percent for the answer`() {
+        assertEquals(358, ChatSummary.inputBudget(512))
+        assertEquals(716, ChatSummary.inputBudget(1024))
+        assertEquals(2867, ChatSummary.inputBudget(4096))
+        assertTrue(ChatSummary.inputBudget(512) < 512)
+        assertEquals(0, ChatSummary.inputBudget(0))
+        assertEquals(ChatSummary.MIN_SUMMARY_INPUT_TOKENS, ChatSummary.inputBudget(1))
+    }
+
+    private val promptOf: (List<ChatMessage>) -> String =
+        { list -> list.joinToString("\n") { it.content } }
+
+    @Test
+    fun `fitting keeps the newest turns that still fit the budget`() {
+        val turns = (0 until 6).map { ChatMessage("user", "message $it") }
+        val fitted = ChatSummary.fitTurnsToBudget(
+            turns = turns,
+            budget = 30,
+            promptFor = promptOf,
+            tokenSize = { it.length },
+        )
+        assertEquals(listOf("message 3", "message 4", "message 5"), fitted.map { it.content })
+    }
+
+    @Test
+    fun `a single oversized turn is cut to fit instead of dropped`() {
+        val oversized = ChatMessage("user", "x".repeat(400))
+        val fitted = ChatSummary.fitTurnsToBudget(
+            turns = listOf(ChatMessage("user", "old"), oversized),
+            budget = 40,
+            promptFor = promptOf,
+            tokenSize = { it.length },
+        )
+        assertEquals(1, fitted.size)
+        assertTrue(fitted.first().content.endsWith(ChatSummary.TRUNCATION_MARKER))
+        assertTrue(fitted.first().content.length <= 40)
+    }
+
+    @Test
+    fun `no turns or no budget selects nothing`() {
+        assertTrue(ChatSummary.fitTurnsToBudget(emptyList(), 128, promptOf, { it.length }).isEmpty())
+        assertTrue(ChatSummary.fitTurnsToBudget(turns(3), 0, promptOf, { it.length }).isEmpty())
+    }
+
+    @Test
+    fun `the whole transcript is kept when it fits`() {
+        val turns = turns(3)
+        val fitted = ChatSummary.fitTurnsToBudget(turns, 10_000, promptOf, { it.length })
+        assertEquals(turns.map { it.content }, fitted.map { it.content })
+    }
 }

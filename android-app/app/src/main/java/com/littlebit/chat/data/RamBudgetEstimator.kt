@@ -173,6 +173,53 @@ object RamBudgetEstimator {
         return Budget(estimate, totalRamBytes, availRamBytes, risk, kv, credited)
     }
 
+    /**
+     * Three-way pre-load gate (`STAB-02`).
+     *
+     * The dialog only asked "is this SAFE?", so the worst case — an estimate at
+     * or above the device's physical RAM — reached `llama_model_load_*` and let
+     * the kernel's low-memory killer end the process with no explanation.
+     * [BLOCK_CRITICAL_OOM] is refused before any allocation; [WARN_NEAR_LIMIT]
+     * keeps the existing dialog with its "Load anyway" escape hatch.
+     */
+    enum class LoadGate { SAFE, WARN_NEAR_LIMIT, BLOCK_CRITICAL_OOM }
+
+    data class LoadDecision(
+        val gate: LoadGate,
+        val budget: Budget,
+        /** Why it was refused or flagged, plus what the user can do; null when SAFE. */
+        val message: String?,
+    ) {
+        val mayLoad: Boolean get() = gate != LoadGate.BLOCK_CRITICAL_OOM
+    }
+
+    /**
+     * Classifies [budget] for a load.
+     *
+     * Unknown RAM (`totalBytes <= 0`, a stripped test image) is never treated as
+     * critical: refusing every load because the number is missing would be
+     * worse than the risk it guards.
+     */
+    fun loadGate(budget: Budget): LoadDecision {
+        if (budget.totalBytes <= 0L) return LoadDecision(LoadGate.SAFE, budget, null)
+        val needed = budget.effectiveBytes()
+        if (needed >= budget.totalBytes) {
+            return LoadDecision(
+                LoadGate.BLOCK_CRITICAL_OOM,
+                budget,
+                "This load needs ~${budget.estimateText()} but the device has " +
+                    "${budget.totalText()} total RAM, so Android would kill the app mid-load. " +
+                    "Pick a smaller quantization, load at 1K context, or turn Vulkan off.",
+            )
+        }
+        if (budget.risk == Risk.SAFE) return LoadDecision(LoadGate.SAFE, budget, null)
+        return LoadDecision(
+            LoadGate.WARN_NEAR_LIMIT,
+            budget,
+            "Close other apps before loading, or load at a smaller context / on CPU.",
+        )
+    }
+
     /** First launch on a 6 GB-class phone: keep the safe 2K context. */
     fun isSmallDevice(totalRamBytes: Long): Boolean = totalRamBytes in 1..SMALL_DEVICE_BYTES
 

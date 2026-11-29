@@ -56,6 +56,37 @@ class StudioState {
     /** True between pressing Cancel and the native call returning. */
     var cancelling by mutableStateOf(false)
 
+    /** True while a mask stroke is being drawn, which pauses page scrolling (IMG-02). */
+    var painting by mutableStateOf(false)
+
+    /**
+     * Staged slots that belong to the pipeline currently hidden (IMG-01).
+     *
+     * Switching SD 1.5 <-> Qwen used to null all four slots, so an accidental
+     * tab switch threw away a 1.88-3 GB stage and forced a re-stage. Each
+     * pipeline keeps its own list; the files stay on disk either way.
+     */
+    private var sdSlots: List<Weight?> = listOf(null)
+    private var qwenSlots: List<Weight?> = listOf(null, null, null, null)
+
+    /**
+     * Shows [mode]'s own staged slots, saving the outgoing pipeline's list.
+     *
+     * A pipeline never inherits the other's weights: an SD checkpoint is not a
+     * Qwen transformer, so the lists stay strictly separate.
+     */
+    fun usePipeline(mode: Boolean) {
+        if (mode == qwen) return
+        if (qwen) qwenSlots = slots.toList() else sdSlots = slots.toList()
+        qwen = mode
+        val restored = if (mode) qwenSlots else sdSlots
+        val count = if (mode) 4 else 1
+        // Always four entries: a staging job that finishes after a pipeline
+        // switch writes its own slot index, which must stay in range.
+        slots.clear()
+        for (index in 0 until 4) slots.add(if (index < count) restored.getOrNull(index) else null)
+    }
+
     /**
      * Every staged Image Studio weight on disk.
      *

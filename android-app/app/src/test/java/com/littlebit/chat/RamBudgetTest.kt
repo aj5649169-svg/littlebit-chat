@@ -182,4 +182,60 @@ class RamBudgetTest {
         )
         assertEquals(4096, context)
     }
+
+    // ---------------------------------------------------------------- STAB-02
+
+    @Test fun loadGateRefusesAnEstimateAtOrAbovePhysicalRam() {
+        val budget = RamBudgetEstimator.estimate(
+            modelFileBytes = 9_000_000_000L, nCtx = 4096, useVulkan = true,
+            totalRamBytes = 8L * gb, availRamBytes = 3L * gb,
+        )
+        val decision = RamBudgetEstimator.loadGate(budget)
+        assertEquals(RamBudgetEstimator.LoadGate.BLOCK_CRITICAL_OOM, decision.gate)
+        assertFalse(decision.mayLoad)
+        assertTrue(decision.message.orEmpty().contains("RAM"))
+    }
+
+    @Test fun loadGateWarnsBeforeTheKernelHasToKill() {
+        val budget = RamBudgetEstimator.estimate(
+            modelFileBytes = 5_000_000_000L, nCtx = 4096, useVulkan = false,
+            totalRamBytes = 8L * gb, availRamBytes = 2L * gb,
+        )
+        val decision = RamBudgetEstimator.loadGate(budget)
+        assertEquals(RamBudgetEstimator.LoadGate.WARN_NEAR_LIMIT, decision.gate)
+        assertTrue(decision.mayLoad)
+        assertNotNull(decision.message)
+    }
+
+    @Test fun loadGateAllowsAComfortableLoad() {
+        val budget = RamBudgetEstimator.estimate(
+            modelFileBytes = gb, nCtx = 1024, useVulkan = false,
+            totalRamBytes = gb12, availRamBytes = 8L * gb,
+        )
+        val decision = RamBudgetEstimator.loadGate(budget)
+        assertEquals(RamBudgetEstimator.LoadGate.SAFE, decision.gate)
+        assertTrue(decision.mayLoad)
+        assertNull(decision.message)
+    }
+
+    @Test fun loadGateNeverRefusesAnUnknownDevice() {
+        val budget = RamBudgetEstimator.estimate(
+            modelFileBytes = 20L * gb, nCtx = 4096, useVulkan = true,
+            totalRamBytes = 0L, availRamBytes = 0L,
+        )
+        val decision = RamBudgetEstimator.loadGate(budget)
+        assertEquals(RamBudgetEstimator.LoadGate.SAFE, decision.gate)
+        assertTrue(decision.mayLoad)
+    }
+
+    @Test fun loadGateCreditsTheOutgoingModelBeforeRefusing() {
+        val budget = RamBudgetEstimator.estimate(
+            modelFileBytes = 5_000_000_000L, nCtx = 2048, useVulkan = false,
+            totalRamBytes = 8L * gb, availRamBytes = 2L * gb,
+            currentlyLoadedModelBytes = 4_000_000_000L,
+        )
+        val decision = RamBudgetEstimator.loadGate(budget)
+        assertTrue(decision.mayLoad)
+        assertEquals(RamBudgetEstimator.LoadGate.SAFE, decision.gate)
+    }
 }

@@ -1,0 +1,66 @@
+# Folder 05 — UI/UX Polish & 390dp Phone Ergonomics (`release/v2.0.0-core`)
+
+**Target Branch:** `release/v2.0.0-core` (PR #25 — NOT merged to `main` yet; ALL commits go directly on `release/v2.0.0-core`).
+**Enforcement:** Follow `AGENTS.md` Section 2 strictly. ZERO skipping, ZERO `sleep`, ZERO stubs. Every `[x]` MUST include exact `file:line` proof.
+
+**Status Legend:**
+- `[ ]` Pending
+- `[x]` Completed (MUST include exact `file:line` proof)
+- `[NOT DONE]` Blocked (MUST include exact technical blocker)
+
+---
+
+## UI-01 — Fix All Clipped & Hidden Chip Rows on 390dp Screens
+- **Status:** `[x]`
+- **Priority:** `P0 — Critical`
+- **Root cause:** each site was a fixed `Row` or a `Row(Modifier.horizontalScroll(...))`. A fixed row measures every child at its intrinsic width, so the last chip is measured off-screen (`1024×1024` → `102`, `Vision` → `Visior`); a scrolling row is worse on a phone because the hidden options give no scroll affordance at all, and a scroll gesture competes with the parent list.
+- **Fix (all four converted to `FlowRow` with `spacedBy(8.dp)` on both axes, so chips wrap instead of clipping and every chip keeps its full label at `2.0x` font):**
+  1. `studio/ImageStudio.kt:585` — resolution chips (`512×512`, `768×768`, `1024×1024`), comment at `:583` marks the regression it fixes.
+  2. `ui/ModelHubScreen.kt:450` — the model filter chips including `Vision`.
+  3. `ui/AssistantsScreen.kt:521` — the reasoning-mode chips that used to be a fixed three-chip `Row`.
+  4. `ui/SettingsScreen.kt:1072` — the cloud presets that were hidden inside a horizontal scroll.
+  `@OptIn(ExperimentalLayoutApi::class)` was added to every composable that now uses `FlowRow`; chip touch targets stay `>= 48.dp` through the shared `TonalPillButton`/`FilterChip` minimums.
+- **Acceptance:** Zero clipped chip text at `390dp` width and up to `2.0x` font scale; no group requires horizontal scrolling.
+- **Proof (`file:line`):** `studio/ImageStudio.kt:585`, `ui/ModelHubScreen.kt:450`, `ui/AssistantsScreen.kt:521`, `ui/SettingsScreen.kt:1072`.
+
+---
+
+## UI-02 — Make `EmptyState` Scrollable & Font-Scale Safe
+- **Status:** `[x]`
+- **Priority:** `P1 — High`
+- **Root cause:** `EmptyState` was a `Column(Modifier.fillMaxSize())`. At `390×740` with `2.0x` font scale the starter grid is taller than the viewport, so the last tiles were clipped and unreachable (the column also could not scroll).
+- **Fix:** `ui/ChatScreen.kt:1004` wraps the content in `BoxWithConstraints`; the column is `verticalScroll(rememberScrollState())` with `heightIn(min = maxHeight)` (`:1008`, `:1010`) so it still centres on a normal screen but scrolls once the content exceeds the viewport. The emblem shrinks to `64.dp` when `maxHeight < 520.dp` (`:1016`), and all starter tiles keep their `>= 48.dp` targets. Comment at `:1001` records the failure case.
+- **Acceptance:** `EmptyState` never clips its action buttons at `390×740` / `2.0x`.
+- **Proof (`file:line`):** `ui/ChatScreen.kt:1001`, `:1004`, `:1008`, `:1016`.
+
+---
+
+## UI-03 — Keyboard / IME Visibility Auto-Scroll in Chat Transcript
+- **Status:** `[x]`
+- **Priority:** `P1 — High`
+- **Fix:** `ui/ChatScreen.kt:214` observes `WindowInsets.isImeVisible` (comment at `:211`) and a `LaunchedEffect` scrolls the transcript to the newest item when the keyboard opens — only while `autoScrollEnabled` is true, so a manual scroll-up is never yanked back. Same treatment on the attachment/empty screens' scroll state; `@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)` covers the inset and `FlowRow` APIs.
+- **Acceptance:** Opening the keyboard keeps the latest reply visible above the composer and does not break manual scroll-up.
+- **Proof (`file:line`):** `ui/ChatScreen.kt:211`, `:214`, `:216`.
+
+---
+
+## UI-04 — Fix Attachment Chip Truncation Order & Status Pill Discipline
+- **Status:** `[x]`
+- **Priority:** `P1 — High`
+- **Root cause:** the attachment chip rendered `"<name> — first 12 KiB"` on a single line, so a long filename consumed the whole width and the truncation warning was ellipsized away — the user never learned the prompt had been cut.
+- **Fix:**
+  1. `ui/ChatScreen.kt:1159` renders the filename on line 1 (`maxLines = 1`, `TextOverflow.Ellipsis`) and `"first 12 KiB"` as its own visible second line (`:1165`), so the warning survives any filename length.
+  2. The same single-line ellipsis discipline plus a `48.dp` target applies to the TTS notice row (`:1218`) and to `StatusPill` (`ui/ChatScreen.kt:1679`, text `maxLines = 2` with ellipsis and a full-height action button), so long engine/diagnostic strings cannot push the action off-screen.
+- **Acceptance:** Long filenames ellipsize cleanly while `"first 12 KiB"` stays fully visible.
+- **Proof (`file:line`):** `ui/ChatScreen.kt:1159`, `:1165`, `:1218`, `:1679`.
+
+---
+
+## UI-05 — Clean Up Dead "Coming Soon" Plugin Affordance & Secondary Screen Polish
+- **Status:** `[x]`
+- **Priority:** `P2 — Medium`
+- **Fix:**
+  1. `ui/PluginsScreen.kt:158` replaces the dead `"Coming Soon"` badge with an honest, permanently disabled `Switch` and a one-line status appended to the description: `"· Not yet available in local offline mode"` (`:161-162`). An enabled plugin keeps its live switch and its plain description.
+  2. Token/margin audit: `PluginsScreen.kt:77`, `LorebooksScreen.kt:147` and `PromptInspectorScreen.kt:126` already use `16.dp` horizontal margins and `MaterialTheme.colorScheme.*` tokens (no hard-coded obsidian hex in these screens), so the requirement was verified rather than re-written — changing working theme usage would be an unrequested restyle.
+- **Acceptance:** Zero confusing dead plugin badges; consistent margins/tokens across the three secondary screens.
+- **Proof (`file:line`):** `ui/PluginsScreen.kt:77`, `:158`, `:161`, `ui/LorebooksScreen.kt:147`, `ui/PromptInspectorScreen.kt:126`.

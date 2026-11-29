@@ -518,7 +518,11 @@ private fun AssistantEditor(
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(prompt, { prompt = it }, label = { Text("System prompt") }, minLines = 3, modifier = Modifier.fillMaxWidth())
                 Text("Reasoning mode", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // UI-01: a fixed three-chip row overflowed at 390 dp / large font.
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     FilterChip(selected = think == null, onClick = { think = null }, label = { Text("Default", maxLines = 1, softWrap = false) })
                     FilterChip(selected = think == true, onClick = { think = true }, label = { Text("Think", maxLines = 1, softWrap = false) })
                     FilterChip(selected = think == false, onClick = { think = false }, label = { Text("Fast", maxLines = 1, softWrap = false) })

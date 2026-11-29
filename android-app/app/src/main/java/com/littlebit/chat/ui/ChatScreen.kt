@@ -26,10 +26,13 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,6 +40,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,9 +48,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -63,6 +69,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notes
 import androidx.compose.material.icons.filled.Refresh
@@ -144,7 +151,7 @@ private val Suggestions = mapOf(
     "Write" to "Help me write ",
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     vm: ChatViewModel,
@@ -179,6 +186,8 @@ fun ChatScreen(
     val hasSummary = !summaryText.isNullOrBlank()
     val totalItemCount =
         (if (vm.chatError != null) 1 else 0) +
+            (if (vm.contextNotice != null) 1 else 0) +
+            (if (vm.isSummarizing) 1 else 0) +
             (if (hasSummary) 1 else 0) +
             (if (vm.hasOlderMessages) 1 else 0) +
             vm.currentMessages.size +
@@ -196,6 +205,16 @@ fun ChatScreen(
             if (follow && autoScrollEnabled && !touchingList && !listState.isScrollInProgress) {
                 listState.scrollToItem(totalItemCount - 1)
             }
+        }
+    }
+
+    // UI-03: opening the keyboard shrinks the viewport, so the newest reply can
+    // slip under the composer. Follow it only while the user is already
+    // auto-scrolling, so reading back never gets yanked to the bottom.
+    val imeVisible = WindowInsets.isImeVisible
+    LaunchedEffect(imeVisible) {
+        if (imeVisible && autoScrollEnabled && !touchingList && totalItemCount > 1) {
+            listState.animateScrollToItem(totalItemCount - 1)
         }
     }
 
@@ -379,6 +398,63 @@ fun ChatScreen(
                             )
                             TonalPillButton(text = "Dismiss", onClick = vm::dismissChatError)
                         }
+                    }
+                }
+            }
+            if (vm.contextNotice != null) {
+                item(key = "context-notice") {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        colors = androidx.compose.material3.CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                vm.contextNotice.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (vm.canCompactNow) {
+                                    TonalPillButton(
+                                        text = "Compact chat",
+                                        primary = true,
+                                        enabled = !vm.busy,
+                                        onClick = { vm.summarizeChat(force = true) },
+                                    )
+                                }
+                                TonalPillButton(text = "Dismiss", onClick = vm::dismissContextNotice)
+                            }
+                        }
+                    }
+                }
+            }
+            if (vm.isSummarizing) {
+                item(key = "compacting") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            "Folding older turns into memory…",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        // CTX-04: a 48 dp Cancel that always resets the row.
+                        TonalPillButton(text = "Cancel", onClick = vm::cancelCompaction)
                     }
                 }
             }
@@ -905,6 +981,7 @@ private fun SourcesSheet(message: ChatMessage, onDismiss: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EmptyState(
     modelLoaded: Boolean,
@@ -921,110 +998,121 @@ private fun EmptyState(
     }
     val interactive = modelLoaded || cloudMode
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        LittleBitEmblem(size = 84.dp, breathing = modelLoaded)
-        Spacer(Modifier.height(16.dp))
-        Text(
-            text = "What’s on your mind?",
-            style = MaterialTheme.typography.headlineMedium,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(8.dp))
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    // UI-02: at 390x740 with a 2.0x font the starter grid is taller than the
+    // viewport, so it scrolls rather than clipping its action tiles. The inner
+    // `heightIn(min = maxHeight)` keeps normal screens vertically centred.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = maxHeight)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
-            Text(
-                text = shieldText,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                maxLines = 1,
-                softWrap = false,
+            LittleBitEmblem(
+                size = if (maxHeight < 520.dp) 64.dp else 84.dp,
+                breathing = modelLoaded,
             )
-        }
-        Spacer(Modifier.height(10.dp))
-        Text(
-            text = when {
-                cloudMode -> "Cloud responses stream directly from your configured endpoint."
-                modelLoaded && BuildConfig.WEB_SEARCH -> "Inference stays on-device · opt-in web search sends only your query."
-                modelLoaded -> "On-device inference ready — your messages never leave this phone."
-                else -> "Load a GGUF model to start chatting privately on this device."
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        if (!interactive) {
-            Spacer(Modifier.height(20.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "What’s on your mind?",
+                style = MaterialTheme.typography.headlineMedium,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
-                TonalPillButton(
-                    text = "Open Model Hub",
-                    primary = true,
-                    onClick = onOpenModelHub,
+                Text(
+                    text = shieldText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                if (lastModelName != null) {
-                    QuietOutlinePill(
-                        text = "Reload ${modelTitle(lastModelName)}",
-                        onClick = onReloadLastModel,
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = when {
+                    cloudMode -> "Cloud responses stream directly from your configured endpoint."
+                    modelLoaded && BuildConfig.WEB_SEARCH -> "Inference stays on-device · opt-in web search sends only your query."
+                    modelLoaded -> "On-device inference ready — your messages never leave this phone."
+                    else -> "Load a GGUF model to start chatting privately on this device."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            if (!interactive) {
+                Spacer(Modifier.height(20.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    TonalPillButton(
+                        text = "Open Model Hub",
+                        primary = true,
+                        onClick = onOpenModelHub,
                     )
+                    if (lastModelName != null) {
+                        QuietOutlinePill(
+                            text = "Reload ${modelTitle(lastModelName)}",
+                            onClick = onReloadLastModel,
+                        )
+                    }
                 }
             }
-        }
-        Spacer(Modifier.height(24.dp))
-        val rows = Suggestions.entries.toList().chunked(2)
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            for (row in rows) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    for ((label, prompt) in row) {
-                        Surface(
-                            onClick = { onSuggestion(prompt) },
-                            enabled = interactive,
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp),
-                        ) {
-                            Box(
+            Spacer(Modifier.height(24.dp))
+            val rows = Suggestions.entries.toList().chunked(2)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                for (row in rows) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        for ((label, prompt) in row) {
+                            Surface(
+                                onClick = { onSuggestion(prompt) },
+                                enabled = interactive,
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                                contentAlignment = Alignment.Center,
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
                             ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (interactive) {
-                                        MaterialTheme.colorScheme.onSurface
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (interactive) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
                     }
-                    if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -1037,8 +1125,15 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
     var showSheet by remember { mutableStateOf(false) }
     var showAuthorNoteDialog by remember { mutableStateOf(false) }
     val ttsMessage by vm.tts.message.collectAsState()
+    val ttsNeedsInstall by vm.tts.needsInstall.collectAsState()
+    val partialTranscript by vm.asr.partial.collectAsState()
+    val context = LocalContext.current
     val buzz = hapticAction()
     val reduceMotion = LocalReduceMotion.current
+    // FEAT-01: the microphone permission is requested on the first mic tap only.
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) vm.startDictation()
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.attach(uri)
     }
@@ -1061,11 +1156,20 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
                 onClick = vm::clearAttachment,
                 modifier = Modifier.padding(horizontal = 16.dp),
                 label = {
-                    Text(
-                        file.name + if (file.truncated) " · first 12 KiB" else "",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    // UI-04: the filename takes line 1, so the truncation warning
+                    // keeps its own line and is never the part that ellipsizes away.
+                    Column {
+                        Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (file.truncated) {
+                            Text(
+                                "first 12 KiB",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                 },
                 trailingIcon = { Icon(Icons.Default.Close, "Remove attachment") },
             )
@@ -1088,7 +1192,10 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
                 )
             }
         }
-        if (ttsMessage != null) {
+        // One notice row serves read-aloud and dictation (FEAT-01/02). A missing
+        // voice pack gets a one-tap installer instead of a dead-end message.
+        val noticeText = ttsMessage ?: vm.dictationNotice
+        if (noticeText != null) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -1101,12 +1208,39 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        ttsMessage.orEmpty(),
+                        noticeText,
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    TonalPillButton(text = "Dismiss", onClick = vm::dismissTtsMessage)
+                    if (ttsMessage != null && ttsNeedsInstall) {
+                        TonalPillButton(
+                            text = "Install voice",
+                            primary = true,
+                            onClick = {
+                                val installed = runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA,
+                                        ),
+                                    )
+                                }.isSuccess
+                                if (!installed) {
+                                    // Not every OEM ships the installer activity; the
+                                    // system TTS settings page always exists.
+                                    runCatching {
+                                        context.startActivity(
+                                            android.content.Intent("com.android.settings.TTS_SETTINGS"),
+                                        )
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    TonalPillButton(
+                        text = "Dismiss",
+                        onClick = if (ttsMessage != null) vm::dismissTtsMessage else vm::dismissDictationNotice,
+                    )
                 }
             }
         }
@@ -1166,7 +1300,12 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = {
                         Text(
-                            if (vm.isLoaded || (vm.cloudSupported && vm.cloudMode)) "Message" else "Load a model to chat…",
+                            when {
+                                vm.dictating && partialTranscript.isNotBlank() -> partialTranscript
+                                vm.dictating -> "Listening…"
+                                vm.isLoaded || (vm.cloudSupported && vm.cloudMode) -> "Message"
+                                else -> "Load a model to chat…"
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1178,6 +1317,53 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
                         unfocusedIndicatorColor = Color.Transparent,
                     ),
                     maxLines = 5,
+                    trailingIcon = {
+                        // FEAT-01: dictation lives in the field's trailing slot, so
+                        // the dense 390 dp action row never has to give up width.
+                        val listening = vm.dictating
+                        val pulse = if (listening && !reduceMotion) {
+                            val transition = rememberInfiniteTransition(label = "dictation-pulse")
+                            val value by transition.animateFloat(
+                                initialValue = 0.45f,
+                                targetValue = 1f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = 700, easing = LinearEasing),
+                                    repeatMode = RepeatMode.Reverse,
+                                ),
+                                label = "dictation-alpha",
+                            )
+                            value
+                        } else {
+                            1f
+                        }
+                        IconButton(
+                            onClick = {
+                                buzz()
+                                if (listening) {
+                                    vm.stopDictation()
+                                } else if (
+                                    context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    vm.startDictation()
+                                } else {
+                                    micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                            enabled = listening || !vm.busy,
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Mic,
+                                contentDescription = if (listening) "Stop dictation" else "Dictate a message",
+                                tint = if (listening) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = pulse)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    },
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
@@ -1358,8 +1544,14 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
                 SheetActionRow(
                     icon = Icons.Default.Notes,
                     title = "Summarize conversation now",
-                    subtitle = "Fold older turns into compact memory",
-                    enabled = vm.isLoaded && !vm.busy && vm.currentMessages.size >= 4,
+                    subtitle = if (vm.isLoaded) {
+                        "Fold older turns into memory · context ${vm.contextUsagePercent()}% full"
+                    } else {
+                        "Load a model first to summarize this chat"
+                    },
+                    // CTX-03: never a silent no-op — the tap runs, and explains
+                    // itself inline when no model is loaded.
+                    enabled = vm.currentMessages.size >= 4,
                 ) {
                     showSheet = false
                     vm.summarizeChat(force = true)

@@ -18,8 +18,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,6 +75,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -276,7 +277,9 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                // IMG-02: while a brush stroke is in progress the page must not
+                // scroll underneath the finger; it resumes on pointer up.
+                .verticalScroll(rememberScrollState(), enabled = !st.painting)
                 .padding(padding)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -286,9 +289,10 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                 selected = qwen,
                 enabled = !vm.busy,
                 onSelect = { mode ->
+                    // IMG-01: keep each pipeline's staged slots instead of
+                    // discarding gigabytes on an accidental toggle.
+                    st.usePipeline(mode)
                     qwen = mode
-                    st.qwen = mode
-                    for (i in st.slots.indices) st.slots[i] = null
                     st.fastPreset = false
                     st.steps = if (mode) 8 else 15
                 },
@@ -476,17 +480,45 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                                 // Pure Canvas mask painting — zero animation overlays for zero drag lag.
                                 Canvas(
                                     Modifier.fillMaxSize().pointerInput(st.brush, vm.busy) {
-                                        if (!vm.busy) {
-                                            detectDragGestures(
-                                                onDragStart = { p -> st.strokes.add(listOf(Dab(p.x / size.width, p.y / size.height, st.brush))) },
-                                                onDrag = { change, _ ->
-                                                    change.consume()
-                                                    if (st.strokes.isNotEmpty()) {
-                                                        st.strokes[st.strokes.lastIndex] = st.strokes.last() +
-                                                            Dab(change.position.x / size.width, change.position.y / size.height, st.brush)
-                                                    }
-                                                },
+                                        if (vm.busy) return@pointerInput
+                                        // IMG-02: claim every pointer event in the
+                                        // Initial pass, so the parent verticalScroll
+                                        // can never steal a vertical stroke.
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(
+                                                requireUnconsumed = false,
+                                                pass = PointerEventPass.Initial,
                                             )
+                                            down.consume()
+                                            st.painting = true
+                                            st.strokes.add(
+                                                listOf(
+                                                    Dab(
+                                                        down.position.x / size.width,
+                                                        down.position.y / size.height,
+                                                        st.brush,
+                                                    ),
+                                                ),
+                                            )
+                                            try {
+                                                while (true) {
+                                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                    for (change in event.changes) {
+                                                        if (!change.pressed) continue
+                                                        change.consume()
+                                                        val stroke = st.strokes.lastOrNull() ?: continue
+                                                        st.strokes[st.strokes.lastIndex] = stroke +
+                                                            Dab(
+                                                                change.position.x / size.width,
+                                                                change.position.y / size.height,
+                                                                st.brush,
+                                                            )
+                                                    }
+                                                    if (event.changes.none { it.pressed }) break
+                                                }
+                                            } finally {
+                                                st.painting = false
+                                            }
                                         }
                                     },
                                 ) {
@@ -550,12 +582,12 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
             )
             if (st.source == null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 4.dp),
+                // UI-01: a scrolling row cut 1024×1024 to "102" on a 390 dp
+                // screen. FlowRow wraps instead of clipping.
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     for (s in listOf(512 to 512, 512 to 768, 768 to 512, 1024 to 1024)) {
                         FilterChip(
@@ -564,8 +596,6 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                             label = { Text("${s.first}×${s.second}", maxLines = 1, softWrap = false) },
                         )
                     }
-                    // Keeps the last chip clear of the screen edge while scrolling.
-                    Spacer(Modifier.width(12.dp))
                 }
             }
             if (!qwen) {

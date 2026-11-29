@@ -78,37 +78,64 @@ private fun readLongLe(input: InputStream): Long {
 
 data class Dab(val x: Float, val y: Float, val radius: Float)
 
+/**
+ * An allocation failure the UI can render.
+ *
+ * A full-resolution mask, a 2048 px photo decode and the composited result all
+ * live at once on a phone, so an uncaught `OutOfMemoryError` used to kill the
+ * whole process from Image Studio (STAB-03). It is rethrown as an ordinary
+ * exception with a readable message, which `renderImage` already shows inline.
+ */
+private fun outOfMemory(stage: String, error: OutOfMemoryError): IllegalStateException =
+    IllegalStateException(
+        "Not enough free memory to $stage. Close other apps or pick a smaller photo, then try again.",
+        error,
+    )
+
 internal fun mask(width: Int, height: Int, strokes: List<List<Dab>>): ByteArray {
-    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    val canvas = android.graphics.Canvas(bitmap)
-    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.WHITE
-        strokeCap = android.graphics.Paint.Cap.ROUND
-        style = android.graphics.Paint.Style.STROKE
+    val bitmap = try {
+        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    } catch (e: OutOfMemoryError) {
+        throw outOfMemory("paint the mask", e)
     }
-    for (stroke in strokes) {
-        for ((i, dab) in stroke.withIndex()) {
-            paint.strokeWidth = 2 * dab.radius * width
-            canvas.drawCircle(dab.x * width, dab.y * height, dab.radius * width, paint)
-            if (i > 0) {
-                canvas.drawLine(stroke[i - 1].x * width, stroke[i - 1].y * height, dab.x * width, dab.y * height, paint)
+    try {
+        val canvas = android.graphics.Canvas(bitmap)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            strokeCap = android.graphics.Paint.Cap.ROUND
+            style = android.graphics.Paint.Style.STROKE
+        }
+        for (stroke in strokes) {
+            for ((i, dab) in stroke.withIndex()) {
+                paint.strokeWidth = 2 * dab.radius * width
+                canvas.drawCircle(dab.x * width, dab.y * height, dab.radius * width, paint)
+                if (i > 0) {
+                    canvas.drawLine(stroke[i - 1].x * width, stroke[i - 1].y * height, dab.x * width, dab.y * height, paint)
+                }
             }
         }
+        val pixels = IntArray(width * height)
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+        return ByteArray(pixels.size) { (pixels[it] ushr 24).toByte() }
+    } catch (e: OutOfMemoryError) {
+        throw outOfMemory("paint the mask", e)
+    } finally {
+        bitmap.recycle()
     }
-    val pixels = IntArray(width * height)
-    bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-    bitmap.recycle()
-    return ByteArray(pixels.size) { (pixels[it] ushr 24).toByte() }
 }
 
 internal fun photo(resolver: ContentResolver, uri: Uri): Bitmap {
-    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
-    require(opts.outWidth > 0 && opts.outHeight > 0) { "Cannot read this photo" }
-    opts.inSampleSize = 1
-    while (maxOf(opts.outWidth, opts.outHeight) / opts.inSampleSize > 2048) opts.inSampleSize *= 2
-    opts.inJustDecodeBounds = false
-    return requireNotNull(resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) })
+    try {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        require(opts.outWidth > 0 && opts.outHeight > 0) { "Cannot read this photo" }
+        opts.inSampleSize = 1
+        while (maxOf(opts.outWidth, opts.outHeight) / opts.inSampleSize > 2048) opts.inSampleSize *= 2
+        opts.inJustDecodeBounds = false
+        return requireNotNull(resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) })
+    } catch (e: OutOfMemoryError) {
+        throw outOfMemory("load this photo", e)
+    }
 }
 
 /**
@@ -137,19 +164,35 @@ internal fun generate(
     require(!qwen || (files[2].isNotEmpty() && (input == null || files[3].isNotEmpty()))) {
         "Qwen Image needs a text encoder, a VAE and (for photo edits) a vision projector."
     }
-    val mask = if (!qwen && input != null) {
+    val painted = if (!qwen && input != null) {
         mask(width, height, strokes).also { bytes -> require(bytes.any { it != 0.toByte() }) { "Paint the area to edit." } }
     } else {
         null
     }
-    val inputPixels = input?.let {
-        val resized = Bitmap.createScaledBitmap(it, width, height, true)
-        IntArray(width * height).also { array ->
-            resized.getPixels(array, 0, width, 0, 0, width, height)
-            if (resized !== input) resized.recycle()
+    // Only the working-size RGBA pixels are materialised before the native call.
+    val inputPixels = input?.let { source ->
+        val resized = try {
+            Bitmap.createScaledBitmap(source, width, height, true)
+        } catch (e: OutOfMemoryError) {
+            throw outOfMemory("scale this photo", e)
+        }
+        try {
+            IntArray(width * height).also { array ->
+                resized.getPixels(array, 0, width, 0, 0, width, height)
+            }
+        } catch (e: OutOfMemoryError) {
+            throw outOfMemory("scale this photo", e)
+        } finally {
+            if (resized !== source) resized.recycle()
         }
     }
-    val rgb = inputPixels?.let { pixels -> ByteArray(pixels.size * 3) { i -> (pixels[i / 3] ushr (16 - 8 * (i % 3))).toByte() } }
+    val rgb = inputPixels?.let { pixels ->
+        try {
+            ByteArray(pixels.size * 3) { i -> (pixels[i / 3] ushr (16 - 8 * (i % 3))).toByte() }
+        } catch (e: OutOfMemoryError) {
+            throw outOfMemory("prepare this photo", e)
+        }
+    }
     val out = SdNative.render(
         files,
         text,
@@ -161,35 +204,44 @@ internal fun generate(
         seed,
         turbo,
         rgb,
-        mask,
+        painted,
         taesdPath,
     )
-    val image = Bitmap.createBitmap(
-        IntArray(width * height) { i ->
-            android.graphics.Color.rgb(
-                out[i * 3].toInt() and 255,
-                out[i * 3 + 1].toInt() and 255,
-                out[i * 3 + 2].toInt() and 255,
-            )
-        },
-        width,
-        height,
-        Bitmap.Config.ARGB_8888,
-    )
-    if (input == null || mask == null) return image
-    val layer = image.copy(Bitmap.Config.ARGB_8888, true)
-    val pixels = IntArray(width * height)
-    layer.getPixels(pixels, 0, width, 0, 0, width, height)
-    for (i in pixels.indices) pixels[i] = (pixels[i] and 0xffffff) or ((mask[i].toInt() and 255) shl 24)
-    layer.setPixels(pixels, 0, width, 0, 0, width, height)
-    return input.copy(Bitmap.Config.ARGB_8888, true).also { destination ->
-        android.graphics.Canvas(destination).drawBitmap(
-            layer,
-            null,
-            android.graphics.Rect(0, 0, destination.width, destination.height),
-            android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG),
+    // IMG-03: the generated pixels are composited into one bitmap instead of
+    // `image.copy()` plus a second `getPixels`/`setPixels` pass over a
+    // full-size ARGB layer, which saved two copies of width*height*4 bytes.
+    val image = try {
+        Bitmap.createBitmap(
+            IntArray(width * height) { i ->
+                val color = android.graphics.Color.rgb(
+                    out[i * 3].toInt() and 255,
+                    out[i * 3 + 1].toInt() and 255,
+                    out[i * 3 + 2].toInt() and 255,
+                )
+                if (painted == null) color else (color and 0xffffff) or ((painted[i].toInt() and 255) shl 24)
+            },
+            width,
+            height,
+            Bitmap.Config.ARGB_8888,
         )
+    } catch (e: OutOfMemoryError) {
+        throw outOfMemory("render this image", e)
+    }
+    if (input == null || painted == null) return image
+    // The result keeps the photo's own resolution, so exactly one destination
+    // bitmap is required. It is the only full-size copy in this path.
+    return try {
+        input.copy(Bitmap.Config.ARGB_8888, true).also { destination ->
+            android.graphics.Canvas(destination).drawBitmap(
+                image,
+                null,
+                android.graphics.Rect(0, 0, destination.width, destination.height),
+                android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG),
+            )
+        }
+    } catch (e: OutOfMemoryError) {
+        throw outOfMemory("compose the edited photo", e)
+    } finally {
         image.recycle()
-        layer.recycle()
     }
 }

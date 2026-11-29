@@ -113,8 +113,25 @@ class MainActivity : ComponentActivity() {
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             runCatching {
                 val trace = StringWriter().also { throwable.printStackTrace(PrintWriter(it)) }.toString()
+                // Build identity + cause chain (STAB-04): a release crash used to
+                // land as "Thread/Time" plus an R8-obfuscated trace, so the
+                // missing libllama_jni.so could not be identified from the report.
                 File(appContext.filesDir, "last_crash.txt").writeText(
-                    com.littlebit.chat.data.CrashLog.format(thread.name, System.currentTimeMillis(), trace)
+                    com.littlebit.chat.data.CrashLog.format(
+                        threadName = thread.name,
+                        timestampMillis = System.currentTimeMillis(),
+                        trace = trace,
+                        metadata = com.littlebit.chat.data.CrashLog.deviceMetadata(
+                            versionName = com.littlebit.chat.BuildConfig.VERSION_NAME,
+                            versionCode = com.littlebit.chat.BuildConfig.VERSION_CODE,
+                            flavor = com.littlebit.chat.BuildConfig.FLAVOR,
+                            manufacturer = android.os.Build.MANUFACTURER,
+                            model = android.os.Build.MODEL,
+                            release = android.os.Build.VERSION.RELEASE,
+                            sdk = android.os.Build.VERSION.SDK_INT,
+                        ),
+                        causeChain = com.littlebit.chat.data.CrashLog.causeChain(throwable),
+                    )
                 )
             }
             if (previous != null) previous.uncaughtException(thread, throwable)

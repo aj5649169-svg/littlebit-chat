@@ -13,7 +13,6 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,7 +33,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -52,6 +50,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import com.littlebit.chat.BuildConfig
+import com.littlebit.chat.data.ResumableModelDownloader
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -447,10 +447,11 @@ fun ModelHubScreen(
                     )
                 }
                 item(key = "filters") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 4.dp),
+                    // UI-01: the last chip was clipped to "Visior" on 390 dp.
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         for (name in listOf("All", "3B–4B Fast", "8B Heavy", "Vision")) {
                             FilterChip(
@@ -468,7 +469,6 @@ fun ModelHubScreen(
                                 label = { Text(name, maxLines = 1, softWrap = false) },
                             )
                         }
-                        Spacer(Modifier.width(12.dp))
                     }
                 }
                 for (tier in ModelsCatalog.TIER_ORDER) {
@@ -510,9 +510,19 @@ fun ModelHubScreen(
                         ModelCard(
                             entry = entry,
                             fit = fit(entry),
+                            download = vm.modelDownload?.takeIf { it.modelId == entry.id },
                             onDownload = {
-                                if (fit(entry) == "May OOM") confirmHeavy = entry else openInChrome(entry.url)
+                                when {
+                                    fit(entry) == "May OOM" -> confirmHeavy = entry
+                                    // FEAT-04: standard downloads in-app and resumes;
+                                    // offline keeps the zero-network browser hand-off.
+                                    BuildConfig.WEB_SEARCH -> vm.startModelDownload(entry)
+                                    else -> openInChrome(entry.url)
+                                }
                             },
+                            onPause = vm::pauseModelDownload,
+                            onResume = vm::resumeModelDownload,
+                            onCancel = vm::cancelModelDownload,
                         )
                     }
                 }
@@ -537,7 +547,10 @@ fun ModelHubScreen(
                 TonalPillButton(
                     text = "Download anyway",
                     primary = true,
-                    onClick = { openInChrome(entry.url); confirmHeavy = null },
+                    onClick = {
+                        if (BuildConfig.WEB_SEARCH) vm.startModelDownload(entry) else openInChrome(entry.url)
+                        confirmHeavy = null
+                    },
                 )
             },
             dismissButton = {
@@ -731,7 +744,15 @@ private fun LoadedModelCard(vm: ChatViewModel) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ModelCard(entry: ModelEntry, fit: String, onDownload: () -> Unit) {
+private fun ModelCard(
+    entry: ModelEntry,
+    fit: String,
+    download: ResumableModelDownloader.Progress?,
+    onDownload: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
+) {
     Card(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shape = CrispShapes.card,
@@ -770,6 +791,7 @@ private fun ModelCard(entry: ModelEntry, fit: String, onDownload: () -> Unit) {
                     onClick = onDownload,
                 )
             }
+            download?.let { state -> DownloadRow(state, onPause, onResume, onCancel) }
             if (entry.recommended || entry.experimental || entry.tier == "0.55-Bit (LittleBit)") {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (entry.recommended) BadgeChip("Recommended", RecommendedColor)
@@ -786,4 +808,80 @@ private fun ModelCard(entry: ModelEntry, fit: String, onDownload: () -> Unit) {
             }
         }
     }
+}
+
+/**
+ * FEAT-04: live progress for one in-app download, with Pause / Resume / Cancel.
+ *
+ * Pause leaves the `.part` file in place, so Resume continues with an HTTP
+ * Range request instead of restarting a multi-gigabyte transfer.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DownloadRow(
+    state: ResumableModelDownloader.Progress,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val fraction = state.fraction
+        if (fraction == null) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        } else {
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Text(
+            buildString {
+                append(state.fileName)
+                append(" · ")
+                append(downloadBytes(state.bytes))
+                if (state.totalBytes > 0L) append(" / ${downloadBytes(state.totalBytes)}")
+                if (state.bytesPerSecond > 0L) append(" · ${downloadBytes(state.bytesPerSecond)}/s")
+            },
+            style = MonoTelemetry.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        state.message?.let { message ->
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (state.state == ResumableModelDownloader.State.FAILED) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when (state.state) {
+                ResumableModelDownloader.State.RUNNING -> {
+                    TonalPillButton(text = "Pause", onClick = onPause)
+                    TonalPillButton(text = "Cancel", destructive = true, onClick = onCancel)
+                }
+                ResumableModelDownloader.State.PAUSED -> {
+                    TonalPillButton(text = "Resume", primary = true, onClick = onResume)
+                    TonalPillButton(text = "Cancel", destructive = true, onClick = onCancel)
+                }
+                ResumableModelDownloader.State.FAILED -> {
+                    TonalPillButton(text = "Retry", primary = true, onClick = onResume)
+                    TonalPillButton(text = "Dismiss", onClick = onCancel)
+                }
+                else -> Unit
+            }
+        }
+    }
+}
+
+private fun downloadBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 -> "%.2f GB".format(bytes / (1024.0 * 1024 * 1024))
+    bytes >= 1024L * 1024 -> "%.1f MB".format(bytes / (1024.0 * 1024))
+    else -> "%.0f KB".format(bytes / 1024.0)
 }
