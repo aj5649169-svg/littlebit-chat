@@ -140,7 +140,10 @@ object TaesdModel {
         // Official TAESD tensors are `decoder.<n>.<param>`, optionally prefixed
         // with `taesd.`. A bare substring check also accepted unrelated
         // checkpoints such as `transformer.decoder.layers.0.weight`.
-        val hasDecoder = tensors.any { TAESD_DECODER.matches(it) }
+        // `containsMatchIn`, not `matches`: Kotlin's `matches` requires the whole
+        // tensor name, so an anchored prefix pattern would reject every real
+        // `decoder.<n>.<param>` key.
+        val hasDecoder = tensors.any { TAESD_DECODER.containsMatchIn(it) }
         if (!hasDecoder) {
             return if (tensors.any { it.contains("encoder", ignoreCase = true) }) {
                 ENCODER_ONLY
