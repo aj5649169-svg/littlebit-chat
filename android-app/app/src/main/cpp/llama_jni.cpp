@@ -25,6 +25,7 @@ static const std::string kThinkClose = std::string(1, char(60)) + "/think" + cha
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -34,6 +35,7 @@ static const std::string kThinkClose = std::string(1, char(60)) + "/think" + cha
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define LOG_TAG "LittleBitJNI"
@@ -386,22 +388,44 @@ bool hasVulkanComputeDevice() {
 }
 
 // Decide before mapping model weights. A fatal vendor-driver signal cannot
-// be caught by the normal context/decode error path.
-bool useMaliGemmaCpu(const std::string & path) {
+// be caught by the normal context/decode error path, so the device itself — not
+// the model architecture — selects the conservative Vulkan configuration.
+// ggml exposes the Vulkan device name/description but not vendorID at the
+// public backend API, so match the ARM Mali family by name as well.
+bool isMaliVulkanDevice() {
     auto reg = ggml_backend_reg_by_name("Vulkan");
     if (!reg) return false;
-    bool mali = false;
     for (size_t i = 0; i < ggml_backend_reg_dev_count(reg); ++i) {
-        const char * name = ggml_backend_dev_description(ggml_backend_reg_dev_get(reg, i));
-        if (name && (std::strstr(name, "Mali") || std::strstr(name, "Immortalis"))) mali = true;
+        ggml_backend_dev_t device = ggml_backend_reg_dev_get(reg, i);
+        if (!device) continue;
+        ggml_backend_dev_props props{};
+        ggml_backend_dev_get_props(device, &props);
+        const char * names[] = {
+            props.name, props.description,
+            ggml_backend_dev_name(device), ggml_backend_dev_description(device),
+        };
+        for (const char * raw : names) {
+            if (!raw) continue;
+            std::string name(raw);
+            std::transform(name.begin(), name.end(), name.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (name.find("mali") != std::string::npos ||
+                name.find("immortalis") != std::string::npos) {
+                return true;
+            }
+        }
     }
-    if (!mali) return false;
-    std::unique_ptr<gguf_context, decltype(&gguf_free)> header(
-        gguf_init_from_file(path.c_str(), {true, nullptr}), gguf_free);
-    if (!header) return false;
-    auto key = gguf_find_key(header.get(), "general.architecture");
-    return key >= 0 && gguf_get_kv_type(header.get(), key) == GGUF_TYPE_STRING &&
-           !std::strcmp(gguf_get_val_str(header.get(), key), "gemma4");
+    return false;
+}
+
+// Leave the UI/RenderThread a core instead of saturating every CPU during decode.
+int cappedThreads(int requested) {
+    const int wanted = std::max(1, requested);
+    const unsigned hardware = std::thread::hardware_concurrency();
+    if (hardware == 0) return wanted;
+    const int reserve = hardware >= 8 ? 2 : 1;
+    const int cap = std::max(1, static_cast<int>(hardware) - reserve);
+    return std::min(wanted, cap);
 }
 
 void callOnError(JNIEnv * env, jobject cb, const char * msg) {
@@ -1099,9 +1123,13 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeLoadModel(
         }
 
         const int requested_gpu_layers = std::max(0, static_cast<int>(n_gpu_layers));
-        const bool vulkan_ready = requested_gpu_layers > 0 && hasVulkanComputeDevice() && !useMaliGemmaCpu(path);
+        const bool vulkan_ready = requested_gpu_layers > 0 && hasVulkanComputeDevice();
+        const bool mali_vulkan = vulkan_ready && isMaliVulkanDevice();
         if (requested_gpu_layers > 0 && !vulkan_ready) {
             LOGE("Vulkan offload requested without a usable Vulkan compute device; falling back to CPU/KleidiAI");
+        }
+        if (mali_vulkan) {
+            LOGE("ARM Mali/Immortalis Vulkan detected; using F16 KV cache and disabled flash attention");
         }
 
         const int attempts[] = { vulkan_ready ? requested_gpu_layers : 0, 0 };
@@ -1147,11 +1175,16 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeLoadModel(
                     };
                     cparams.abort_callback_data = engine.get();
                 }
-                cparams.n_threads       = n_threads;
-                cparams.n_threads_batch = n_threads;
+                const int threads = cappedThreads(static_cast<int>(n_threads));
+                cparams.n_threads       = threads;
+                cparams.n_threads_batch = threads;
 
-                recordStage("ctx_init arch=%s layers=%d ctx=%u ubatch=%u", arch, layers, cparams.n_ctx, cparams.n_ubatch);
-                if (layers > 0 && flash && !gemma4) {
+                recordStage("ctx_init arch=%s layers=%d ctx=%u ubatch=%u threads=%d mali=%d",
+                            arch, layers, cparams.n_ctx, cparams.n_ubatch, threads, mali_vulkan ? 1 : 0);
+                // Mali Vulkan must never take the AUTO + Q8_0 KV path: the
+                // driver can terminate the process before the startup probe can
+                // report a recoverable error.
+                if (layers > 0 && flash && !gemma4 && !mali_vulkan) {
                     cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
                     cparams.type_k = cparams.type_v = GGML_TYPE_Q8_0;
                     engine->ctx = llama_init_from_model(engine->model, cparams);
@@ -1563,7 +1596,8 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_littlebit_chat_engine_LlamaJni_nativeSetThreads(JNIEnv *, jobject, jlong handle, jint threads) {
     auto * e = reinterpret_cast<NativeEngine *>(handle);
     if (e != nullptr && e->ctx != nullptr && threads > 0) {
-        llama_set_n_threads(e->ctx, threads, threads);
+        const int safe = cappedThreads(static_cast<int>(threads));
+        llama_set_n_threads(e->ctx, safe, safe);
     }
 }
 

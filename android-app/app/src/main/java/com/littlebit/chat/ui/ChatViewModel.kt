@@ -65,6 +65,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
@@ -472,6 +473,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     val sortedSessions get() = sessions.sortedWith(compareByDescending<ChatSession> { it.pinned }.thenByDescending { it.updatedAt })
     val isCurrentSessionPersisted: Boolean get() = currentSession?.let { store.isPersisted(it.id) } ?: false
+
+    /** History rows only; an unsaved draft is not a conversation. */
+    fun isSessionPersisted(id: String): Boolean = store.isPersisted(id)
     fun rename(id: String, name: String) {
         if (name.isBlank()) return
         val target = sessions.find { it.id == id } ?: currentSession?.takeIf { it.id == id } ?: return
@@ -583,10 +587,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var isLoaded by mutableStateOf(false)
         private set
 
+    /**
+     * The one place streaming text reaches Compose. Background token callbacks
+     * write this flow; a Main collector mirrors it into [rawStream], so no
+     * screen observes a cross-thread snapshot write.
+     */
+    private val streamFlow = MutableStateFlow("")
+    private val coalescer = TokenCoalescer()
+
+    private fun publishStream(text: String) {
+        streamFlow.value = text
+    }
+
     init {
         isLoaded = engine.isLoaded
         viewModelScope.launch {
             engine.loadedFlow.collect { isLoaded = it }
+        }
+        // `Dispatchers.Main` (not immediate) runs after construction, so the
+        // collector cannot touch `rawStream` before its property initializer.
+        viewModelScope.launch(Dispatchers.Main) {
+            streamFlow.collect { rawStream = it }
         }
     }
     val isUsingVulkan: Boolean get() = (modelInfo?.gpuLayers ?: 0) > 0
@@ -655,6 +676,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         am.getMemoryInfo(info)
         return Triple(info.totalMem, info.availMem, info.lowMemory)
     }
+
+    /** Process resident memory (PSS) for the reply telemetry row. */
+    private fun residentBytes(): Long = runCatching {
+        val info = android.os.Debug.MemoryInfo()
+        android.os.Debug.getMemoryInfo(info)
+        info.totalPss.toLong() * 1024L
+    }.getOrDefault(0L)
 
     private var pendingLoad: (() -> Unit)? = null
 
@@ -896,7 +924,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         currentMessages.clear()
         currentMessages.addAll(session.messages)
         input = ""
-        rawStream = ""
+        coalescer.reset()
+        publishStream("")
         streamActive = false
     }
 
@@ -1694,7 +1723,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         regeneratingMessageId = null
         isStopping = false
         thinkingStartMs = 0L
-        rawStream = ""
+        coalescer.reset()
+        publishStream("")
         streamActive = false
         isPrefilling = false
         isGenerating = false
@@ -1839,8 +1869,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         thinkingStartMs = 0L
         lastThinkingSeconds = null
         lastThinkingOwner = null
-        rawStream = seed + (draft?.buffer?.toString() ?: "")
-        isPrefilling = rawStream.isEmpty()
+        val seedText = seed + (draft?.buffer?.toString() ?: "")
+        coalescer.reset(seedText)
+        publishStream(seedText)
+        isPrefilling = seedText.isEmpty()
         lastTokens = draft?.tokens ?: 0
         lastTps = 0.0
         engine.setThreads(settings.threads)
@@ -1851,7 +1883,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             promptDecoded = total > 0 && done == total
             promptProgress = "$done / $total tokens"
         }
-        val output = StringBuilder(rawStream)
+        val output = StringBuilder(seedText)
         if (output.isNotEmpty()) {
             val initNow = android.os.SystemClock.elapsedRealtime()
             if (output.indexOf(ThinkBlocks.SHORT_OPEN) >= 0 || output.indexOf("<thinking>") >= 0) {
@@ -1867,7 +1899,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             "<thinking>".length,
             "</thinking>".length,
         )
-        var nextUpdate = 0L
         var nextSave = android.os.SystemClock.elapsedRealtime() + 2000L
         var saveJob: Job? = null
         val session = currentSession
@@ -1894,10 +1925,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     lastThinkingSeconds = ((now - thinkingStartMs).coerceAtLeast(100L)) / 1000.0
                 }
             }
-            if (now >= nextUpdate) {
-                rawStream = output.toString()
+            // At most one Compose update per 32 ms window; the final text is
+            // flushed immediately after the native call returns.
+            coalescer.append(piece, now)?.let { snapshot ->
+                publishStream(snapshot)
                 isPrefilling = false
-                nextUpdate = now + 40L
             }
             pieces++
             if (pieces == 1 || pieces % 8 == 0) {
@@ -1920,7 +1952,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     engine.reset()
                     output.setLength(0)
                     output.append(seed)
-                    rawStream = seed
+                    coalescer.reset(seed)
+                    publishStream(seed)
                     isPrefilling = true
                     promptDecoded = false
                     first = engine.generate(prompt, params, progress, accept)
@@ -1931,7 +1964,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     chatError = "${first.error}. Retrying on CPU · KleidiAI."
                     output.setLength(0)
                     output.append(seed)
-                    rawStream = seed
+                    coalescer.reset(seed)
+                    publishStream(seed)
                     isPrefilling = true
                     retryOnCpu()
                     engine.generate(prompt, params, progress, accept)
@@ -1944,7 +1978,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (continued.status < 0) {
                     output.setLength(0)
                     output.append(seed)
-                    rawStream = seed
+                    coalescer.reset(seed)
+                    publishStream(seed)
                     engine.reset()
                     engine.generate(prompt, params, progress, accept)
                 } else continued.copy(tokens = continued.tokens + draft.tokens,
@@ -1956,7 +1991,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         saveJob?.join()
         if (engine.isLoaded) updateMetrics()
-        rawStream = output.toString()
+        val finalText = output.toString()
+        coalescer.reset(finalText)
+        publishStream(finalText)
         lastTokens = result.tokens
         lastTps = result.tokensPerSec
         if (result.status < 0) chatError = "${result.error ?: "token_decode: generation failed"} " +
@@ -1967,14 +2004,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             null
         }
-        val timing = if (appendContinuation && resolvedReplaced != null) {
+        val timing = (if (appendContinuation && resolvedReplaced != null) {
             resolvedReplaced.timing?.followedBy(result.timing) ?: result.timing
         } else {
             result.timing
-        }
+        })?.copy(residentBytes = residentBytes())
         val message = ChatMessage(
             role = "assistant",
-            content = rawStream,
+            content = finalText,
             cutOff = result.isStopped || result.isContextFull || result.tokens >= limit,
             timing = timing,
             backend = activeBackendLabel,
@@ -2036,7 +2073,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
             regeneratingMessageId = null
             streamActive = false
-            rawStream = ""
+            coalescer.reset()
+            publishStream("")
         }
         syncActiveToStore()
         if (targetMessageId == null) saveKvCacheAfterTurn()
@@ -2843,7 +2881,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         regeneratingMessageId = targetMessageId
         isGenerating = true
         streamActive = true
-        rawStream = ""
+        coalescer.reset()
+        publishStream("")
         isPrefilling = false
         lastTokens = 0
         lastTps = 0.0
@@ -2851,12 +2890,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val thinking = StringBuilder()
             val answer = StringBuilder()
             val backend = "Cloud · ${preset.label}"
-            fun render() {
-                rawStream = buildString {
-                    if (thinking.isNotEmpty()) append(ThinkBlocks.SHORT_OPEN).append(thinking).append(ThinkBlocks.SHORT_CLOSE)
-                    append(answer)
-                }
-            }
+            fun render(): String = buildString {
+                if (thinking.isNotEmpty()) append(ThinkBlocks.SHORT_OPEN).append(thinking).append(ThinkBlocks.SHORT_CLOSE)
+                append(answer)
+            }.also(::publishStream)
             fun commitCloudReply(replyText: String, cutOff: Boolean) {
                 if (replyText.isBlank() || currentSession?.id != targetSessionId) return
                 if (targetMessageId == null) {
@@ -2907,24 +2944,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         val now = android.os.SystemClock.elapsedRealtime()
                         if (now >= nextUpdate) {
                             render()
-                            nextUpdate = now + 40L
+                            nextUpdate = now + 32L
                         }
                     }
                 }
-                render()
-                commitCloudReply(rawStream, cutOff = false)
-                rawStream = ""
+                val completed = render()
+                commitCloudReply(completed, cutOff = false)
+                publishStream("")
                 syncActiveToStore()
             } catch (e: CancellationException) {
-                render()
-                commitCloudReply(rawStream, cutOff = true)
-                rawStream = ""
+                commitCloudReply(render(), cutOff = true)
+                publishStream("")
                 syncActiveToStore()
             } catch (e: Exception) {
-                render()
-                val partial = rawStream
+                val partial = render()
                 commitCloudReply(partial, cutOff = true)
-                rawStream = ""
+                publishStream("")
                 if (partial.isNotBlank()) syncActiveToStore()
                 chatError = "Cloud: ${e.message ?: e.javaClass.simpleName}"
             } finally {

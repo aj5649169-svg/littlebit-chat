@@ -25,6 +25,10 @@ std::string last_error;
 // SD1.5 checkpoint) and for sampling (step / effective steps).
 enum Phase { PHASE_IDLE = 0, PHASE_LOADING = 1, PHASE_SAMPLING = 2, PHASE_VAE = 3, PHASE_DONE = 4 };
 std::atomic<int> phase{PHASE_IDLE};
+// Highest phase reached by this render. A GPU -> CPU retry reloads weights and
+// emits loading callbacks again; those must never rewind a run that already
+// sampled or decoded.
+std::atomic<int> phase_floor{PHASE_IDLE};
 std::atomic<int> step{0};
 std::atomic<int> total{0};
 std::atomic<int> requested{0};
@@ -33,6 +37,21 @@ std::atomic<bool> rendering{false};
 std::atomic<bool> sampling_started{false};
 
 constexpr long long FULL_TAESD_MIN_BYTES = 7LL * 1024LL * 1024LL;
+
+// A sampler denominator is small and differs from the request by at most one
+// step (img2img rounds floor(steps * strength) itself). A tensor-loader or VAE
+// tile denominator is not a sampler step.
+bool samplerDenominator(int all, int rq) {
+    if (rq <= 0 || all <= 0 || all > 64) return false;
+    const int diff = all > rq ? all - rq : rq - all;
+    return diff <= 1;
+}
+
+void advancePhase(int next) {
+    int floor = phase_floor.load();
+    while (next > floor && !phase_floor.compare_exchange_weak(floor, next)) {}
+    phase.store(next < floor ? floor : next);
+}
 
 void set_last_error(const std::string &message) {
     std::lock_guard<std::mutex> guard(error_lock);
@@ -67,12 +86,18 @@ std::string label() {
             return tt > 0 ? "Loading weights… " + std::to_string(percent(st, tt)) + "%" : "Loading weights…";
         case PHASE_SAMPLING: {
             const int denom = rq > 0 ? rq : tt;
-            if (rq > 0 && tt != rq) return "Loading weights…";
+            if (rq > 0 && !samplerDenominator(tt, rq)) return "Loading weights…";
             if (denom <= 0) return "Sampling…";
             const int shown = st < 1 ? 1 : (st > denom ? denom : st);
             return "Step " + std::to_string(shown) + " / " + std::to_string(denom);
         }
         case PHASE_VAE:
+            // At decode entry the sampler leaves step == total == requested.
+            // That one snapshot is not a tile count; later tile callbacks are.
+            if (tt > 0 && tt <= 256 && !(st == tt && tt == rq)) {
+                const int shown = st < 0 ? 0 : (st > tt ? tt : st);
+                return "Decoding VAE… " + std::to_string(shown) + "/" + std::to_string(tt);
+            }
             return "Decoding VAE…";
         case PHASE_DONE:
             return "Done";
@@ -82,23 +107,34 @@ std::string label() {
 }
 
 void progress(int n, int all, float, void *) {
-    const int current_phase = phase.load();
+    const int current_phase = phase_floor.load();
     const int rq = requested.load();
     if (current_phase == PHASE_VAE) {
-        // VAE tiling has its own denominator; keep the decode phase visible.
+        // VAE tiling has its own denominator. Keep the decode phase and expose
+        // its tile count, but never treat the loader's 686-tensor denominator
+        // as tile progress.
+        if (all > 0 && all <= 256 && !(n == all && all == rq)) {
+            step.store(n);
+            total.store(all);
+        }
+        phase.store(PHASE_VAE);
         return;
     }
-    if (sampling_started.load() && rq > 0 && all == rq) {
+    if (sampling_started.load() && samplerDenominator(all, rq)) {
         step.store(n);
         total.store(all);
-        phase.store(n >= all ? PHASE_VAE : PHASE_SAMPLING);
+        advancePhase(n >= all ? PHASE_VAE : PHASE_SAMPLING);
         return;
     }
-    // The tensor loader can run lazily during the first diffusion pass. Its
-    // denominator is the number of checkpoint tensors, not sampler steps.
+    // A lazy tensor load can run during the first diffusion pass. Once this
+    // render reached sampling, a retry or lazy load must not rewind progress.
+    if (current_phase >= PHASE_SAMPLING) {
+        phase.store(current_phase);
+        return;
+    }
     step.store(n);
     total.store(all);
-    phase.store(PHASE_LOADING);
+    advancePhase(PHASE_LOADING);
 }
 
 std::string str(JNIEnv *env, jstring s) {
@@ -221,6 +257,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_littlebit_chat_studio_SdNative_prepar
     total.store(0);
     requested.store(0);
     phase.store(PHASE_LOADING);
+    phase_floor.store(PHASE_LOADING);
     set_last_error("");
 }
 
@@ -363,6 +400,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
         requested.store(effective_steps);
         step.store(0); total.store(effective_steps);
         phase.store(PHASE_LOADING);
+        phase_floor.store(PHASE_LOADING);
         sampling_started.store(false);
         sd_set_log_callback(log_callback, nullptr);
         sd_set_progress_callback(progress, nullptr);
@@ -377,7 +415,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
                 // Model, TAESD or context settings changed: release the old
                 // context before loading the replacement to avoid double RAM.
                 clear_cached_context();
-                phase.store(PHASE_LOADING);
+                // phase_floor keeps a fallback load from rewinding progress.
                 ctx = new_sd_ctx(&c);
                 if (!ctx) continue;
                 cache_context(key, ctx);
@@ -393,9 +431,10 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
                 clear_cached_context();
                 break;
             }
-            phase.store(PHASE_LOADING);
-            step.store(0);
-            total.store(effective_steps);
+            // Do not reset step/phase here: this loop can be the CPU fallback
+            // after a GPU attempt, and a rewind to "Step 1 / N" is the bug we
+            // are fixing. phase_floor already prevents loader callbacks from
+            // moving the label backwards.
             sampling_started.store(true);
             sd_image_t *result=nullptr;
             int n=0;
@@ -420,10 +459,11 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
                 clear_cached_context();
                 throw std::runtime_error("Cancelled");
             }
-            phase.store(PHASE_DONE);
+            advancePhase(PHASE_DONE);
             return out;
         }
         phase.store(PHASE_IDLE);
+        phase_floor.store(PHASE_IDLE);
         std::string message;
         if (cancelled.load()) {
             message = "Cancelled";
@@ -440,6 +480,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
         }
         clear_cached_context();
         phase.store(PHASE_IDLE);
+        phase_floor.store(PHASE_IDLE);
         std::string message = cancelled.load() ? "Cancelled" : e.what();
         if (!cancelled.load()) {
             const std::string logged = error_text();

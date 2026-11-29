@@ -26,6 +26,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,15 +50,17 @@ import androidx.compose.ui.unit.sp
  * transitive tree into a CPU-bound chat app).
  */
 
+// Completed blocks are immutable so Compose can skip them while only the
+// trailing block grows during streaming.
 private sealed interface MdBlock {
-    data class Heading(val level: Int, val text: String) : MdBlock
-    data class Quote(val text: String) : MdBlock
-    data object Rule : MdBlock
-    data class Table(val rows: List<List<String>>) : MdBlock
-    data class Paragraph(val text: String) : MdBlock
-    data class Bullets(val items: List<String>) : MdBlock
-    data class Code(val lang: String, val code: String) : MdBlock
-    data class Math(val expression: String) : MdBlock
+    @Immutable data class Heading(val level: Int, val text: String) : MdBlock
+    @Immutable data class Quote(val text: String) : MdBlock
+    @Immutable data object Rule : MdBlock
+    @Immutable data class Table(val rows: List<List<String>>) : MdBlock
+    @Immutable data class Paragraph(val text: String) : MdBlock
+    @Immutable data class Bullets(val items: List<String>) : MdBlock
+    @Immutable data class Code(val lang: String, val code: String) : MdBlock
+    @Immutable data class Math(val expression: String) : MdBlock
 }
 
 private fun parseMarkdown(text: String, checkpoint: (Int, Int) -> Unit = { _, _ -> }): List<MdBlock> {
@@ -328,8 +332,10 @@ fun MarkdownText(
     val blocks = remember(text) { parser.update(text.replace("\r\n", "\n")) }
     val codeBg = MaterialTheme.colorScheme.surfaceVariant
     Column(modifier = modifier, verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
-        for (block in blocks) {
-            RenderBlock(block, color, codeBg)
+        for ((index, block) in blocks.withIndex()) {
+            // Stable key: finished blocks keep their slot while the last block
+            // grows, so only that block is re-measured per streamed token.
+            key(index, block) { RenderBlock(block, color, codeBg) }
         }
     }
 }

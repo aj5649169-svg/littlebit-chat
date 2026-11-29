@@ -118,6 +118,12 @@ class ImageProgressTest {
         assertEquals("Ready", ImageProgress.label(ImageProgress.PHASE_IDLE, 0, 0, 0))
     }
 
+    @Test fun `vae tiles are shown but final sampler counters are not`() {
+        assertEquals("Decoding VAE… 3 / 8", ImageProgress.label(ImageProgress.PHASE_VAE, 3, 8, 7))
+        assertEquals("Decoding VAE… 8 / 8", ImageProgress.label(ImageProgress.PHASE_VAE, 8, 8, 7))
+        assertEquals("Decoding VAE…", ImageProgress.label(ImageProgress.PHASE_VAE, 7, 7, 7))
+    }
+
     @Test fun percentClampsToZeroAndHundred() {
         assertEquals(0, ImageProgress.percent(0, 0))
         assertEquals(50, ImageProgress.percent(5, 10))

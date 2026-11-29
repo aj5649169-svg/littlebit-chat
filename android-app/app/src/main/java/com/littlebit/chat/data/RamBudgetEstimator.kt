@@ -24,6 +24,18 @@ object RamBudgetEstimator {
 
     enum class Risk { SAFE, TIGHT, DANGER }
 
+    /** Honest device-fit tiers for the Crisp Obsidian-Amber RAM card. */
+    enum class FitTier(val label: String) {
+        SMOOTH("Smooth on this device"),
+        NEAR_SWAP("Near swap limit"),
+        HIGH_STUTTER("High stutter risk"),
+    }
+
+    /** Safe headroom is a little under half of physical RAM (45–50%). */
+    const val SAFE_HEADROOM_FRACTION = 0.47
+    const val SMOOTH_MAX = 0.40
+    const val NEAR_SWAP_MAX = 0.55
+
     /** Weights grow ~15 % once llama.cpp repacks tensors into anonymous memory. */
     const val WEIGHT_OVERHEAD = 1.15
 
@@ -81,6 +93,44 @@ object RamBudgetEstimator {
 
     fun gb(bytes: Long): String =
         String.format(Locale.ROOT, "%.1f GB", bytes.toDouble() / (1024.0 * 1024.0 * 1024.0))
+
+    /** Total RAM the app may use without pushing the kernel toward swap. */
+    fun safeHeadroomBytes(totalBytes: Long): Long =
+        (totalBytes.coerceAtLeast(0L) * SAFE_HEADROOM_FRACTION).toLong()
+
+    /** Classifies an estimate as a fraction of physical RAM. */
+    fun fitTier(estimateBytes: Long, totalBytes: Long): FitTier {
+        val total = totalBytes.coerceAtLeast(1L)
+        val fraction = estimateBytes.coerceAtLeast(0L).toDouble() / total
+        return when {
+            fraction < SMOOTH_MAX -> FitTier.SMOOTH
+            fraction <= NEAR_SWAP_MAX -> FitTier.NEAR_SWAP
+            else -> FitTier.HIGH_STUTTER
+        }
+    }
+
+    data class DeviceFit(
+        val tier: FitTier,
+        val estimateBytes: Long,
+        val totalBytes: Long,
+        val safeHeadroomBytes: Long,
+    ) {
+        val fractionOfTotal: Float
+            get() = (estimateBytes.toFloat() / totalBytes.coerceAtLeast(1L)).coerceIn(0f, 1f)
+
+        val fractionOfHeadroom: Float
+            get() = (estimateBytes.toFloat() / safeHeadroomBytes.coerceAtLeast(1L)).coerceIn(0f, 1f)
+
+        val readout: String
+            get() = "${gb(estimateBytes)} / ${gb(safeHeadroomBytes)} safe headroom"
+    }
+
+    fun deviceFit(estimateBytes: Long, totalBytes: Long): DeviceFit = DeviceFit(
+        tier = fitTier(estimateBytes, totalBytes),
+        estimateBytes = estimateBytes.coerceAtLeast(0L),
+        totalBytes = totalBytes.coerceAtLeast(0L),
+        safeHeadroomBytes = safeHeadroomBytes(totalBytes),
+    )
 
     fun kvCacheBytes(nCtx: Int, q8Kv: Boolean = false): Long =
         nCtx.coerceAtLeast(0).toLong() * if (q8Kv) KV_BYTES_PER_TOKEN_Q8 else KV_BYTES_PER_TOKEN

@@ -133,6 +133,7 @@ import com.littlebit.chat.engine.ThermalGuard
 import com.littlebit.chat.engine.ThinkBlocks
 import com.littlebit.chat.engine.TokenEstimator
 import com.littlebit.chat.ui.theme.LocalReduceMotion
+import com.littlebit.chat.ui.theme.MonoTelemetry
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -1137,13 +1138,13 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
             ContextUsageBar(vm.used, vm.capacity)
         }
         val composerBorder = if (vm.input.isNotEmpty() || vm.isGenerating) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
         } else {
-            MaterialTheme.colorScheme.outlineVariant
+            MaterialTheme.colorScheme.outline
         }
         Surface(
             shape = RoundedCornerShape(26.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.95f),
             border = BorderStroke(1.dp, composerBorder),
             modifier = Modifier
                 .widthIn(max = 760.dp)
@@ -1433,6 +1434,16 @@ private fun Telemetry(vm: ChatViewModel, timing: ReplyTiming, backend: String) {
         text = timing.caption(vm.settings.captionMode),
         onClick = { details = true },
     )
+    val hud = timing.hudText()
+    if (hud.isNotEmpty()) {
+        Text(
+            text = hud,
+            style = MonoTelemetry.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+            modifier = Modifier.padding(start = 4.dp, top = 2.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
     if (details) ModalBottomSheet(
         onDismissRequest = { details = false },
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,

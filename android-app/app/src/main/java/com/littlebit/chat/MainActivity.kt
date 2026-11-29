@@ -35,10 +35,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Notes
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
@@ -74,6 +77,7 @@ import com.littlebit.chat.data.DraftChatPolicy
 import com.littlebit.chat.ui.AssistantsScreen
 import com.littlebit.chat.ui.ChatScreen
 import com.littlebit.chat.ui.ChatViewModel
+import com.littlebit.chat.ui.DrawerModel
 import com.littlebit.chat.ui.HistoryMenu
 import com.littlebit.chat.ui.LittleBitEmblem
 import com.littlebit.chat.ui.LorebooksScreen
@@ -85,8 +89,10 @@ import com.littlebit.chat.ui.RamGuardDialog
 import com.littlebit.chat.ui.SettingsScreen
 import com.littlebit.chat.ui.TonalPillButton
 import com.littlebit.chat.ui.modelTitle
+import com.littlebit.chat.ui.theme.CrispShapes
 import com.littlebit.chat.ui.theme.LittleBitTheme
 import com.littlebit.chat.ui.theme.LocalReduceMotion
+import com.littlebit.chat.ui.theme.ObsidianAmber
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -340,6 +346,7 @@ private fun RootScaffold(vm: ChatViewModel = viewModel()) {
                 vm = vm,
                 onBack = { hideIme(); screen = AppScreen.CHAT },
                 onOpenStudio = { hideIme(); screen = AppScreen.IMAGE_STUDIO },
+                onMenu = { hideIme(); scope.launch { drawerState.open() } },
             )
             AppScreen.IMAGE_STUDIO -> com.littlebit.chat.studio.ImageStudio(vm) {
                 hideIme()
@@ -385,6 +392,36 @@ private fun DrawerContent(
     onOpenPlugins: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var contentMatches by remember { mutableStateOf(emptySet<String>()) }
+    var moreTools by rememberSaveable { mutableStateOf(false) }
+    var showAllChats by rememberSaveable { mutableStateOf(false) }
+    // A draft that has never been persisted is not history. Filtering it here
+    // is what removes the ghost "New chat" rows from every fresh launch.
+    val sessions = vm.sortedSessions.filter { vm.isSessionPersisted(it.id) }
+    val sessionVersion = sessions.joinToString("\u0000") { session ->
+        "${session.id}\u0001${session.updatedAt}\u0001${session.title}"
+    }
+    LaunchedEffect(query, sessionVersion) {
+        contentMatches = emptySet()
+        if (query.isNotBlank()) contentMatches = vm.searchContentSessionIds(query)
+    }
+    val filtered = sessions.filter { session ->
+        session.title.contains(query, ignoreCase = true) || session.id in contentMatches
+    }
+    val visible = DrawerModel.visibleChats(filtered, showAllChats)
+    val today = java.time.LocalDate.now()
+    val zone = java.time.ZoneId.systemDefault()
+    val groups = visible.groupBy {
+        val date = java.time.Instant.ofEpochMilli(it.updatedAt).atZone(zone).toLocalDate()
+        when {
+            it.pinned -> "Pinned"
+            date >= today -> "Today"
+            date >= today.minusDays(7) -> "Previous 7 days"
+            else -> "Older"
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -392,87 +429,109 @@ private fun DrawerContent(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            LittleBitEmblem(size = 34.dp, breathing = vm.isLoaded)
+            LittleBitEmblem(size = 30.dp, breathing = vm.isLoaded)
             Column(Modifier.weight(1f)) {
-                Text("LittleBit Chat", style = MaterialTheme.typography.titleLarge, maxLines = 1)
+                Text("LittleBit", style = MaterialTheme.typography.titleMedium, maxLines = 1)
                 Text(
-                    text = vm.modelName?.let(::modelTitle) ?: if (vm.cloudSupported && vm.cloudMode) "Cloud API" else "No model loaded",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (vm.isLoaded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = vm.modelName?.let(::modelTitle)
+                        ?: if (vm.cloudSupported && vm.cloudMode) "Cloud API" else "No model loaded",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (vm.isLoaded) ObsidianAmber.successBright else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
 
         Surface(
             onClick = onNewChat,
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp),
+            shape = CrispShapes.pill,
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
             ) {
-                Icon(
-                    Icons.Default.Add,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
+                Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    "New chat",
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                )
+                Text("New chat", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
             }
         }
+        Spacer(Modifier.height(10.dp))
 
-        Spacer(Modifier.height(12.dp))
-        var query by remember { mutableStateOf("") }
-        var contentMatches by remember { mutableStateOf(emptySet<String>()) }
-        val sessions = vm.sortedSessions
-        val sessionVersion = sessions.joinToString("\u0000") { session ->
-            "${session.id}\u0001${session.updatedAt}\u0001${session.title}"
-        }
-        LaunchedEffect(query, sessionVersion) {
-            contentMatches = emptySet()
-            if (query.isNotBlank()) contentMatches = vm.searchContentSessionIds(query)
-        }
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
             singleLine = true,
-            shape = RoundedCornerShape(24.dp),
-            label = { Text("Search chats") },
+            shape = CrispShapes.pill,
+            placeholder = { Text("Search chats", style = MaterialTheme.typography.bodySmall) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            textStyle = MaterialTheme.typography.bodySmall,
             modifier = Modifier.fillMaxWidth(),
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(4.dp))
 
         LazyColumn(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            val today = java.time.LocalDate.now()
-            val zone = java.time.ZoneId.systemDefault()
-            val groups = sessions.filter { session ->
-                session.title.contains(query, ignoreCase = true) || session.id in contentMatches
-            }.groupBy {
-                val date = java.time.Instant.ofEpochMilli(it.updatedAt).atZone(zone).toLocalDate()
-                when {
-                    it.pinned -> "Pinned"
-                    date >= today -> "Today"
-                    date >= today.minusDays(7) -> "Previous 7 days"
-                    else -> "Older"
+            item(key = "workspace-label") { DrawerSectionLabel(DrawerModel.SECTIONS[0]) }
+            item(key = "nav-model-hub") {
+                DrawerNavRow("Model Hub", Icons.Default.FolderOpen, selected == AppScreen.MODEL_HUB, onOpenModelHub)
+            }
+            item(key = "nav-image-studio") {
+                DrawerNavRow("Image Studio", Icons.Default.Image, selected == AppScreen.IMAGE_STUDIO, onStudio)
+            }
+            item(key = "nav-assistants") {
+                DrawerNavRow("Characters & Notes", Icons.Default.Person, selected == AppScreen.ASSISTANTS, onOpenAssistants)
+            }
+            item(key = "nav-lorebooks") {
+                DrawerNavRow("Lorebooks", Icons.Default.Notes, selected == AppScreen.LOREBOOKS, onOpenLorebooks)
+            }
+            item(key = "more-tools") {
+                Surface(
+                    onClick = { moreTools = !moreTools },
+                    shape = CrispShapes.card,
+                    color = Color.Transparent,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            "More tools",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            if (moreTools) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (moreTools) "Collapse more tools" else "Expand more tools",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            if (moreTools) {
+                item(key = "nav-prompt-inspector") {
+                    DrawerNavRow("Prompt Inspector", Icons.Default.Description, selected == AppScreen.PROMPT_INSPECTOR, onOpenPromptInspector)
+                }
+                item(key = "nav-plugins") {
+                    DrawerNavRow("Plugins & Tools", Icons.Default.Build, selected == AppScreen.PLUGINS, onOpenPlugins)
+                }
+            }
+
+            item(key = "chats-label") {
+                Column {
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                    DrawerSectionLabel(DrawerModel.SECTIONS[1])
                 }
             }
             if (sessions.isEmpty()) {
@@ -499,8 +558,8 @@ private fun DrawerContent(
                     item(key = "section-$label") {
                         Text(
                             label,
-                            modifier = Modifier.padding(start = 10.dp, top = 10.dp, bottom = 2.dp),
-                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(start = 10.dp, top = 8.dp, bottom = 2.dp),
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -514,40 +573,41 @@ private fun DrawerContent(
                     }
                 }
             }
-
-            item(key = "drawer-divider") {
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                Text(
-                    "Workspace",
-                    modifier = Modifier.padding(start = 10.dp, bottom = 4.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            if (!showAllChats && filtered.size > visible.size) {
+                item(key = "show-more") {
+                    Surface(
+                        onClick = { showAllChats = true },
+                        shape = CrispShapes.pill,
+                        color = Color.Transparent,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text("Show more ⌄", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
             }
-
-            item(key = "nav-model-hub") {
-                DrawerNavRow("Model Hub", Icons.Default.FolderOpen, selected == AppScreen.MODEL_HUB, onOpenModelHub)
-            }
-            item(key = "nav-image-studio") {
-                DrawerNavRow("Image Studio", Icons.Default.Image, selected == AppScreen.IMAGE_STUDIO, onStudio)
-            }
-            item(key = "nav-assistants") {
-                DrawerNavRow("Characters & Notes", Icons.Default.Person, selected == AppScreen.ASSISTANTS, onOpenAssistants)
-            }
-            item(key = "nav-lorebooks") {
-                DrawerNavRow("Lorebooks", Icons.Default.Notes, selected == AppScreen.LOREBOOKS, onOpenLorebooks)
-            }
-            item(key = "nav-prompt-inspector") {
-                DrawerNavRow("Prompt Inspector", Icons.Default.Description, selected == AppScreen.PROMPT_INSPECTOR, onOpenPromptInspector)
-            }
-            item(key = "nav-plugins") {
-                DrawerNavRow("Plugins & Tools", Icons.Default.Build, selected == AppScreen.PLUGINS, onOpenPlugins)
-            }
-            item(key = "nav-settings") {
-                DrawerNavRow("Settings", Icons.Default.Settings, selected == AppScreen.SETTINGS, onOpenSettings)
-            }
+            item(key = "drawer-bottom-spacer") { Spacer(Modifier.height(8.dp)) }
         }
+
+        HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+        DrawerNavRow("Settings", Icons.Default.Settings, selected == AppScreen.SETTINGS, onOpenSettings)
     }
+}
+
+@Composable
+private fun DrawerSectionLabel(text: String) {
+    Text(
+        text,
+        modifier = Modifier.padding(start = 10.dp, top = 8.dp, bottom = 2.dp),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable
@@ -559,7 +619,7 @@ private fun DrawerNavRow(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
+        shape = CrispShapes.card,
         color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
         border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)) else null,
         modifier = Modifier
@@ -603,7 +663,7 @@ private fun ChatHistoryRow(
 
     Surface(
         onClick = onOpen,
-        shape = RoundedCornerShape(14.dp),
+        shape = CrispShapes.card,
         color = container,
         border = border,
         modifier = Modifier

@@ -36,6 +36,9 @@ object ImageProgress {
      */
     const val MAX_SAMPLING_STEPS = 40
 
+    /** VAE tiling emits tile indices, never the sampler's requested steps. */
+    const val MAX_VAE_TILES = 256
+
     /** Shown once `new_sd_ctx` finished and the text encoder starts. */
     const val ENCODING_LABEL = "Encoding prompt…"
 
@@ -95,6 +98,15 @@ object ImageProgress {
     fun weightsLabel(step: Int, total: Int): String =
         if (total > 0) "Loading weights… ${percent(step, total)}%" else "Loading weights…"
 
+    fun vaeLabel(step: Int, total: Int, requested: Int): String {
+        // The sampler leaves step == total == requested when decode starts;
+        // that one snapshot is not a tile count. Later tile callbacks are.
+        if (total <= 0 || total > MAX_VAE_TILES || (step == total && total == requested)) {
+            return "Decoding VAE…"
+        }
+        return "Decoding VAE… ${step.coerceIn(0, total)} / $total"
+    }
+
 
     /**
      * Classifies one native progress callback.
@@ -117,9 +129,9 @@ object ImageProgress {
     /** Single snapshot label, used when no run history is available. */
     fun label(phase: Int, step: Int, total: Int, requested: Int): String = when {
         phase == PHASE_DONE -> "Done"
-        // Native code leaves the final sampler counters in the snapshot when it
-        // enters the decode phase, so a step count here is never a tile count.
-        phase == PHASE_VAE -> "Decoding VAE…"
+        // Tile callbacks use their own denominator. The final sampler counters
+        // left in the snapshot are not tiles, so they keep the generic label.
+        phase == PHASE_VAE -> vaeLabel(step, total, requested)
         isSampling(step, total, requested) -> samplingLabel(step, total, requested)
         // Weights just finished: prompt encoding runs before the first step.
         weightsFinished(step, total) -> ENCODING_LABEL
@@ -161,11 +173,17 @@ object ImageProgress {
             if (current.phase == PHASE_VAE) {
                 weightsLoaded = true
                 // The decode owns the last stretch of the bar and may only
-                // advance it, never rewind it. The sampler counters still in the
-                // snapshot are not tiles, so the label stays generic until the
-                // native side reports real decode progress.
-                maxFraction = maxOf(maxFraction, 0.92f)
-                return "Decoding VAE…" to maxFraction
+                // advance it, never rewind it. Tile counters come from VAE
+                // tiling; the sampler's final counters stay generic.
+                val tiles = current.total in 1..MAX_VAE_TILES &&
+                    !(current.step == current.total && current.total == current.requested)
+                if (!tiles) {
+                    maxFraction = maxOf(maxFraction, 0.92f)
+                    return "Decoding VAE…" to maxFraction
+                }
+                val tile = current.step.coerceIn(0, current.total)
+                maxFraction = maxOf(maxFraction, 0.92f + 0.07f * (tile.toFloat() / current.total))
+                return vaeLabel(current.step, current.total, current.requested) to maxFraction
             }
             if (current.phase == PHASE_IDLE) return "Ready" to maxFraction
             if (isSampling(current.step, current.total, current.requested)) {

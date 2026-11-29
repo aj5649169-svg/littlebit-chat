@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -81,12 +82,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.littlebit.chat.ui.BadgeChip
 import com.littlebit.chat.ui.ChatViewModel
-import com.littlebit.chat.ui.FitLabel
 import com.littlebit.chat.ui.LittleBitEmblem
 import com.littlebit.chat.ui.LittleBitSlider
 import com.littlebit.chat.ui.TonalPillButton
-import com.littlebit.chat.ui.freeMemory
+import com.littlebit.chat.ui.theme.CrispShapes
 import com.littlebit.chat.ui.theme.LocalReduceMotion
+import com.littlebit.chat.ui.theme.ObsidianAmber
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -257,7 +258,6 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
         )
     }
 
-    val free = freeMemory()
     Scaffold(
         topBar = {
             TopAppBar(
@@ -299,7 +299,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                 val weight = st.slots[i]
                 Card(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(20.dp),
+                    shape = CrispShapes.card,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                 ) {
                     Column(
@@ -308,11 +308,17 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Column(Modifier.weight(1f)) {
-                                Text(
-                                    label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (weight?.staged == true) {
+                                        BadgeChip("Ready", ObsidianAmber.success)
+                                    }
+                                }
                                 Text(
                                     weight?.name ?: "Not selected",
                                     style = MaterialTheme.typography.titleSmall,
@@ -356,7 +362,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
 
             Card(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(20.dp),
+                shape = CrispShapes.card,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
             ) {
                 Column(
@@ -368,8 +374,8 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("Fast VAE (TAESD)", style = MaterialTheme.typography.titleSmall)
                                 BadgeChip(
-                                    text = if (st.taesd != null) "Staged" else "Optional",
-                                    color = if (st.taesd != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = if (st.taesd != null) "Ready" else "Optional",
+                                    color = if (st.taesd != null) ObsidianAmber.success else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             Text(
@@ -436,17 +442,6 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                 }
             }
 
-            val peak = (st.slots.filterNotNull().maxOfOrNull { it.bytes } ?: 0L) + 1024L * 1024 * 1024
-            if (st.slots[0] != null) {
-                FitLabel(
-                    when {
-                        peak > free -> "High OOM risk"
-                        peak > free * .70 -> "Tight — lower resolution"
-                        else -> "Fits well"
-                    },
-                )
-            }
-
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TonalPillButton(
                     text = if (st.source == null) "Choose photo" else "Replace photo",
@@ -465,7 +460,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
 
             st.source?.let { image ->
                 Card(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = CrispShapes.card,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                 ) {
@@ -556,7 +551,10 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
             )
             if (st.source == null) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     for (s in listOf(512 to 512, 512 to 768, 768 to 512, 1024 to 1024)) {
@@ -566,6 +564,8 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                             label = { Text("${s.first}×${s.second}", maxLines = 1, softWrap = false) },
                         )
                     }
+                    // Keeps the last chip clear of the screen edge while scrolling.
+                    Spacer(Modifier.width(12.dp))
                 }
             }
             if (!qwen) {
@@ -632,7 +632,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                     (!qwen || (st.slots.getOrNull(1)?.file != null && st.slots.getOrNull(2)?.file != null && (st.source == null || st.slots.getOrNull(3)?.file != null)))
                 if (needsInpaint) {
                     Card(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = CrispShapes.studio,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f)),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
                     ) {
@@ -682,7 +682,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
             val combinedError = vm.studioError ?: error.takeIf { it.isNotEmpty() }
             combinedError?.let { msg ->
                 Card(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = CrispShapes.studio,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
                 ) {
@@ -697,7 +697,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
 
             vm.studioResult?.let { image ->
                 Card(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = CrispShapes.card,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                 ) {
@@ -852,7 +852,7 @@ private fun StudioProgressPreview(
     }
 
     Card(
-        shape = RoundedCornerShape(20.dp),
+        shape = CrispShapes.card,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
@@ -864,7 +864,7 @@ private fun StudioProgressPreview(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(ratio)
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(CrispShapes.studio)
                     .background(
                         Brush.linearGradient(
                             colors = listOf(
@@ -879,7 +879,7 @@ private fun StudioProgressPreview(
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     LittleBitEmblem(size = 56.dp, breathing = !reduceMotion)
                     Text(
-                        text = if (cancelling) "Stopping after current step…" else progressLabel,
+                        text = if (cancelling) "Stopping…" else progressLabel,
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
