@@ -1,12 +1,14 @@
+import java.io.File
+
 plugins { id("com.android.library") }
 
 // Keep native caching opt-in: builds without ccache use the NDK compiler directly.
 val ccacheOnPath = System.getenv("PATH").orEmpty()
-    .split(java.io.File.pathSeparatorChar)
+    .split(File.pathSeparatorChar)
     .filter { it.isNotBlank() }
     .any { dir ->
         listOf("ccache", "ccache.exe").any { name ->
-            java.io.File(dir, name).let { it.isFile && it.canExecute() }
+            File(dir, name).let { it.isFile && it.canExecute() }
         }
     }
 

@@ -1,4 +1,5 @@
 import com.android.build.api.artifact.SingleArtifact
+import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 
 plugins {
@@ -10,11 +11,11 @@ plugins {
 // Only hand CMake a compiler launcher when ccache is actually installed, so
 // local builds without ccache keep compiling with the NDK compiler directly.
 val ccacheOnPath = System.getenv("PATH").orEmpty()
-    .split(java.io.File.pathSeparatorChar)
+    .split(File.pathSeparatorChar)
     .filter { it.isNotBlank() }
     .any { dir ->
         listOf("ccache", "ccache.exe").any { name ->
-            java.io.File(dir, name).let { it.isFile && it.canExecute() }
+            File(dir, name).let { it.isFile && it.canExecute() }
         }
     }
 
