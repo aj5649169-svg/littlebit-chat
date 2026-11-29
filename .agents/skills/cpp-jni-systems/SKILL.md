@@ -1,6 +1,6 @@
 ---
 name: cpp-jni-systems
-description: C++ and Android JNI/NDK rules for LittleBit Chat's llama.cpp and stable-diffusion.cpp engines. Use when editing llama_jni.cpp, sd_jni.cpp, LlamaJni.kt, SdNative.kt, CMakeLists.txt, exports.map, patches/*.diff, GGUF/sd model loading, sampling, KV cache, Vulkan/GPU offload, or any packaged .so.
+description: C++ and Android JNI/NDK rules for LittleBit Chat's llama.cpp and stable-diffusion.cpp engines, covering llama_jni.cpp, sd_jni.cpp, LlamaJni.kt, SdNative.kt, CMakeLists.txt, exports.map, patches, GGUF or sd model loading, sampling, KV cache, Vulkan/GPU offload and packaged .so files.
 ---
 
 # C++ & JNI systems
@@ -88,5 +88,6 @@ The linker does not check this; a mismatch is `UnsatisfiedLinkError` at first ca
    `external fun` list in `LlamaJni.kt`, in order.
 2. No new symbol crossed into the wrong CMake target.
 3. `exports.map` covers every new `sd_jni` export.
-4. `git apply --check` passes for both patches.
+4. Each patch in `patches/` passes `git apply --check` on the pristine submodule, or
+   `git apply --reverse --check` when it is already applied, in filename order.
 5. Kotlin callers compile against both flavors.

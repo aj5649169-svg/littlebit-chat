@@ -122,8 +122,8 @@ class V150RegressionTest {
         assertEquals("Step 5 / 5", atStep.first)
         val stepFraction = atStep.second
 
-        val decode = tracker.update(ImageProgress.Snapshot(ImageProgress.PHASE_VAE, 2, 4, 5))
-        assertEquals("Decoding VAE (tile 2 / 4)…", decode.first)
+        val decode = tracker.update(ImageProgress.Snapshot(ImageProgress.PHASE_VAE, 5, 5, 5))
+        assertEquals("Decoding VAE…", decode.first)
         assertTrue(decode.second >= stepFraction)
 
         // The GPU→CPU fallback replays the loader; the UI must not fall back with it.
@@ -142,8 +142,10 @@ class V150RegressionTest {
     }
 
     @Test
-    fun `vae label falls back to a plain decode message without tile counts`() {
-        assertEquals("Decoding VAE…", ImageProgress.vaeLabel(0, 0))
+    fun `sampler counters never leak into the decode label`() {
+        // Native leaves the final sampler counters in the snapshot when it enters
+        // the decode phase; those are steps, not tiles.
+        assertEquals("Decoding VAE…", ImageProgress.label(ImageProgress.PHASE_VAE, 20, 20, 20))
         assertEquals("Decoding VAE…", ImageProgress.label(ImageProgress.PHASE_VAE, 0, 0, 5))
     }
 }
