@@ -739,8 +739,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // A replacement load unloads the current model first, so its resident
         // bytes count as free space for the estimate.
         val loaded = if (engine.isLoaded) modelInfo?.sizeBytes ?: 0L else 0L
+        val useVulkan = settings.vulkanOffload && !forceCpuAfterVulkanCrash
         return RamBudgetEstimator.estimate(
-            modelBytes, nCtx, settings.vulkanOffload, total, avail, low,
+            modelBytes, nCtx, useVulkan, total, avail, low,
             currentlyLoadedModelBytes = loaded,
         )
     }

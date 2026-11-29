@@ -352,11 +352,13 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
 
         sd_ctx_params_t c; sd_ctx_params_init(&c);
         const bool qwen=!paths[1].empty();
-        // An -inpainting checkpoint has no unconditional path: without a photo
-        // and a mask it loads, then stalls in the encoder. Fail fast and say why.
-        if(!qwen && rgb.empty() && isInpaintingModel(paths[0]))
+        // An -inpainting checkpoint has no unconditional path. It needs both
+        // the source image and the one-channel mask; with either missing it
+        // loads and then stalls in the encoder. Fail fast and say why.
+        if(!qwen && isInpaintingModel(paths[0]) && (rgb.empty() || gray.empty()))
             throw std::runtime_error("Inpainting checkpoints need a photo and a painted mask.");
-        // A mask without a photo is meaningless; drop it instead of hanging.
+        // A mask without a photo is meaningless for a normal img2img model;
+        // drop it instead of hanging.
         if(!gray.empty() && rgb.empty()) gray.clear();
         if(qwen) {
             c.diffusion_model_path=paths[0].c_str(); c.llm_path=paths[1].c_str();
