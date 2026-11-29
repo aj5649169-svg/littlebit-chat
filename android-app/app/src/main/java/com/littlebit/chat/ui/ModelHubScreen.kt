@@ -460,11 +460,9 @@ fun ModelHubScreen(
                                     selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                                     selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = crispFilter == name,
-                                    borderColor = MaterialTheme.colorScheme.outline,
-                                    selectedBorderColor = MaterialTheme.colorScheme.primary,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (crispFilter == name) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                                 ),
                                 label = { Text(name, maxLines = 1, softWrap = false) },
                             )
