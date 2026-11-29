@@ -294,27 +294,27 @@ private fun linked(text: String, color: Color, background: Color): AnnotatedStri
     }
 }
 
+/**
+ * Streaming block cache.
+ *
+ * Uses [MarkdownParser.splitStablePrefix] to cut the reply at the last finished
+ * blank line outside an open code fence, and [MarkdownParser.parseStream] to
+ * reuse the parsed blocks of that prefix. Only the still-growing tail is handed
+ * to [parseMarkdown] again, so a streaming reply is no longer re-parsed from the
+ * first token on every update.
+ */
 private class StreamingMarkdown {
+    private val memo = mutableMapOf<String, List<MdBlock>>()
     private var previous = ""
-    private var offset = 0
-    private val finished = mutableListOf<MdBlock>()
+    private var blocks: List<MdBlock> = emptyList()
 
     fun update(text: String): List<MdBlock> {
-        if (!text.startsWith(previous)) {
-            finished.clear()
-            offset = 0
-        }
+        if (text == previous) return blocks
+        // A rewritten reply (edit, regenerate, swipe) starts a fresh cache.
+        if (!text.startsWith(previous)) memo.clear()
         previous = text
-        var committed = 0
-        var length = 0
-        val tail = parseMarkdown(text.substring(offset)) { end, count ->
-            length = end
-            committed = count
-        }
-        val result = finished + tail
-        finished.addAll(tail.take(committed))
-        offset += length
-        return result
+        blocks = MarkdownParser.parseStream(text, memo) { parseMarkdown(it) }
+        return blocks
     }
 }
 

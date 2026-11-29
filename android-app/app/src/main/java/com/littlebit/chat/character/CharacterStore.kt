@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.mutableStateListOf
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 /**
@@ -60,10 +62,19 @@ class CharacterStore(context: Context) {
             root.mkdirs()
             val temp = File(root, fileFor(stamped.id) + ".tmp")
             temp.writeText(CharacterJson.write(stamped))
-            if (target.exists()) target.delete()
-            if (!temp.renameTo(target)) {
-                temp.copyTo(target, overwrite = true)
-                temp.delete()
+            // Replace the finished file in one move: deleting the old card first
+            // left no card at all when the write failed.
+            try {
+                Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: Exception) {
+                Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                runCatching { temp.delete() }
             }
             val index = cards.indexOfFirst { it.id == stamped.id }
             if (index >= 0) cards[index] = stamped else cards.add(stamped)
@@ -84,8 +95,11 @@ class CharacterStore(context: Context) {
 
     /**
      * Imports card bytes from a `.json` document or a PNG carrying a `chara`
-     * text chunk. [name] only suggests the stored id, so re-importing the same
-     * file updates the card instead of duplicating it.
+     * text chunk. [name] suggests the stored id when the document carries none.
+     *
+     * A document id that already belongs to a card is replaced by a fresh UUID:
+     * silently overwriting would also rewrite the instructions of every
+     * assistant linked to that card.
      */
     fun importBytes(bytes: ByteArray, name: String): CharacterJson.Result {
         if (bytes.isEmpty()) return CharacterJson.Result.Failure("That file is empty.")
@@ -110,7 +124,11 @@ class CharacterStore(context: Context) {
             .getOrElse { CharacterJson.Result.Failure("Could not read that card: ${it.message}") }
         if (parsed !is CharacterJson.Result.Success) return parsed
         val card = parsed.card
-        val id = if (card.id.isBlank()) Companion.sanitizeId(name) else card.id
+        val id = CharacterImport.importId(
+            documentId = card.id,
+            name = name,
+            taken = cards.map { it.id }.toSet(),
+        )
         val merged = card.copy(id = id, createdAt = card.createdAt.takeIf { it > 0L } ?: 0L)
         return if (upsert(merged)) {
             CharacterJson.Result.Success(merged)
@@ -123,12 +141,41 @@ class CharacterStore(context: Context) {
 
     companion object {
         /** Id safe for a filename: non-alphanumerics collapse to `_`. */
-        fun sanitizeId(raw: String): String {
-            val cleaned = raw.map { if (it.isLetterOrDigit() || it == '-' || it == '_') it else '_' }
-                .joinToString("")
-                .trim('_')
-                .take(64)
-            return cleaned.ifBlank { "card" }
-        }
+        fun sanitizeId(raw: String): String = CharacterImport.sanitizeId(raw)
+    }
+}
+
+/**
+ * Import identity policy.
+ *
+ * Pure Kotlin (no Android types) so the collision rule is unit-testable on the
+ * JVM: a document-supplied id is only reused when no card owns it yet.
+ */
+internal object CharacterImport {
+
+    /**
+     * Stored id for an imported card.
+     *
+     * A document that carries an id already used by another card gets a fresh
+     * UUID. Reusing the id would overwrite the stored card, and with it the
+     * instructions of every assistant linked to that card.
+     */
+    fun importId(
+        documentId: String,
+        name: String,
+        taken: Set<String>,
+        fresh: () -> String = { UUID.randomUUID().toString() },
+    ): String {
+        val wanted = sanitizeId(documentId.takeIf { it.isNotBlank() } ?: name)
+        return if (wanted in taken) fresh() else wanted
+    }
+
+    /** Id safe for a filename: non-alphanumerics collapse to `_`. */
+    fun sanitizeId(raw: String): String {
+        val cleaned = raw.map { if (it.isLetterOrDigit() || it == '-' || it == '_') it else '_' }
+            .joinToString("")
+            .trim('_')
+            .take(64)
+        return cleaned.ifBlank { "card" }
     }
 }

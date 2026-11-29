@@ -242,9 +242,20 @@ class ChatDao(private val helper: ChatDb) {
             }
 
             val retained = messages.drop(plan.removeIncoming)
+            // `messages.id` is a global primary key. Rows still stored belong to
+            // other chats or to older pages, so their ids are off limits; the
+            // rows just deleted above are gone and may be reused.
+            val takenIds = existingMessageIds(retained.map { it.id }).toMutableSet()
+            // Return the rows as stored, so a caller whose message got a fresh id
+            // (fork, re-import) keeps memory and SQLite in agreement.
+            val written = ArrayList<ChatMessage>(retained.size)
             retained.forEachIndexed { index, message ->
                 val ordinal = plan.retainedIncomingStart + index
-                val id = ChatSql.messageId(chatId, ordinal)
+                // The message's own UUID is its stored identity. Deriving it from
+                // `chatId#ordinal` changed a message's id on every reload and on
+                // every reorder, which broke UI keys and swipe linkage.
+                val id = ChatSql.storedMessageId(message.id, takenIds)
+                takenIds.add(id)
                 val createdAt = message.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis()
                 val record = ChatSql.toMessageRecord(
                     message = message,
@@ -265,12 +276,32 @@ class ChatDao(private val helper: ChatDb) {
                         SQLiteDatabase.CONFLICT_IGNORE,
                     )
                 }
+                written.add(ChatSql.toChatMessage(record))
             }
             db.setTransactionSuccessful()
-            return ReplacementResult(plan, retained)
+            return ReplacementResult(plan, written)
         } finally {
             db.endTransaction()
         }
+    }
+
+    /** Ids from [ids] that already exist in the messages table. */
+    private fun existingMessageIds(ids: List<String>): Set<String> {
+        val distinct = ids.filter { it.isNotBlank() }.distinct()
+        if (distinct.isEmpty()) return emptySet()
+        val found = HashSet<String>()
+        // Stay well under SQLite's bound-variable limit.
+        distinct.chunked(400).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            db.rawQuery(
+                "SELECT ${ChatSql.Messages.ID} FROM ${ChatSql.Messages.TABLE} " +
+                    "WHERE ${ChatSql.Messages.ID} IN ($placeholders)",
+                chunk.toTypedArray(),
+            ).use { cursor ->
+                while (cursor.moveToNext()) found.add(cursor.getString(0))
+            }
+        }
+        return found
     }
 
     /** Parses and inserts a legacy document in one SQLite transaction. */
@@ -377,15 +408,26 @@ class ChatDao(private val helper: ChatDb) {
         ChatSql.Messages.ACTIVE_VARIANT,
     )
 
-    private fun chatValues(chat: ChatRecord): ContentValues = ContentValues().apply {
-        put(ChatSql.Chats.ID, chat.id)
-        put(ChatSql.Chats.TITLE, chat.title)
-        put(ChatSql.Chats.CREATED_AT, chat.createdAt)
-        put(ChatSql.Chats.UPDATED_AT, chat.updatedAt)
-        put(ChatSql.Chats.PINNED, if (chat.pinned) 1 else 0)
-        put(ChatSql.Chats.TRIMMED, chat.trimmed)
-        put(ChatSql.Chats.ASSISTANT_ID, chat.assistantId)
-        put(ChatSql.Chats.LINK, chat.link)
+    /**
+     * Maps every chat column, summary pair included.
+     *
+     * Omitting `summary_text`/`summarized_until_ordinal` here silently dropped
+     * every summary written by [com.littlebit.chat.data.ChatStore.setSummary]
+     * on the next metadata save.
+     */
+    private fun chatValues(chat: ChatRecord): ContentValues {
+        val values = ContentValues()
+        ChatSql.chatColumns(chat).forEach { (column, value) ->
+            when (value) {
+                null -> values.putNull(column)
+                is String -> values.put(column, value)
+                is Boolean -> values.put(column, if (value) 1 else 0)
+                is Int -> values.put(column, value)
+                is Long -> values.put(column, value)
+                else -> values.put(column, value.toString())
+            }
+        }
+        return values
     }
 
     private fun messageValues(message: MessageRecord): ContentValues = ContentValues().apply {

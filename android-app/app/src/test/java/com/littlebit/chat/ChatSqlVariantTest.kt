@@ -155,4 +155,43 @@ class ChatSqlVariantTest {
         assertEquals(json, restored.variants[1].timingJson)
         assertEquals(timing, ChatSql.timingFromJson(restored.variants[1].timingJson))
     }
+
+    @Test
+    fun `chat column values carry the summary pair`() {
+        val record = ChatRecord(
+            id = "c",
+            title = "T",
+            createdAt = 1L,
+            updatedAt = 2L,
+            pinned = true,
+            trimmed = 3,
+            summaryText = "notes",
+            summarizedUntilOrdinal = 9,
+        )
+        val columns = ChatSql.chatColumns(record)
+        assertEquals("notes", columns[ChatSql.Chats.SUMMARY_TEXT])
+        assertEquals(9, columns[ChatSql.Chats.SUMMARIZED_UNTIL])
+        assertEquals(true, columns[ChatSql.Chats.PINNED])
+        assertEquals(3, columns[ChatSql.Chats.TRIMMED])
+        assertEquals(10, columns.size)
+        // A blank summary is stored as SQL NULL, never as an empty string.
+        assertEquals(null, ChatSql.chatColumns(record.copy(summaryText = "   "))[ChatSql.Chats.SUMMARY_TEXT])
+        assertEquals(null, ChatSql.chatColumns(record.copy(summaryText = null))[ChatSql.Chats.SUMMARY_TEXT])
+    }
+
+    @Test
+    fun `stored message ids stay unique across chats`() {
+        assertEquals("uuid-1", ChatSql.storedMessageId("uuid-1", emptySet()))
+        // A fork or a second import of the same document must not reuse a taken id.
+        assertEquals("fresh", ChatSql.storedMessageId("uuid-1", setOf("uuid-1")) { "fresh" })
+        assertEquals("fresh", ChatSql.storedMessageId("", emptySet()) { "fresh" })
+    }
+
+    @Test
+    fun `a stored message id survives the record round trip`() {
+        val message = ChatMessage(role = "user", content = "hi", id = "4b1d2a77-5a4b-4b1a-9a2e-0e7f6f6d1c11")
+        val row = ChatSql.toMessageRecord(message, chatId = "c", ordinal = 12)
+        assertEquals("4b1d2a77-5a4b-4b1a-9a2e-0e7f6f6d1c11", row.id)
+        assertEquals("4b1d2a77-5a4b-4b1a-9a2e-0e7f6f6d1c11", ChatSql.toChatMessage(row).id)
+    }
 }

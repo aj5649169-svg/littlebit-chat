@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.littlebit.chat.data.Assistant
@@ -35,6 +36,14 @@ import com.littlebit.chat.data.RamDialogPlan
 import com.littlebit.chat.data.NotesStore
 import com.littlebit.chat.data.ChatSummary
 import com.littlebit.chat.data.SettingsStore
+import com.littlebit.chat.data.lore.Lorebook
+import com.littlebit.chat.data.lore.LorebookJson
+import com.littlebit.chat.data.lore.LorebookStore
+import com.littlebit.chat.data.lore.LoreScanner
+import com.littlebit.chat.data.prompt.AssembledPrompt
+import com.littlebit.chat.data.prompt.AuthorNote
+import com.littlebit.chat.data.prompt.PromptAssembler
+import com.littlebit.chat.data.SharedIntents
 import com.littlebit.chat.engine.*
 import com.littlebit.chat.studio.ImageProgress
 import com.littlebit.chat.studio.StudioState
@@ -51,8 +60,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import com.littlebit.chat.studio.StudioHandoff
 
 /**
  * Shared state holder for the chat UI, model hub and settings screens.
@@ -72,9 +89,129 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     val settings = SettingsStore(app)
     private val store = ChatStore(app, File(app.filesDir, "chats/chats.json"))
 
+    // ---------------------------------------------------- immutable UI contract
+    // Derived state, not a parallel store: the snapshot values below are read
+    // from the same snapshot state the screens already render, so behaviour is
+    // unchanged while every screen gains a stable, complete contract.
+    val uiState: StateFlow<ChatUiState> = combine(
+        currentMessagesFlow(), inputFlow(), busyFlow(), sessionFlow(),
+    ) { messages, input, busy, session -> snapshotOf(messages, input, busy, session) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            // A static default snapshot: the previous `snapshotOf(...)` call read
+            // `streamActive` and other `by mutableStateOf` delegates before they
+            // were initialized, which crashed the app on every launch.
+            initialValue = ChatUiState.Initial,
+        )
+
+    /** Routes one [ChatAction] to the existing behaviour. */
+    fun dispatch(action: ChatAction) {
+        when (action) {
+            ChatAction.OpenChat -> Unit
+            ChatAction.OpenHistory -> Unit
+            ChatAction.OpenModelHub -> Unit
+            ChatAction.OpenSettings -> Unit
+            ChatAction.OpenImageStudio -> Unit
+            ChatAction.OpenAssistants -> Unit
+            ChatAction.OpenLorebooks -> Unit
+            ChatAction.OpenPromptInspector -> Unit
+            is ChatAction.UpdateInput -> input = action.text
+            ChatAction.Send -> send()
+            ChatAction.StopGeneration -> stopGeneration()
+            is ChatAction.Regenerate -> regenerate(action.index)
+            is ChatAction.ContinueReply -> continueReply(action.index)
+            is ChatAction.PreviousVariant -> prevVariant(action.index)
+            is ChatAction.NextVariant -> nextVariant(action.index)
+            is ChatAction.SelectVariant -> selectVariant(action.index, action.variant)
+            is ChatAction.EditMessage -> editMessage(action.index, action.content)
+            is ChatAction.RemoveMessage -> removeMessage(action.index)
+            ChatAction.DismissError -> chatError = null
+            ChatAction.NewChat -> createChat()
+            is ChatAction.OpenSession -> openSessionById(action.id)
+            ChatAction.LoadOlderMessages -> loadEarlierMessages()
+            ChatAction.SummarizeChat -> summarizeChat(force = true)
+            ChatAction.UnloadModel -> unloadModel()
+            ChatAction.ReloadLastModel -> reloadLastModel()
+            is ChatAction.QuickSwitchModel -> loadModelFromUri(android.net.Uri.parse(action.uri))
+            ChatAction.DismissUnloadBanner -> Unit
+            is ChatAction.ImportSharedText -> acceptSharedText(action.text)
+            is ChatAction.ImportChatJson -> importChat(action.text)
+            is ChatAction.ImportSillyTavern -> importSillyTavern(action.text)
+            is ChatAction.ImportOpenAi -> importOpenAiConversations(action.text)
+            is ChatAction.ImportCharacter -> importCharacter(action.bytes, action.name)
+            is ChatAction.LinkCharacter -> linkCharacter(action.assistantId, action.characterId)
+            is ChatAction.DeleteCharacter -> deleteCharacter(action.id)
+            is ChatAction.ImportLorebook -> importLorebook(action.bytes, action.name)
+            is ChatAction.SelectLorebook -> Unit
+            is ChatAction.SetAuthorNote -> setAuthorNote(action.text, action.depth)
+            is ChatAction.SelectAssistant -> selectAssistant(action.id)
+            is ChatAction.SelectTemplate -> settings.chatTemplate = action.id
+        }
+    }
+
+    private fun snapshotOf(
+        messages: List<ChatMessage>,
+        inputValue: String,
+        busy: Boolean,
+        session: ChatSession?,
+    ) = ChatUiState(
+        messages = messages,
+        input = inputValue,
+        busy = busy,
+        streaming = streamActive,
+        stream = rawStream,
+        isPrefilling = isPrefilling,
+        promptProgress = promptProgress,
+        promptDecoded = promptDecoded,
+        chatError = chatError,
+        sessions = store.sessions.toList(),
+        activeSessionId = session?.id,
+        activeSessionTitle = session?.title.orEmpty(),
+        activeSummary = session?.summaryText,
+        summarizedUntil = session?.summarizedUntilOrdinal ?: -1,
+        assistants = assistants,
+        activeAssistantId = activeAssistantId,
+        characters = characters,
+        activeCharacterId = activeCharacter()?.id,
+        modelLoaded = isLoaded,
+        modelName = modelInfo?.description,
+        usedTokens = used,
+        contextCapacity = capacity,
+        lastTps = lastTps,
+        lastTokens = lastTokens,
+        fastMode = fastMode,
+        cloudMode = settings.cloudMode,
+        searchQuery = searchQuery,
+        sources = listOfNotNull(session?.messages?.lastOrNull()?.sources?.takeIf { it.isNotEmpty() }).flatten(),
+        notes = notes,
+        systemPrompt = settings.systemPrompt,
+        persona = settings.persona,
+        attachments = if (attachment != null) 1 else 0,
+        unloadBannerVisible = false,
+    )
+
+    private fun currentMessagesFlow(): Flow<List<ChatMessage>> =
+        snapshotFlow { currentMessages.toList() }.distinctUntilChanged()
+
+    /** Opens one stored chat, replacing the currently loaded message list. */
+    fun openSessionById(id: String) {
+        val session = store.sessions.firstOrNull { it.id == id } ?: return
+        activate(session)
+    }
+
+    private fun inputFlow(): Flow<String> = snapshotFlow { input }.distinctUntilChanged()
+
+    private fun busyFlow(): Flow<Boolean> =
+        snapshotFlow { busy || isGenerating || streamActive }.distinctUntilChanged()
+
+    private fun sessionFlow(): Flow<ChatSession?> =
+        snapshotFlow { currentSession }.distinctUntilChanged()
+
     // ------------------------------------------------ assistants & context notes
     private val assistantStore = AssistantStore(app)
     private val characterStore = CharacterStore(app)
+    private val lorebookStore = LorebookStore(app)
     private val notesStore = NotesStore(app)
     var assistants by mutableStateOf<List<Assistant>>(emptyList())
         private set
@@ -152,6 +289,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var studioNativeLoaded by mutableStateOf(false)
         private set
 
+    /** The active Image Studio render, so a chat load can cancel and join it. */
+    private var studioJob: Job? = null
+
+    /**
+     * True while a rolling summary is generated.
+     *
+     * It is part of [busy], so the chat cannot be deleted or replaced under a
+     * summary that is about to be persisted. Declared before `init` runs.
+     */
+    private var summarizing by mutableStateOf(false)
+
     /** Persisted Image Studio state: navigating back never wipes the prompt or kills an active run. */
     val studioState = StudioState()
 
@@ -163,7 +311,54 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelImage() {
         if (!studioBusy) return
         studioNote = "Cancelling…"
+        studioState.cancelling = true
+        // The native call is blocking: this flag makes it return, and its exit
+        // path frees the cached `sd_ctx` and releases the shared engine lock.
+        // `studioBusy` clears in renderImage's finally, so Model Hub is never
+        // left looking at a chat that is still "busy".
         runCatching { com.littlebit.chat.studio.SdNative.cancel() }
+    }
+
+    /**
+     * Busy state that blocks starting a GGUF load.
+     *
+     * An Image Studio job is deliberately not part of this: a GGUF load cancels
+     * and releases the image engine instead of refusing to start.
+     */
+    private val busyForLlmLoad: Boolean
+        get() = summarizing || isGenerating || benchmarking || loadProgress >= 0f || ramWarning != null
+
+    /**
+     * Cancels a running/stalled Image Studio render and frees the cached native
+     * `sd_ctx` before the chat engine needs the RAM.
+     *
+     * A native render is a blocking call that owns the shared engine lock, so
+     * the join is bounded: once it returns, both the lock and its context are
+     * released. Staged image weights on disk are never deleted.
+     */
+    private suspend fun stopStudioForLlmLoad() {
+        val job = studioJob
+        if (job != null) {
+            runCatching { com.littlebit.chat.studio.SdNative.cancel() }
+            job.cancel()
+            withTimeoutOrNull(STUDIO_RELEASE_TIMEOUT_MS) { job.join() }
+            if (studioJob === job) studioJob = null
+        }
+        freeImageEngine()
+    }
+
+    /**
+     * Frees the cached stable-diffusion.cpp context immediately when no render
+     * owns it, and signals cancel when one does. No staged file is touched.
+     */
+    private fun freeImageEngine() {
+        if (!studioNativeLoaded) return
+        StudioHandoff.releaseImageEngine(
+            stagedFiles = studioState.stagedFiles(),
+            cancelRender = { if (studioBusy) runCatching { com.littlebit.chat.studio.SdNative.cancel() } },
+            unloadImageEngine = { runCatching { com.littlebit.chat.studio.SdNative.unload() } },
+        )
+        studioNativeLoaded = false
     }
 
     fun renderImage(notice: String? = null, render: () -> android.graphics.Bitmap) {
@@ -182,7 +377,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: LinkageError) {
             studioBusy = false; studioNote = null; studioError = e.message; return
         }
-        viewModelScope.launch(inference) {
+        val job = viewModelScope.launch(inference) {
             try {
                 cancelPrewarmSuspend()
                 engineMutex.withLock {
@@ -191,6 +386,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     cacheSession = null; capacity = 0
                     studioResult = render()
                 }
+            } catch (e: CancellationException) {
+                // A chat load cancelled this run so it could unload the engine
+                // and take the shared lock; the native exit already freed
+                // `sd_ctx`, so there is nothing to report.
+                studioError = null
+                throw e
             } catch (e: Exception) {
                 // Native cancel surfaces as IllegalStateException("Cancelled").
                 if (e.message == "Cancelled") {
@@ -206,9 +407,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } finally {
                 studioBusy = false
+                studioState.cancelling = false
                 if (notice == null && studioNote?.startsWith("Freed chat model RAM") == true) studioNote = null
             }
         }
+        studioJob = job
+        job.invokeOnCompletion { if (studioJob === job) studioJob = null }
     }
     // A pending RAM dialog also blocks re-entry, so a second tap cannot replace
     // the stored pending load while the modal is open.
@@ -220,7 +424,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     var ramWarning by mutableStateOf<RamWarning?>(null)
         private set
-    val busy get() = studioBusy || isGenerating || benchmarking || loadProgress >= 0f || ramWarning != null
+    val busy get() = studioBusy || summarizing || isGenerating || benchmarking || loadProgress >= 0f || ramWarning != null
     private var cacheSession: String? = null
     private var cacheSystem: String? = null
     val sortedSessions get() = sessions.sortedWith(compareByDescending<ChatSession> { it.pinned }.thenByDescending { it.updatedAt })
@@ -259,12 +463,33 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     fun dismissShared() { sharedText = null }
     fun receiveText(intent: android.content.Intent?) {
-        val key = when (intent?.action) {
-            android.content.Intent.ACTION_SEND -> android.content.Intent.EXTRA_TEXT
-            android.content.Intent.ACTION_PROCESS_TEXT -> android.content.Intent.EXTRA_PROCESS_TEXT
-            else -> return
-        }
-        if (intent.type == "text/plain") sharedText = intent.getCharSequenceExtra(key)?.take(32000)?.toString()?.takeIf { it.isNotBlank() }
+        if (intent == null) return
+        // `type` is often null for a text selection and no filter on it at all:
+        // rejecting a non-`text/plain` type dropped real selections.
+        val extracted = SharedIntents.extract(
+            action = intent.action,
+            type = intent.type,
+            extraText = intent.getCharSequenceExtra(android.content.Intent.EXTRA_TEXT)?.toString(),
+            processText = intent.getCharSequenceExtra(android.content.Intent.EXTRA_PROCESS_TEXT)?.toString(),
+        )
+        if (extracted !is SharedIntents.Result.Text) return
+        val text = extracted.text.take(SharedIntents.MAX_CHARS).takeIf { it.isNotBlank() } ?: return
+        // Staged only. The composer keeps whatever the user was typing until
+        // the confirmation dialog is answered; the intent itself is consumed by
+        // the activity, so a repeated delivery cannot overwrite newly typed text.
+        sharedText = text
+    }
+
+    /**
+     * Applies a confirmed share / select-text payload.
+     *
+     * The active draft is merged, never replaced, so confirming a share can not
+     * silently drop text the user already typed.
+     */
+    fun acceptSharedText(text: String) {
+        val merged = SharedIntents.mergeDraft(input, text)
+        sharedText = null
+        if (merged != input) onInputChange(merged)
     }
     private var backgroundJob: Job? = null
     fun foregrounded() { backgroundJob?.cancel() }
@@ -345,26 +570,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private var prewarmJob: Job? = null
 
     private val engineMutex = Mutex()
-
-    init {
-        store.load()
-        store.lastError?.let { chatError = it }
-        val restored = store.sessions.firstOrNull()
-        if (restored != null) activate(restored) else if (!store.oversized) createChat()
-        refreshLocalModels()
-        val (loadedAssistants, active) = assistantStore.load(settings.persona, settings.systemPrompt, settings.customPrompt)
-        assistants = loadedAssistants
-        activeAssistantId = active
-        notes = notesStore.load()
-        if (active != null) applyAssistant(loadedAssistants.firstOrNull { it.id == active }, persist = false)
-        if (cloudClient.supported) cloudMode = settings.cloudMode
-        refreshKvCacheSize()
-        // A 6 GB-class phone keeps the safe 2K window on first launch. An explicit
-        // user choice is never overwritten.
-        if (!settings.contextSizeChosen && RamBudgetEstimator.isSmallDevice(ramInfo().first)) {
-            settings.contextSize = 2048
-        }
-    }
 
     // ------------------------------------------------------------ RAM guard
 
@@ -675,7 +880,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** One-tap recovery from the `Model error` banner after a direct load failed. */
     fun importPrivateCopy() {
         val uri = lastDirectUri ?: return
-        if (busy) return
+        if (busyForLlmLoad) return
         copyFallbackAvailable = false
         openDocument(uri, preview = false, copyApproved = true)
     }
@@ -683,7 +888,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun loadModelFromUri(uri: Uri) = openDocument(uri, preview = false)
 
     private fun openDocument(uri: Uri, preview: Boolean, copyApproved: Boolean = false, ramApproved: Boolean = false) {
-        if (busy) return
+        if (busyForLlmLoad) return
+        // Picking a file (preview) must not disturb the Studio; an actual load
+        // releases the image engine before the RAM check.
+        if (!preview) freeImageEngine()
         val app = getApplication<Application>()
         cancelLoad = false
         canCancelLoad = true
@@ -837,12 +1045,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadLocalModel(file: File) {
-        if (busy) return
+        if (busyForLlmLoad) return
+        // Free the image engine first: the RAM estimate below must not count a
+        // cached `sd_ctx` that this load is about to replace.
+        freeImageEngine()
         guardRam(file.length(), file.name) { startLocalLoad(file) }
     }
 
     private fun startLocalLoad(file: File) {
-        if (busy) return
+        if (busyForLlmLoad) return
+        freeImageEngine()
         cancelLoad = false
         canCancelLoad = true
         loadProgress = 0f
@@ -903,6 +1115,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 "Only .gguf model files can be loaded."
             }
 
+            // symmetric auto-unload: a running or stalled Image Studio job is
+            // cancelled, its native context freed, and only then does llama.cpp
+            // take the shared engine lock. Staged weights are left on disk.
+            stopStudioForLlmLoad()
             cancelPrewarmSuspend()
             engineMutex.withLock {
                 // Always release: a previous model and the provider descriptor it
@@ -1188,6 +1404,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (turns.isEmpty()) return
         val prompt = ChatSummary.buildSummaryPrompt(session.summaryText.orEmpty(), turns)
         if (prompt.isBlank()) return
+        // The chat stays busy until the fold is persisted or abandoned, so it
+        // cannot be deleted while the write is in flight.
+        summarizing = true
         viewModelScope.launch(inference) {
             try {
                 engineMutex.withLock {
@@ -1200,15 +1419,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         if (produced.length < ChatSummary.MAX_SUMMARY_CHARS) produced.append(piece)
                     }
                     if (result.status >= 0 && produced.isNotBlank()) {
-                        store.setSummary(session, produced.toString(), turns.size)
-                        // The summary is now part of the system prompt.
-                        cacheSession = null
-                        invalidateDraft()
+                        // A chat deleted mid-summary is not resurrected: the
+                        // store refuses the write and the in-memory session is
+                        // left untouched.
+                        if (store.setSummary(session, produced.toString(), turns.size)) {
+                            // The summary is now part of the system prompt.
+                            cacheSession = null
+                            invalidateDraft()
+                        }
                     }
                 }
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 // A refused or failed summary must never break the chat.
+            } finally {
+                summarizing = false
             }
         }
     }
@@ -1224,6 +1449,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         /** Summaries are capped so one generation cannot run for the whole turn budget. */
         const val SUMMARY_MAX_TOKENS = 512
         val SUMMARY_TEMPERATURE = 0.2
+
+        /** Author's Note cap, generous enough for real editorial placement. */
+        const val MAX_NOTE_CHARS = 8 * 1024
+
+        /** How long a GGUF load waits for a cancelled native image render to exit. */
+        const val STUDIO_RELEASE_TIMEOUT_MS = 8_000L
     }
     fun continueReply(index: Int) {
         if (busy || !isLoaded || index != currentMessages.lastIndex) return
@@ -1824,6 +2055,77 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         return characterStore.find(linked)
     }
 
+    // ------------------------------------------------------- lorebooks & notes
+    val lorebooks: List<Lorebook> get() = lorebookStore.books.toList()
+
+    /**
+     * Author's Note text and depth, persisted with the settings.
+     *
+     * Initialized from the settings directly: an `init` block would run before
+     * this initializer and read an unset value.
+     */
+    var authorNote by mutableStateOf(
+        AuthorNote(settings.authorNote, PromptAssembler.normalizeDepth(settings.authorNoteDepth)),
+    )
+        private set
+
+    fun loadLorebooks() = lorebookStore.load()
+
+    fun setAuthorNote(text: String, depth: Int = authorNote.depth) {
+        authorNote = AuthorNote(text = text.take(MAX_NOTE_CHARS), depth = PromptAssembler.normalizeDepth(depth))
+        settings.authorNote = authorNote.text
+        settings.authorNoteDepth = authorNote.depth
+        invalidateDraft()
+    }
+
+    fun importLorebook(bytes: ByteArray, name: String) {
+        when (val result = lorebookStore.importBytes(bytes, name)) {
+            is LorebookJson.Result.Success -> chatError = null
+            is LorebookJson.Result.Failure -> chatError = result.message
+        }
+    }
+
+    fun deleteLorebook(id: String) = lorebookStore.delete(id)
+
+    /**
+     * Assembles the prompt through [PromptAssembler], so local and cloud turns
+     * share one path and the KV hash covers lore and the Author's Note.
+     */
+    fun assemblePrompt(userText: String, prior: List<ChatMessage>): AssembledPrompt {
+        val session = currentSession
+        val book = activeLorebook()
+        val history = if (book != null && !book.enabled) emptyList() else store.allMessages(session?.id.orEmpty())
+        val matches = book?.let {
+            LoreScanner.scan(it, history.map(::historyLine))
+        }.orEmpty()
+        return PromptAssembler.assemble(
+            systemPrompt = settings.systemPrompt,
+            characterCard = activeCharacter(),
+            userPersona = settings.persona,
+            userName = settings.persona,
+            loreMatches = matches,
+            authorNote = authorNote,
+            chatSummary = session?.summaryText,
+            history = if (prior.isEmpty()) history else prior,
+            userText = userText,
+            fast = fastMode,
+            chatTemplate = settings.chatTemplate,
+            customTemplate = settings.customTemplate,
+            modelDefaultRenderer = { system, turns ->
+                engine.formatChat(system, turns.map { it.role to it.content }, thinking = !fastMode)
+            },
+        )
+    }
+
+    private fun activeLorebook(): Lorebook? =
+        settings.activeLorebookId.takeIf { it.isNotBlank() }?.let { lorebookStore.find(it) }
+
+    private fun historyLine(message: ChatMessage): String = if (message.fast) {
+        ThinkBlocks.withNoThink(message.content, modelInfo?.architecture)
+    } else {
+        ThinkBlocks.strip(message.content)
+    }
+
     // ------------------------------------------------------------ context notes
     fun saveNote(note: ContextNote) {
         val list = notes.toMutableList()
@@ -2169,6 +2471,31 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 streamActive = false
                 isGenerating = false
             }
+        }
+    }
+
+    // Deliberately the LAST thing in the class body: property initializers run in
+    // source order, and this block reaches into `busy`, `input`, `currentMessages`
+    // and other snapshot state through `createChat()`/`activate()`. Running it
+    // before those delegates existed threw an NPE during ViewModel construction.
+    init {
+        store.load()
+        store.lastError?.let { chatError = it }
+        val restored = store.sessions.firstOrNull()
+        if (restored != null) activate(restored) else if (!store.oversized) createChat()
+        refreshLocalModels()
+        val (loadedAssistants, active) = assistantStore.load(settings.persona, settings.systemPrompt, settings.customPrompt)
+        assistants = loadedAssistants
+        activeAssistantId = active
+        notes = notesStore.load()
+        lorebookStore.load()
+        if (active != null) applyAssistant(loadedAssistants.firstOrNull { it.id == active }, persist = false)
+        if (cloudClient.supported) cloudMode = settings.cloudMode
+        refreshKvCacheSize()
+        // A 6 GB-class phone keeps the safe 2K window on first launch. An explicit
+        // user choice is never overwritten.
+        if (!settings.contextSizeChosen && RamBudgetEstimator.isSmallDevice(ramInfo().first)) {
+            settings.contextSize = 2048
         }
     }
 

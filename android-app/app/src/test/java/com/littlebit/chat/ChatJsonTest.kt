@@ -1,8 +1,10 @@
 package com.littlebit.chat
 
 import com.littlebit.chat.data.ChatImport
+import com.littlebit.chat.data.ChatImportResult
 import com.littlebit.chat.data.ChatJson
 import com.littlebit.chat.data.ChatMessage
+import com.littlebit.chat.data.ReplyVariant
 import com.littlebit.chat.net.JsonScan
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -73,6 +75,30 @@ class ChatJsonTest {
         )
         assertTrue(json.contains("\"sources\":[\"https://a.example\",\"https://b.example\"]"))
         assertEquals("weather", JsonScan.stringField(json, "searchQuery"))
+    }
+
+    @Test
+    fun `a swiped reply exports valid json`() {
+        val swiped = ChatMessage(
+            role = "assistant",
+            content = "second",
+            id = "msg-1",
+            variants = listOf(
+                ReplyVariant("msg-1#0", "first"),
+                ReplyVariant("msg-1#1", "second"),
+            ),
+            activeVariant = 1,
+        )
+        val json = encode(ChatJson.EncodedSession("chat-a", "t", 0L, messages = listOf(swiped)))
+        // The array separator and the next field used to both emit a comma,
+        // producing `],,"activeVariant"` and an unreadable export.
+        assertFalse(json.contains(",,"))
+        assertTrue(json.contains("],\"activeVariant\":1"))
+        val parsed = ChatImport.parse(json)
+        assertTrue(parsed is ChatImportResult.Success)
+        val message = (parsed as ChatImportResult.Success).chats.single().messages.single()
+        assertEquals(2, message.variants.size)
+        assertEquals("second", message.visibleContent)
     }
 
     @Test

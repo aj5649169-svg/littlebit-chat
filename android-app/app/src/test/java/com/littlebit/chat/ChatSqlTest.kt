@@ -27,10 +27,16 @@ class ChatSqlTest {
             ChatSql.Messages.SEARCH_QUERY,
             ChatSql.Messages.TIMING_JSON,
             ChatSql.Messages.CREATED_AT,
+            ChatSql.Messages.ACTIVE_VARIANT,
         )) {
             assertTrue("missing $column", ChatSql.CREATE_MESSAGES.contains(column))
         }
         assertTrue(ChatSql.CREATE_MESSAGES_INDEX.contains("messages(chat_id, ordinal)"))
+    }
+
+    @Test fun `schema has the rolling summary columns on chats`() {
+        assertTrue(ChatSql.CREATE_CHATS.contains(ChatSql.Chats.SUMMARY_TEXT))
+        assertTrue(ChatSql.CREATE_CHATS.contains(ChatSql.Chats.SUMMARIZED_UNTIL))
     }
 
     @Test fun `schema enables foreign keys and normal synchronous mode`() {
