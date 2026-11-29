@@ -79,4 +79,5 @@ object TokenEstimator {
 )
 
 /** Dense syntax characters that make a line estimate higher than prose. */
-private fun isCode(c: Char): Boolean = c in CODE_CHARS
+    private fun isCode(c: Char): Boolean = c in CODE_CHARS
+}
