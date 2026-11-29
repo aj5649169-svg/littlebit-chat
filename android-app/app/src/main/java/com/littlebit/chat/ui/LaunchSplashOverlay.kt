@@ -1,8 +1,10 @@
 package com.littlebit.chat.ui
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -25,20 +27,39 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.littlebit.chat.ui.theme.LocalReduceMotion
+import kotlinx.coroutines.launch
 
 /**
- * Cold-start opening motion: an amber aura blooms, the LittleBit emblem settles in
- * with a specular sweep, the wordmark rises, and the overlay crossfades into
- * Chat at ~1.1 s. Skipped immediately on reduced motion and never replayed on
- * configuration changes.
+ * Cold-start opening motion, Material 3 Expressive.
+ *
+ * Sequence (900 ms total): obsidian handoff → radial amber bloom → damped spring
+ * settle of the emblem (0.78 damping) → 6.dp wordmark glide → crossfade into
+ * Chat. Durations are chosen so the first usable frame lands inside ~1 s; the
+ * system animator duration scale still applies because Compose scales
+ * duration-based animations, and reduced motion skips the whole overlay.
  */
 @Composable
 fun LaunchSplashOverlay(onFinished: () -> Unit) {
     val reduceMotion = LocalReduceMotion.current
     val timeline = remember { Animatable(0f) }
+    val settle = remember { Animatable(0.86f) }
     LaunchedEffect(reduceMotion) {
         if (!reduceMotion) {
-            timeline.animateTo(1f, tween(durationMillis = 1100, easing = LinearEasing))
+            // The settle runs beside the timeline: a real damped spring, not a
+            // sine bounce, so the mark comes to rest without overshooting twice.
+            launch {
+                settle.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = 0.78f,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                )
+            }
+            timeline.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = SPLASH_MS, easing = LinearEasing),
+            )
         }
         onFinished()
     }
@@ -47,13 +68,12 @@ fun LaunchSplashOverlay(onFinished: () -> Unit) {
     if (progress >= 1f) return
 
     val accent = MaterialTheme.colorScheme.primary
-    val aura = (progress / 0.35f).coerceIn(0f, 1f)
-    val markIn = ((progress - 0.18f) / 0.48f).coerceIn(0f, 1f)
-    val sweep = ((progress - 0.28f) / 0.44f).coerceIn(0f, 1f)
-    val wordIn = ((progress - 0.52f) / 0.38f).coerceIn(0f, 1f)
-    val leaving = ((progress - 0.90f) / 0.10f).coerceIn(0f, 1f)
-    val settle = FastOutSlowInEasing.transform(markIn)
-    val markScale = 0.78f + 0.22f * settle + 0.045f * kotlin.math.sin(markIn * Math.PI).toFloat() * (1f - markIn)
+    val aura = Entrance.transform((progress / 0.30f).coerceIn(0f, 1f))
+    val markIn = Entrance.transform(((progress - 0.15f) / 0.47f).coerceIn(0f, 1f))
+    val sweep = ((progress - 0.30f) / 0.40f).coerceIn(0f, 1f)
+    val wordIn = Entrance.transform(((progress - 0.55f) / 0.37f).coerceIn(0f, 1f))
+    val leaving = Exit.transform(((progress - 0.92f) / 0.08f).coerceIn(0f, 1f))
+    val markScale = settle.value
 
     Box(
         modifier = Modifier
@@ -92,7 +112,7 @@ fun LaunchSplashOverlay(onFinished: () -> Unit) {
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.graphicsLayer {
                     alpha = wordIn
-                    translationY = (1f - wordIn) * 8.dp.toPx()
+                    translationY = (1f - wordIn) * 6.dp.toPx()
                 },
             )
             Spacer(Modifier.height(6.dp))
@@ -103,9 +123,18 @@ fun LaunchSplashOverlay(onFinished: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.graphicsLayer {
                     alpha = wordIn
-                    translationY = (1f - wordIn) * 8.dp.toPx()
+                    translationY = (1f - wordIn) * 6.dp.toPx()
                 },
             )
         }
     }
 }
+
+/** Material 3 Expressive motion budget for the cold start. */
+private const val SPLASH_MS = 900
+
+/** Expressive entrance curve: quick departure, long soft landing. */
+private val Entrance = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+
+/** Expressive exit curve: fast, decisive handoff. */
+private val Exit = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)

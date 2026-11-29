@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -120,15 +121,19 @@ fun LittleBitEmblem(
 
             if (sweepProgress != null) {
                 val x = w * (-0.3f + 1.6f * sweepProgress.coerceIn(0f, 1f))
-                drawLine(
-                    brush = Brush.linearGradient(
-                        colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.42f), Color.Transparent),
-                    ),
-                    start = Offset(x - 6.dp.toPx(), h * 0.15f),
-                    end = Offset(x + 6.dp.toPx(), h * 0.85f),
-                    strokeWidth = 9.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
+                // Clipped to the speech bubble: an unclipped 9.dp stroke left a
+                // grey/white bar floating outside the mark on every launch.
+                clipPath(bubble) {
+                    drawLine(
+                        brush = Brush.linearGradient(
+                            colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.42f), Color.Transparent),
+                        ),
+                        start = Offset(x - 6.dp.toPx(), h * 0.15f),
+                        end = Offset(x + 6.dp.toPx(), h * 0.85f),
+                        strokeWidth = 9.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
             }
         }
     }

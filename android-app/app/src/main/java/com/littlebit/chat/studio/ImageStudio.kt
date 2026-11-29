@@ -155,7 +155,14 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                         uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null, null,
                     )?.use { if (it.moveToFirst()) it.getString(0) else null }.orEmpty()
                     val bytes = resolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
-                    TaesdModel.validate(name, bytes)?.let { throw IllegalArgumentException(it) }
+                    // Validate the SafeTensors header, not the filename: a browser
+                    // download lands as `diffusion_pytorch_model (1).safetensors`.
+                    val header = if (bytes > 0) {
+                        resolver.openInputStream(uri)?.use { TaesdModel.readHeader(it, bytes) }
+                    } else {
+                        null
+                    }
+                    TaesdModel.validate(name, bytes, header)?.let { throw IllegalArgumentException(it) }
                     ImageModelStaging.stage(context, uri, TaesdModel.FILE_NAME, bytes)
                 }
             }.onSuccess { file ->

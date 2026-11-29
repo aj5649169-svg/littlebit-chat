@@ -39,6 +39,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.littlebit.chat.data.prompt.AssembledPrompt
 import com.littlebit.chat.engine.TokenEstimator
 import kotlinx.coroutines.launch
 
@@ -69,7 +70,11 @@ fun PromptInspectorScreen(vm: ChatViewModel, onBack: () -> Unit) {
         vm.fastMode,
         vm.isLoaded,
     ) {
-        vm.assemblePrompt(previewInput, prior)
+        // Reachable from the drawer with no model loaded and with no messages.
+        // Assembly reads the engine's chat template, so a failure renders an
+        // empty preview instead of crashing the screen (and the process).
+        runCatching { vm.assemblePrompt(previewInput, prior) }
+            .getOrElse { AssembledPrompt(system = "", turns = emptyList(), text = "", promptHash = "") }
     }
     val activeBook = vm.lorebooks.firstOrNull { it.id == vm.settings.activeLorebookId }?.takeIf { it.enabled }
     val matchedLore = remember(activeBook, prior, previewInput) {
@@ -157,6 +162,17 @@ fun PromptInspectorScreen(vm: ChatViewModel, onBack: () -> Unit) {
                             }
                         }
                     }
+                }
+            }
+
+            if (!vm.isLoaded) {
+                item(key = "inspector-unloaded") {
+                    InspectorSection(
+                        title = "Model not loaded",
+                        tokens = 0,
+                        body = "Load a GGUF model to preview the rendered prompt. " +
+                            "The section breakdown below is still available.",
+                    )
                 }
             }
 
