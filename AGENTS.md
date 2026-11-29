@@ -1,62 +1,63 @@
-# LittleBit Chat — agent contract
-
-Android app (Kotlin, Compose, JNI native engines) for local GGUF chat. Two flavors:
-`offline` (zero network) and `standard`. Skills live in `.agents/skills/`; read the
-routed one before touching its area, one skill at a time.
-
-## 1. Four behavioral rules (Karpathy)
-
-1. **Think before coding.** State assumptions. If two readings exist, name both and
-   pick one out loud. If blocked or ambiguous, stop and ask — do not guess silently.
-2. **Simplicity first.** Minimum code that solves the request. No speculative
-   abstraction, no unrequested configurability, no handling for impossible states.
-   If 200 lines could be 50, rewrite it.
-3. **Surgical changes.** Touch only what the task needs. Match existing style. Do not
-   refactor or "improve" adjacent code. Remove only orphans your own change created.
-   Every changed line must trace to the request.
-4. **Goal-driven execution.** Turn the task into a checkable result and verify it.
-   Build gate = CI; static gate = read/grep the real files; flavor gate = both source
-   sets. Report what you actually verified — never claim a run you did not make.
-
-## 2. Hard repository rules
-
-- **No local Android builds.** Never install or invoke a JDK, SDK, NDK, CMake or the
-  Gradle wrapper, and never run `./gradlew`. Verify Kotlin/C++ statically and let
-  `.github/workflows/build-android-apk.yml` be the compiler.
-- **No new Gradle dependencies.** Use what `android-app/app/build.gradle.kts` already
-  has plus platform APIs.
-- **Never edit** `third_party/`, `scripts/apply-patches.sh`, or
-  `.github/workflows/build-android-apk.yml`. Never hand-edit the submodule; keep
-  `llama.cpp` at `6aee508` with both patches applying idempotently.
-- **Never push `v*` tags**, never force-push, never rewrite published history.
-- **Flavors:** `offline` has no `INTERNET`, no `ACCESS_NETWORK_STATE`, no networking
-  code and no cloud UI; networking lives only under `src/standard/`. `CloudFactory`
-  and `Search` keep identical signatures in both sets; shared code compiles in both.
-- **Secrets:** never log, copy or commit API keys, keystores, `local.properties` or
-  `.env*`. Use the `AndroidKeyStore` helper in `src/standard`; never
-  `EncryptedSharedPreferences`.
-- **SAF:** open documents via `contentResolver.openInputStream(uri)` or a
-  `ParcelFileDescriptor`; never open `/proc/self/fd/<N>` by path from Kotlin.
-- **Skill folders are Markdown only:** no scripts, no `.git`, and no folders beyond
-  the seven routed below.
-
-## 3. 2-Strike anti-loop rule
-
-If the same command, check or CI job fails the same way twice, STOP. No third attempt,
-no "try something else and see". Report the exact command, the exact error lines and
-both attempts, then ask. Never run `sleep`/poll loops waiting for CI; audit untouched
-code instead or end the turn.
-
-## 4. Skill routing
-
-| When the task is | Read |
-| --- | --- |
-| Kotlin, Compose, ViewModel/Flow, edge-to-edge, JVM tests | `.agents/skills/kotlin-android-mastery/SKILL.md` |
-| `cpp/`, JNI, CMake, ggml, llama/sd engines, `.so`, ABI alignment | `.agents/skills/cpp-jni-systems/SKILL.md` |
-| Python scripts, repo automation, JSON/file tooling | `.agents/skills/python-tooling/SKILL.md` |
-| Any screen, theme, colour, chip, motion, Canvas drawing | `.agents/skills/ui-ux-craft-obsidian/SKILL.md` |
-| Scoping a release, sequencing work, ship decisions | `.agents/skills/ceo-product-orchestrator/SKILL.md` |
-| Reviewing a diff, CI red, CodeRabbit, flavor parity | `.agents/skills/code-review-and-shipping/SKILL.md` |
-| Adding or editing a skill | `.agents/skills/skill-hygiene-audit/SKILL.md` |
-
-If a skill ever disagrees with this file, this file wins and the skill is wrong.
+LittleBit Chat — Agent Contract (v2.0 Strict Execution)
+Android application (Kotlin, Jetpack Compose, Material 3, JNI/C++ native engines) for 100% local on-device GGUF chat and Stable Diffusion image generation.
+Two build flavors exist:
+offline: Strictly zero network (INTERNET and ACCESS_NETWORK_STATE forbidden, zero networking code, zero cloud UI).
+standard: Full local capabilities plus optional online model downloads and cloud integrations isolated strictly under src/standard/.
+Skills live in .agents/skills/. Read the routed skill before modifying files in its domain (one skill at a time).
+1. Four Behavioral Rules (Karpathy Engineering Standard)
+1. Think before coding. Read the real target files first. State assumptions explicitly. If two interpretations exist, name both and declare which one you are taking. If genuinely blocked or ambiguous, stop and ask—never guess silently.
+2. Simplicity first. Write the minimum clean code that solves the exact root cause. No speculative abstractions, no unrequested configurability, no dead wrappers. If 200 lines can be 50 clear lines, write 50.
+3. Surgical changes. Touch only files required by the assigned tasks. Match surrounding Kotlin/Compose/C++ style. Do not refactor unrelated code. Clean up only unused imports or orphans introduced by your own diff. Every changed line must trace directly to an assigned task ID.
+4. Goal-driven execution. Convert every task into a verifiable acceptance check. Build gate = GitHub Actions CI; static gate = reading/grepping real files and verifying JNI/Kotlin parity, brace balance, imports, and flavor manifests; flavor gate = both offline and standard source sets. Report ONLY checks you actually executed—never claim a build or test run you did not perform.
+2. Mandatory Task Ledger & Zero-Skip Enforcement (CRITICAL)
+All active engineering work is tracked in 5 mandatory folders under docs/tasks/:
+1. docs/tasks/01-stability-and-ram/TASKS.md
+2. docs/tasks/02-context-and-infinite-chat/TASKS.md
+3. docs/tasks/03-image-studio-and-taesd/TASKS.md
+4. docs/tasks/04-flagship-features/TASKS.md
+5. docs/tasks/05-ui-ux-polish/TASKS.md
+STRICT ZERO-SKIP & ZERO-SLEEP RULES (SEVERE PENALTY FOR VIOLATION)
+Breaking ANY rule below is a critical contract breach that causes immediate, automatic rejection of the entire PR and invalidation of the session:
+1. ZERO SILENT SKIPPING: You MUST complete EVERY task ID assigned to you in the prompt. Quietly dropping a difficult task, leaving a "Coming Soon" stub, shipping a no-op placeholder, or claiming completion without implementing the real logic is strictly forbidden.
+2. MANDATORY file:line PROOF ON EVERY [x]: You may ONLY change [ ] to [x] in a TASKS.md file AFTER writing the actual code and appending the exact file:line proof and verification note directly under that task.
+3. MANDATORY [NOT DONE] DISCLOSURE: If a task is genuinely impossible under Hard Repository Rules (for example, it strictly requires a forbidden external Gradle dependency or a missing native binary), you MUST explicitly mark it [NOT DONE] in TASKS.md and write the exact technical blocker, file paths inspected, and why it cannot be completed. Leaving a task silently skipped or pretending it is done is a severe violation.
+4. ZERO sleep / ZERO POLLING / CONTINUOUS WORK:
+NEVER execute sleep, timeout, wait, or gh run watch loops.
+Work continuously without pausing through every assigned task in sequence.
+Update all relevant TASKS.md checkboxes with file:line proof BEFORE committing.
+Run the complete Static Gate once across all changed files.
+Make ONE clean, atomic commit containing all completed tasks + updated TASKS.md files, push to trigger the GitHub Actions workflow, open/update the PR, print the final ledger summary, and STOP IMMEDIATELY.
+Never push multiple fragmented commits that trigger redundant CI runs.
+3. Hard Repository Rules (Non-Negotiable)
+No local Android builds: Never install or invoke a JDK, Android SDK, NDK, CMake, or the Gradle wrapper (./gradlew). Verify Kotlin, XML, and C++ statically and let .github/workflows/build-android-apk.yml act as the compiler.
+No new Gradle dependencies: Use only dependencies already declared in android-app/app/build.gradle.kts plus standard Android/JVM platform APIs.
+Protected paths: Never edit third_party/, scripts/apply-patches.sh, or .github/workflows/build-android-apk.yml unless the user gives an explicit one-time override for a CI-only PR. Never hand-edit the submodule; keep llama.cpp pinned at 6aee508 with both patches applying idempotently.
+Git history safety: Never push v* tags, never force-push, and never rewrite published history.
+Dual-flavor parity: offline MUST have zero INTERNET permission, zero ACCESS_NETWORK_STATE permission, zero networking imports/code, and zero cloud UI. All networking lives strictly under src/standard/. CloudFactory and Search MUST maintain identical public signatures across both flavors so shared code compiles cleanly in both.
+Secrets & storage: Never log, copy, or commit API keys, keystores, local.properties, or .env*. Use the AndroidKeyStore helper under src/standard/; never use EncryptedSharedPreferences.
+SAF discipline: Open user documents strictly via contentResolver.openInputStream(uri) or a ParcelFileDescriptor. Never open /proc/self/fd/<N> by string path from Kotlin.
+Skill folders: Markdown only—no scripts, no .git, and no folders beyond the seven routed below.
+4. 2-Strike Anti-Loop Rule
+If the exact same command, static check, or CI job fails in the same way twice, STOP IMMEDIATELY. Do not attempt a third blind retry. Report:
+1. The exact command or CI job name,
+2. Both failure logs/error lines,
+3. What you changed between Strike 1 and Strike 2,
+then hand back control and ask.
+5. Mandatory Static Gate (Run Before Every Push)
+Before pushing any commit, verify and report all of the following:
+1. Imports & references: Every edited Kotlin file has all required Compose/Android/Kotlin imports and zero unresolved symbols.
+2. JNI parity (if JNI touched): Exact 1-to-1 name and signature match between LlamaJni.kt <-> llama_jni.cpp and SdJni.kt <-> sd_jni.cpp.
+3. Syntax & formatting: Balanced braces/parentheses across all edited files and git diff --check clean.
+4. Offline flavor integrity: src/offline/AndroidManifest.xml and shared manifest contain zero INTERNET or ACCESS_NETWORK_STATE permissions; zero java.net.* / okhttp / network imports in shared or offline source sets.
+5. Protected-path & dependency check: git status confirms zero unauthorized edits to third_party/, scripts/apply-patches.sh, .github/workflows/, or build.gradle.kts dependencies.
+6. Task ledger sync: Every assigned task ID is updated in docs/tasks/**/TASKS.md as either [x] (with file:line proof) or [NOT DONE] (with exact blocker).
+6. Skill Routing
+7. When the task involves Read first
+Kotlin, Compose, ViewModel/Flow, edge-to-edge, JVM tests .agents/skills/kotlin-android-mastery/SKILL.md
+cpp/, JNI, CMake, ggml, llama/sd engines, .so, ABI alignment .agents/skills/cpp-jni-systems/SKILL.md
+Python scripts, repo automation, JSON/file tooling .agents/skills/python-tooling/SKILL.md
+Any screen, theme, colour, chip, motion, Canvas drawing .agents/skills/ui-ux-craft-obsidian/SKILL.md
+Scoping a release, sequencing work, ship decisions .agents/skills/ceo-product-orchestrator/SKILL.md
+Reviewing a diff, CI red, CodeRabbit, flavor parity .agents/skills/code-review-and-shipping/SKILL.md
+Adding or editing a skill .agents/skills/skill-hygiene-audit/SKILL.md
+Precedence: If any skill disagrees with AGENTS.md, AGENTS.md always wins.
