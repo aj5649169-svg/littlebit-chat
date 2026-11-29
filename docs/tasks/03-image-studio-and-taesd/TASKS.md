@@ -81,7 +81,16 @@
 
 ---
 
-## Verification — this audit pass (static only; CI confirmation **pending**)
+## Verification — this audit pass (static review + green CI)
+
+- **CI: green.** Run #107 (https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46300949736) passed on
+  `42e04768a00e52ac47508556ac31c88bc0a89991`. The step that fails first —
+  `Test and build debug APK (fast PR checks)` — runs `testOfflineDebugUnitTest`,
+  `testStandardDebugUnitTest`, `compileOfflineDebugKotlin`, `compileStandardDebugKotlin`
+  and `assembleOfflineDebug`, so both flavors compile and every JVM test above ran in CI.
+  Debug artifact: `app-debug-apk` (57 MB).
+- IMG-00's Kotlin surface is unchanged since the green run; `sd_jni.cpp` is untouched by
+  this pass (the ledger's native anchors are the pre-existing code).
 
 - Line anchors for `ui/ChatViewModel.kt` recomputed after this pass's IMG-00 changes; the
   watchdog notice now sits at `:477` and the whole IMG-00 block at `:407-481`, `:530`,

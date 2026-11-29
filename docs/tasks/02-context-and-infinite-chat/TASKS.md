@@ -68,7 +68,16 @@
 
 ---
 
-## Verification — this audit pass (static only; CI confirmation **pending**)
+## Verification — this audit pass (static review + green CI)
+
+- **CI: green.** Run #107 (https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46300949736) passed on
+  `42e04768a00e52ac47508556ac31c88bc0a89991`. The step that fails first —
+  `Test and build debug APK (fast PR checks)` — runs `testOfflineDebugUnitTest`,
+  `testStandardDebugUnitTest`, `compileOfflineDebugKotlin`, `compileStandardDebugKotlin`
+  and `assembleOfflineDebug`, so both flavors compile and every JVM test above ran in CI.
+  Debug artifact: `app-debug-apk` (57 MB).
+- Nothing in this folder was affected by the `EmptyState` fix beyond the two anchors
+  below the insertion point, which were re-pointed (`:1554`).
 
 - Line anchors in this ledger were recomputed against the current tree after the build fix
   shifted `ui/ChatScreen.kt`/`ui/ChatViewModel.kt`. CTX-03's no-model refusal now points at

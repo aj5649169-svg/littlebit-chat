@@ -67,7 +67,17 @@
 
 ---
 
-## Verification — this audit pass (static only; CI confirmation **pending**)
+## Verification — this audit pass (static review + green CI)
+
+- **CI: green.** Run #107 (https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46300949736) passed on
+  `42e04768a00e52ac47508556ac31c88bc0a89991`. The step that fails first —
+  `Test and build debug APK (fast PR checks)` — runs `testOfflineDebugUnitTest`,
+  `testStandardDebugUnitTest`, `compileOfflineDebugKotlin`, `compileStandardDebugKotlin`
+  and `assembleOfflineDebug`, so both flavors compile and every JVM test above ran in CI.
+  Debug artifact: `app-debug-apk` (57 MB).
+- UI-02's fix is the one that made CI green: capturing `maxHeight` as `viewportHeight`
+  before the `Column` lambda (`ui/ChatScreen.kt:1012`). The behaviour it was written for is
+  unchanged — centred when it fits, scrollable when it does not.
 
 - **UI-03 was the build-breaking file:** its manual-scroll guard used an illegal
   `do { val event = … } while (event…)`; it is now `while (true) { … break }`

@@ -87,7 +87,16 @@
 
 ---
 
-## Verification — this audit pass (static only; CI confirmation **pending**)
+## Verification — this audit pass (static review + green CI)
+
+- **CI: green.** Run #107 (https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46300949736) passed on
+  `42e04768a00e52ac47508556ac31c88bc0a89991`. The step that fails first —
+  `Test and build debug APK (fast PR checks)` — runs `testOfflineDebugUnitTest`,
+  `testStandardDebugUnitTest`, `compileOfflineDebugKotlin`, `compileStandardDebugKotlin`
+  and `assembleOfflineDebug`, so both flavors compile and every JVM test above ran in CI.
+  Debug artifact: `app-debug-apk` (57 MB).
+- The two Kotlin compile breaks are fixed: the `do/while` scoping (`ui/ChatScreen.kt:371`)
+  and the DSL-marker `maxHeight` read (`ui/ChatScreen.kt:1008-1023`).
 
 - **Build-breaking defect found and fixed:** `ui/ChatScreen.kt` used
   `do { val event = awaitPointerEvent(…) } while (event.changes.any { … })`. Kotlin does not
