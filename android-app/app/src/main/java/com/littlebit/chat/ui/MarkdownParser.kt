@@ -98,7 +98,12 @@ object MarkdownParser {
                         val raw = marker.trimStart()
                         val task = taskState(raw)
                         if (task != null) tasks.add(task) else tasks.add(null)
-                        items.add(ListItem(raw.removePrefix("[ ] ").removePrefix("[x] ").removePrefix("[X] ").trim()))
+                        items.add(
+                            ListItem(
+                                text = raw.removePrefix("[ ] ").removePrefix("[x] ").removePrefix("[X] ").trim(),
+                                checked = task,
+                            ),
+                        )
                         index++
                     } else {
                         break
@@ -147,11 +152,11 @@ object MarkdownParser {
                 fence = trimmed
                 continue
             }
-            if (fence != null && trimmed.startsWith(fence)) {
+            if (fence != null && trimmed.startsWith("```")) {
                 fence = null
                 continue
             }
-            if (fence == null && lines[index].isBlank()) lastBlank = index
+            if (fence == null && lines[index].isBlank()) lastBlankOutside = index
         }
         if (lastBlankOutside < 0) return "" to markdown
         val stable = lines.subList(0, lastBlankOutside).joinToString("\n")
@@ -183,16 +188,19 @@ object MarkdownParser {
 
     /** True when [markdown] ends inside an unterminated code fence. */
     fun isInsideFence(markdown: String): Boolean {
-        var fence: String? = null
+        // Tracks the backtick run, not the opening line: a fence closes on the
+        // same marker count, so ` ```kotlin ` closes with ` ``` `.
+        var fenceLength = 0
         for (raw in markdown.split('\n')) {
             val trimmed = raw.trimStart()
-            if (fence == null && trimmed.startsWith("```")) {
-                fence = trimmed
+            val backticks = trimmed.takeWhile { it == '`' }.length
+            if (fenceLength == 0 && backticks >= 3) {
+                fenceLength = backticks
                 continue
             }
-            if (fence != null && trimmed.startsWith(fence)) fence = null
+            if (fenceLength > 0 && backticks >= fenceLength) fenceLength = 0
         }
-        return fence != null
+        return fenceLength > 0
     }
 
     private fun isRule(line: String): Boolean {

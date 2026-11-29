@@ -27,7 +27,7 @@ class ChatUiStateTest {
     @Test
     fun `context fraction is clamped and zero without capacity`() {
         assertEquals(0f, ChatUiState(contextCapacity = 0, usedTokens = 500).contextFraction, 0f)
-        assertEquals(1f, ChatUiState(usedTokens = 900, contextCapacity = 1000).contextFraction, 0f)
+        assertEquals(0.9f, ChatUiState(usedTokens = 900, contextCapacity = 1000).contextFraction, 1e-6f)
         assertEquals(0.5f, ChatUiState(usedTokens = 500, contextCapacity = 1000).contextFraction, 1e-6f)
     }
 

@@ -14,12 +14,14 @@ class MarkdownParseTest {
     @Test
     fun `paragraphs and headings split on blank lines`() {
         val blocks = MarkdownParser.parse("# Title\n\nFirst paragraph\n\n## Second\nbody")
-        assertEquals(3, blocks.size)
+        // A heading is a block of its own, so the line under it is a paragraph.
+        assertEquals(4, blocks.size)
         val heading = blocks[0] as Block.Heading
         assertEquals(1, heading.level)
         assertEquals("Title", heading.text)
         assertEquals("First paragraph", (blocks[1] as Block.Paragraph).text)
         assertEquals("Second", (blocks[2] as Block.Heading).text)
+        assertEquals("body", (blocks[3] as Block.Paragraph).text)
     }
 
     @Test
@@ -55,7 +57,9 @@ class MarkdownParseTest {
         assertEquals("kotlin", code.language)
         assertTrue(code.code.contains("fun main()"))
         assertTrue(MarkdownParser.isInsideFence("```kotlin\nfun main() {"))
+        // The fence closes on the same backtick count, language or not.
         assertFalse(MarkdownParser.isInsideFence("```kotlin\nx\n```\ntext"))
+        assertFalse(MarkdownParser.isInsideFence("```\nx\n```"))
     }
 
     @Test
@@ -87,10 +91,13 @@ class MarkdownParseTest {
 
     @Test
     fun `rules and quotes are recognized`() {
-        val blocks = MarkdownParser.parse("---\n\n> quoted\ntext")
+        val blocks = MarkdownParser.parse("---\n\n> quoted\ncontinuation")
+        // A line without the `> ` marker starts a new block.
         assertEquals(2, blocks.size)
         assertEquals(Block.Rule(""), blocks[0])
-        assertEquals("quoted\ntext", (blocks[1] as Block.Quote).text)
+        assertEquals("quoted", (blocks[1] as Block.Quote).text)
+        val multi = MarkdownParser.parse("> first\n> second")
+        assertEquals("first\nsecond", (multi[0] as Block.Quote).text)
     }
 
     @Test

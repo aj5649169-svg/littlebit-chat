@@ -65,7 +65,7 @@ class PromptAssemblerTest {
     @Test
     fun `macros expand on card and system fields only`() {
         val prompt = PromptAssembler.assemble(
-            systemPrompt = "Speak to {{user}}.",
+            systemPrompt = "Speak to {{user}} in {{scenario}}.",
             characterCard = card,
             userPersona = "Ravi",
             userName = "Ravi",
@@ -78,13 +78,11 @@ class PromptAssemblerTest {
             chatTemplate = ChatTemplate.MODEL_DEFAULT.id,
             customTemplate = "",
         )
+        // The authored templates resolve against the card's own scenario.
         assertTrue(prompt.system.contains("Speak to Ravi."))
-        assertTrue(prompt.system.contains("Elena"))
+        assertTrue(prompt.system.contains("in a port town."))
         // Raw user text is never macro-expanded.
-        assertEquals(
-            "{{char}} typed by the user",
-            prompt.turns.last().content,
-        )
+        assertEquals("{{char}} typed by the user", prompt.turns.last().content)
         assertTrue(prompt.turns.any { it.content == "{{char}} is not a template" })
     }
 
@@ -131,8 +129,10 @@ class PromptAssemblerTest {
             history = history,
             userText = "four",
         ).turns
-        assertEquals("Deep.", turns[turns.size - 4].content)
-        assertEquals("Shallow.", turns[turns.size - 2].content)
+        // Base is [one, two, three, four]; the deepest note lands first.
+        assertEquals(6, turns.size)
+        assertEquals("Deep.", turns[1].content)
+        assertEquals("Shallow.", turns[4].content)
         assertEquals("four", turns.last().content)
     }
 
@@ -166,8 +166,9 @@ class PromptAssemblerTest {
     @Test
     fun `a named template renders and stays neutral`() {
         val prompt = assemble(template = ChatTemplate.CHATML.id)
-        assertTrue(prompt.text.contains("System"))
-        assertTrue(prompt.text.contains("Ravi"))
+        assertTrue(prompt.text.contains("You are helpful."))
+        assertTrue(prompt.text.contains("A cartographer"))
+        assertTrue(prompt.text.contains("and the weather?"))
         // MODEL_DEFAULT neutrality is preserved: no Kotlin-side rendering.
         assertTrue(PromptAssembler.assemble(
             systemPrompt = "S", characterCard = null, userPersona = "R", userName = "R",

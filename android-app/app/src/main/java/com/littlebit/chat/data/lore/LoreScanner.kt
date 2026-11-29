@@ -127,14 +127,14 @@ object LoreScanner {
 
     /** Rough token estimate, used when no engine count is available. */
     fun estimateTokens(text: String): Int {
-        if (text.isEmpty()) return 0
-        var words = 0
+        if (text.isBlank()) return 0
+        // One token per word minimum, then the ~4-characters rule.
+        var words = 1
         var chars = 0
         for (c in text) {
             chars++
-            if (c.isWhitespace() || c == '\n') words++
+            if (c.isWhitespace()) words++
         }
-        // ~4 chars per token for Latin text, plus one token per word.
         return (chars / 4).coerceAtLeast(words)
     }
 }

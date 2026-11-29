@@ -31,6 +31,9 @@ object TokenEstimator {
         var code = 0
         var other = 0
         for (c in text) {
+            // Whitespace is free in every script: spaces between Devanagari
+            // words must not look like tokens.
+            if (c.isWhitespace()) continue
             when {
                 isLatin(c) -> latin++
                 isIndic(c) -> indic++
