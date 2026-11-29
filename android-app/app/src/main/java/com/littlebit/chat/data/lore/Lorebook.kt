@@ -106,15 +106,31 @@ object LorebookJson {
         }
         val root = runCatching { MiniJson.parse(json) }.getOrNull() as? Map<*, *>
             ?: return Result.Failure("Not a lorebook document.")
-        val list = when (val entries = root["entries"]) {
-            is List<*> -> entries
-            is Map<*, *> -> listOf(entries)
-            null -> if (root.containsKey("keys")) listOf(root) else emptyList()
+        val container = root["entries"]
+        // `entries` is a list, one entry object, or a keyed map of entries. The
+        // keyed form used to be wrapped as a single entry, so every value was
+        // dropped and the import still reported success.
+        val singleEntry = container is Map<*, *> &&
+            (container.containsKey("keys") || container.containsKey("key") ||
+                container.containsKey("content"))
+        val keyedEntries = container is Map<*, *> && !singleEntry
+        val sources: List<Pair<String?, Map<*, *>>> = when {
+            container is List<*> -> container.mapNotNull { raw -> (raw as? Map<*, *>)?.let { null to it } }
+            singleEntry -> listOf(null to (container as Map<*, *>))
+            keyedEntries -> (container as Map<*, *>).entries.mapNotNull { (key, value) ->
+                (value as? Map<*, *>)?.let { (key as? String) to it }
+            }
+            container == null -> if (root.containsKey("keys")) listOf(null to root) else emptyList()
             else -> emptyList()
         }
-        val entries = ArrayList<LoreEntry>(list.size)
-        for (raw in list) {
-            readEntry(raw as? Map<*, *> ?: continue)?.let { entries.add(it) }
+        val entries = ArrayList<LoreEntry>(sources.size)
+        for ((key, raw) in sources) {
+            // Keyed documents use "0", "1", … as entry ids unless the entry has
+            // one of its own.
+            readEntry(raw, fallbackId = key)?.let { entries.add(it) }
+        }
+        if (keyedEntries && sources.isNotEmpty() && entries.isEmpty()) {
+            return Result.Failure("That lorebook has no readable entries.")
         }
         val book = Lorebook(
             id = ((root["id"] as? String)?.takeIf { it.isNotBlank() } ?: fallbackId).ifBlank { "book" },
@@ -125,7 +141,7 @@ object LorebookJson {
         return Result.Success(book)
     }
 
-    private fun readEntry(raw: Map<*, *>): LoreEntry? {
+    private fun readEntry(raw: Map<*, *>, fallbackId: String? = null): LoreEntry? {
         val keys = MiniJson.stringList(raw["keys"]).map(String::trim).filter { it.isNotEmpty() }
         val secondary = MiniJson.stringList(raw["secondary_keys"])
             .ifEmpty { MiniJson.stringList(raw["keysecondary"]) }
@@ -133,7 +149,9 @@ object LorebookJson {
         val content = MiniJson.stringOrEmpty(raw["content"]).take(MAX_CONTENT_CHARS)
         if (content.isBlank() && keys.isEmpty()) return null
         return LoreEntry(
-            id = (raw["id"] as? String)?.takeIf { it.isNotBlank() } ?: "entry-${keys.hashCode()}",
+            id = (raw["id"] as? String)?.takeIf { it.isNotBlank() }
+                ?: fallbackId?.takeIf { it.isNotBlank() }
+                ?: "entry-${keys.hashCode()}",
             keys = keys,
             secondaryKeys = secondary,
             content = content,

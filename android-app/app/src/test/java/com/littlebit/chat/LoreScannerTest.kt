@@ -270,6 +270,37 @@ class LoreScannerTest {
     }
 
     @Test
+    fun `keyed entries import their values`() {
+        val json = """
+            {"name":"Keyed","entries":{
+              "0":{"keys":["castle"],"content":"A castle stands here."},
+              "1":{"keys":["dragon"],"content":"A dragon hoards gold."}
+            }}
+        """.trimIndent()
+        val book = (LorebookJson.parse(json) as LorebookJson.Result.Success).book
+        assertEquals(2, book.entries.size)
+        assertEquals("A castle stands here.", book.entries[0].content)
+        assertEquals("0", book.entries[0].id)
+        assertEquals(listOf("dragon"), book.entries[1].keys)
+        assertEquals("1", book.entries[1].id)
+    }
+
+    @Test
+    fun `a single entry object still imports`() {
+        val json = """{"entries":{"keys":["harbor"],"content":"The harbor is foggy."}}"""
+        val book = (LorebookJson.parse(json) as LorebookJson.Result.Success).book
+        assertEquals(1, book.entries.size)
+        assertEquals(listOf("harbor"), book.entries[0].keys)
+    }
+
+    @Test
+    fun `a keyed container with no readable entry fails instead of importing empty`() {
+        assertTrue(
+            LorebookJson.parse("""{"entries":{"0":{"unrelated":true}}}""") is LorebookJson.Result.Failure,
+        )
+    }
+
+    @Test
     fun `an entry with neither content nor keys is dropped`() {
         val parsed = (LorebookJson.parse("""{"entries":[{"keys":[],"content":"  "}]}""") as LorebookJson.Result.Success).book
         assertTrue(parsed.isEmpty)
