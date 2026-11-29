@@ -20,10 +20,10 @@ internal object SettingsSearch {
         SettingsCategory(
             "appearance",
             "Appearance & Motion",
-            "Theme, brand accent, chat text and haptics",
+            "Theme, brand accent, reduce motion, chat text and haptics",
             listOf(
                 "theme", "accent", "colour", "color", "amoled", "dark", "light", "text",
-                "font", "size", "haptic", "motion", "caption", "performance",
+                "font", "size", "haptic", "motion", "reduce", "caption", "performance",
             ),
         ),
         SettingsCategory(

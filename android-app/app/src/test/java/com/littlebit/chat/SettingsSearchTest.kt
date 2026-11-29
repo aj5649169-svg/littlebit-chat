@@ -23,6 +23,7 @@ class SettingsSearchTest {
     fun `search finds the sub-page that owns a setting`() {
         assertEquals(listOf("appearance"), SettingsSearch.matching("accent").map { it.id })
         assertEquals(listOf("appearance"), SettingsSearch.matching("AMOLED").map { it.id })
+        assertEquals(listOf("appearance"), SettingsSearch.matching("reduce").map { it.id })
         assertEquals(listOf("model"), SettingsSearch.matching("vulkan").map { it.id })
         assertEquals(listOf("prompt"), SettingsSearch.matching("sampler").map { it.id })
         assertEquals(listOf("storage"), SettingsSearch.matching("backup").map { it.id })

@@ -134,7 +134,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             ChatAction.UnloadModel -> unloadModel()
             ChatAction.ReloadLastModel -> reloadLastModel()
             is ChatAction.QuickSwitchModel -> loadModelFromUri(android.net.Uri.parse(action.uri))
-            ChatAction.DismissUnloadBanner -> Unit
+            ChatAction.DismissUnloadBanner -> dismissUnloadBanner()
             is ChatAction.ImportSharedText -> acceptSharedText(action.text)
             is ChatAction.ImportChatJson -> importChat(action.text)
             is ChatAction.ImportSillyTavern -> importSillyTavern(action.text)
@@ -190,7 +190,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         systemPrompt = settings.systemPrompt,
         persona = settings.persona,
         attachments = if (attachment != null) 1 else 0,
-        unloadBannerVisible = false,
+        unloadBannerVisible = unloadBannerReason != null,
     )
 
     private fun currentMessagesFlow(): Flow<List<ChatMessage>> =
@@ -449,13 +449,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private var cachePromptHash: String? = null
     var regeneratingIndex by mutableStateOf<Int?>(null)
         private set
+    var isStopping by mutableStateOf(false)
+        private set
+    var thinkingStartMs by mutableLongStateOf(0L)
+        private set
+    var lastThinkingSeconds by mutableStateOf<Double?>(null)
+        private set
     val sortedSessions get() = sessions.sortedWith(compareByDescending<ChatSession> { it.pinned }.thenByDescending { it.updatedAt })
     fun rename(id: String, name: String) {
         if (name.isBlank()) return
-        sessions.find { it.id == id }?.let { it.title = name.trim().take(100); store.save() }
+        val target = sessions.find { it.id == id } ?: currentSession?.takeIf { it.id == id } ?: return
+        target.title = name.trim().take(100)
+        store.ensurePersisted(target, messageCountHint = target.messages.size)
+        store.save()
     }
     fun pin(id: String) {
-        sessions.find { it.id == id }?.let { it.pinned = !it.pinned; store.save() }
+        val target = sessions.find { it.id == id } ?: currentSession?.takeIf { it.id == id } ?: return
+        target.pinned = !target.pinned
+        store.ensurePersisted(target, messageCountHint = target.messages.size)
+        store.save()
     }
     fun clearAttachment() { attachmentRequest++; attachment = null; cancelPrewarm() }
     fun attach(uri: Uri) {
@@ -523,7 +535,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         backgroundJob = viewModelScope.launch {
             if (settings.unloadPolicy == "After 1 min") delay(60000)
             while (busy) delay(500)
-            if (isLoaded) unloadModel()
+            if (isLoaded) unloadModel(reason = "Model unloaded while in background to save RAM")
         }
     }
 
@@ -689,9 +701,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun createChat() {
         if (busy) return
+        val current = currentSession
+        if (current != null && !store.isPersisted(current.id) && currentMessages.isEmpty()) {
+            invalidateDraft()
+            clearAttachment()
+            input = ""
+            return
+        }
         cancelPrewarm()
         syncActiveToStore()
-        activate(store.create())
+        activate(store.newDraftSession())
     }
 
     /** Clones the conversation through [index] into a new chat and switches to it. */
@@ -703,7 +722,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val slice = storedSlice.ifEmpty { ChatExport.forkSlice(currentMessages.toList(), index) }
         if (slice.isEmpty()) return
         cancelPrewarm()
-        val branch = store.create()
+        val branch = store.newDraftSession()
         branch.title = ChatExport.forkTitle(source.title)
         branch.trimmed = source.trimmed
         store.replaceMessages(branch, slice)
@@ -761,23 +780,45 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (busy) return
         cancelPrewarm()
         val deletingCurrent = currentSession?.id == id
+        val outcome = com.littlebit.chat.data.DraftChatPolicy.afterDelete(
+            persistedIds = store.sessions.map { it.id },
+            deletedId = id,
+            activeId = currentSession?.id,
+        )
         store.delete(id)
         KvCacheStore.discard(kvCacheDir, id)
         if (deletingCurrent) {
             currentSession = null
             currentMessages.clear()
-            store.sessions.firstOrNull()?.let(::activate) ?: activate(store.create())
+            val next = outcome.nextActiveId?.let { nextId -> store.sessions.firstOrNull { it.id == nextId } }
+            activate(next ?: store.newDraftSession())
         }
     }
 
-    // -------------------------------------------------------- idle auto-unload
+    // -------------------------------------------------------- idle / memory auto-unload
+
+    /** Non-null when a model unloaded (manual, idle, background, or memory pressure). */
+    var unloadBannerReason by mutableStateOf<String?>(null)
+        private set
 
     /** Set when the idle timer unloaded the model, so the chat can offer one-tap reload. */
     var idleUnloaded by mutableStateOf(false)
         private set
     private var idleJob: Job? = null
 
-    fun dismissIdleUnloaded() { idleUnloaded = false }
+    fun dismissUnloadBanner() {
+        unloadBannerReason = null
+        idleUnloaded = false
+    }
+
+    fun dismissIdleUnloaded() = dismissUnloadBanner()
+
+    /** Handles Android trim-memory signals without leaving the user guessing why RAM cleared. */
+    fun onSystemMemoryPressure(level: Int) {
+        if (level < android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) return
+        if (!isLoaded || busy || isGenerating || benchmarking || studioBusy) return
+        unloadModel(reason = "Model unloaded due to low device RAM")
+    }
 
     fun idleUnloadMinutes(): Int = when (settings.idleUnload) {
         "2 min" -> 2
@@ -797,7 +838,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             if (busy || isGenerating || benchmarking || studioBusy) return@launch
             if (ttsController?.speakingId?.value != null) return@launch
             idleUnloaded = true
-            unloadModel()
+            unloadModel(reason = "Model unloaded after idle timeout to save RAM")
         }
     }
 
@@ -816,6 +857,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Copy the observable message list back into the persistent session. */
     private fun syncActiveToStore() {
         val s = currentSession ?: return
+        if (!store.isPersisted(s.id) &&
+            !com.littlebit.chat.data.DraftChatPolicy.shouldPersist(currentMessages.size, s.title, s.pinned)
+        ) {
+            return
+        }
         try {
             val retained = store.replaceMessages(s, currentMessages.toList())
             if (retained != currentMessages.toList()) {
@@ -1192,6 +1238,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             copyFallbackAvailable = false
             settings.lastDocumentName = name
             settings.lastModelPath = source
+            unloadBannerReason = null
+            idleUnloaded = false
             modelLoadSuccessVersion += 1
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
@@ -1230,7 +1278,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun unloadModel() {
+    fun unloadModel(reason: String? = "Model unloaded — RAM freed.") {
         if (busy) return
         cancelPrewarm()
         loadProgress = 0f
@@ -1242,7 +1290,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             activeModelPath = null
             lastDirectUri = null
             copyFallbackAvailable = false
-            loadStatus = "Model unloaded — RAM freed."
+            unloadBannerReason = reason
+            loadStatus = reason ?: "Model unloaded — RAM freed."
         }
     }
 
@@ -1355,7 +1404,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun sendText(text: String) { if (!busy) { input = text; send() } }
     @Volatile private var stopRequested = false
-    fun stopGeneration() { stopRequested = true; engine.stop(); cloudJob?.cancel() }
+    fun stopGeneration() {
+        stopRequested = true
+        isStopping = true
+        engine.stop()
+        cloudJob?.cancel()
+    }
 
     fun removeMessage(index: Int) {
         if (busy || index !in currentMessages.indices) return
@@ -1554,6 +1608,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private     fun endTurn() {
         finishForeground()
         regeneratingIndex = null
+        isStopping = false
+        thinkingStartMs = 0L
         rawStream = ""
         streamActive = false
         isPrefilling = false
@@ -1680,6 +1736,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         searched: String = "",
     ) = kotlinx.coroutines.coroutineScope {
         streamActive = true
+        isStopping = false
+        thinkingStartMs = 0L
+        lastThinkingSeconds = null
         rawStream = seed + (draft?.buffer?.toString() ?: "")
         isPrefilling = rawStream.isEmpty()
         lastTokens = draft?.tokens ?: 0
@@ -1703,8 +1762,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             if (stopRequested) engine.stop()
             output.append(piece)
             val now = android.os.SystemClock.elapsedRealtime()
+            val textSoFar = output.toString()
+            if (thinkingStartMs == 0L && (textSoFar.contains(ThinkBlocks.SHORT_OPEN) || textSoFar.contains("<thinking>"))) {
+                thinkingStartMs = now
+            }
+            if (thinkingStartMs > 0L && lastThinkingSeconds == null &&
+                (textSoFar.contains(ThinkBlocks.SHORT_CLOSE) || textSoFar.contains("</thinking>"))
+            ) {
+                lastThinkingSeconds = ((now - thinkingStartMs).coerceAtLeast(100L)) / 1000.0
+            }
             if (now >= nextUpdate) {
-                rawStream = output.toString()
+                rawStream = textSoFar
                 isPrefilling = false
                 nextUpdate = now + 40L
             }
@@ -2163,12 +2231,29 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun importLorebook(bytes: ByteArray, name: String) {
         when (val result = lorebookStore.importBytes(bytes, name)) {
-            is LorebookJson.Result.Success -> chatError = null
+            is LorebookJson.Result.Success -> {
+                settings.activeLorebookId = result.book.id
+                chatError = null
+                invalidateDraft()
+            }
             is LorebookJson.Result.Failure -> chatError = result.message
         }
     }
 
-    fun deleteLorebook(id: String) = lorebookStore.delete(id)
+    fun saveLorebook(book: Lorebook) {
+        if (lorebookStore.upsert(book)) {
+            chatError = null
+            invalidateDraft()
+        } else {
+            chatError = lorebookStore.lastError
+        }
+    }
+
+    fun deleteLorebook(id: String) {
+        lorebookStore.delete(id)
+        if (settings.activeLorebookId == id) settings.activeLorebookId = ""
+        invalidateDraft()
+    }
 
     fun selectLorebook(id: String) {
         if (settings.activeLorebookId == id) return
@@ -2351,7 +2436,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun adoptImportedChats(chats: List<Pair<String, List<ChatMessage>>>) {
         var first: ChatSession? = null
         for ((title, messages) in chats) {
-            val session = store.create()
+            if (messages.isEmpty()) continue
+            val session = store.newDraftSession()
             session.title = title
             store.replaceMessages(session, messages)
             store.touch(session)
@@ -2624,6 +2710,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 chatError = "Cloud: ${e.message ?: e.javaClass.simpleName}"
             } finally {
                 regeneratingIndex = null
+                isStopping = false
                 cloudJob = null
                 streamActive = false
                 isGenerating = false
@@ -2639,7 +2726,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         store.load()
         store.lastError?.let { chatError = it }
         val restored = store.sessions.firstOrNull()
-        if (restored != null) activate(restored) else if (!store.oversized) createChat()
+        if (restored != null) activate(restored) else activate(store.newDraftSession())
         refreshLocalModels()
         val (loadedAssistants, active) = assistantStore.load(settings.persona, settings.systemPrompt, settings.customPrompt)
         assistants = loadedAssistants

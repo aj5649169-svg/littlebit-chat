@@ -135,7 +135,7 @@ fun LittleBitTheme(settings: SettingsStore, content: @Composable () -> Unit) {
     val body = settings.font.sp
     CompositionLocalProvider(
         LocalHapticsEnabled provides settings.haptics,
-        LocalReduceMotion provides (animatorScale == 0f),
+        LocalReduceMotion provides (settings.reduceMotion || animatorScale == 0f),
     ) {
         MaterialTheme(
             colorScheme = colors,

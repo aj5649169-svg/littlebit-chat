@@ -1,12 +1,22 @@
 package com.littlebit.chat.ui
 
-import androidx.compose.foundation.border
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -80,7 +90,9 @@ fun HistoryMenu(vm: ChatViewModel, session: ChatSession) {
     var name by remember(session.id, open) { mutableStateOf(session.title) }
     val context = LocalContext.current
     Box {
-        IconButton(onClick = { open = true }) { Text("⋮", style = MaterialTheme.typography.titleLarge) }
+        IconButton(onClick = { open = true }) {
+            Icon(Icons.Default.MoreVert, contentDescription = "Conversation actions")
+        }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             for (item in listOf(if (session.pinned) "Unpin" else "Pin", "Rename", "Export Markdown", "Delete")) {
                 DropdownMenuItem(text = { Text(item) }, enabled = !vm.busy, onClick = {
@@ -96,24 +108,41 @@ fun HistoryMenu(vm: ChatViewModel, session: ChatSession) {
             }
         }
     }
-    if (action.isNotEmpty()) AlertDialog(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 4.dp, modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, androidx.compose.foundation.shape.RoundedCornerShape(28.dp)), onDismissRequest = { action = "" },
+    if (action.isNotEmpty()) AlertDialog(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 4.dp,
+        modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(28.dp)),
+        onDismissRequest = { action = "" },
         title = { Text(if (action == "Rename") "Rename chat" else "Delete this chat?") },
         text = { if (action == "Rename") OutlinedTextField(name, { name = it }, singleLine = true) else Text(session.title) },
-        confirmButton = { TextButton(onClick = {
-            if (action == "Rename") vm.rename(session.id, name) else vm.deleteChat(session.id)
-            action = ""
-        }) { Text(action) } }, dismissButton = { TextButton(onClick = { action = "" }) { Text("Cancel") } })
+        confirmButton = {
+            TonalPillButton(
+                text = action,
+                primary = action == "Rename",
+                destructive = action == "Delete",
+                onClick = {
+                    if (action == "Rename") vm.rename(session.id, name) else vm.deleteChat(session.id)
+                    action = ""
+                },
+            )
+        },
+        dismissButton = { TonalPillButton(text = "Cancel", onClick = { action = "" }) },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MessageActions(vm: ChatViewModel, index: Int, close: () -> Unit) {
+fun MessageActions(
+    vm: ChatViewModel,
+    index: Int,
+    initialEdit: Boolean = false,
+    close: () -> Unit,
+) {
     val message = vm.currentMessages.getOrNull(index) ?: return
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val haptic = hapticAction()
-    var editMode by remember { mutableStateOf<String?>(null) }
+    var editMode by remember(index, initialEdit) { mutableStateOf(if (initialEdit) "inline" else null) }
     var content by remember(message.id, message.activeVariant) { mutableStateOf(message.visibleContent) }
     val modelReady = vm.isLoaded || (vm.cloudMode && vm.cloudSupported)
     if (editMode != null) {
@@ -124,58 +153,112 @@ fun MessageActions(vm: ChatViewModel, index: Int, close: () -> Unit) {
             modifier = Modifier.border(
                 1.dp,
                 MaterialTheme.colorScheme.outlineVariant,
-                androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+                RoundedCornerShape(28.dp),
             ),
             onDismissRequest = close,
             title = { Text(if (resend) "Edit & resend" else "Edit message") },
             text = { OutlinedTextField(content, { content = it }, maxLines = 8) },
             confirmButton = {
-                TextButton(
+                TonalPillButton(
+                    text = if (resend) "Resend" else "Save",
+                    primary = true,
                     enabled = content.isNotBlank(),
                     onClick = {
                         close()
                         if (resend) vm.resend(index, content) else vm.editMessage(index, content)
                     },
-                ) { Text(if (resend) "Resend" else "Save") }
+                )
             },
-            dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
+            dismissButton = { TonalPillButton(text = "Cancel", onClick = close) },
         )
         return
     }
-    ModalBottomSheet(onDismissRequest = close) {
-        Column(Modifier.fillMaxWidth().padding(16.dp)) {
-            TextButton(onClick = { haptic(); clipboard.setText(AnnotatedString(message.visibleContent)); close() }) {
-                Text("Copy full message")
-            }
-            TextButton(enabled = !vm.busy, onClick = { close(); vm.fork(index) }) { Text("Fork chat from here") }
-            TextButton(enabled = !vm.busy, onClick = { editMode = "inline" }) { Text("Edit message") }
+    ModalBottomSheet(
+        onDismissRequest = close,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                "Message actions",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
+            )
+            SheetActionRow(
+                icon = Icons.Default.ContentCopy,
+                title = "Copy full message",
+                subtitle = "Copy visible reply text",
+                onClick = { haptic(); clipboard.setText(AnnotatedString(message.visibleContent)); close() },
+            )
+            SheetActionRow(
+                icon = Icons.Default.Add,
+                title = "Fork chat from here",
+                subtitle = "Branch a new conversation at this turn",
+                enabled = !vm.busy,
+                onClick = { close(); vm.fork(index) },
+            )
+            SheetActionRow(
+                icon = Icons.Default.Edit,
+                title = "Edit message",
+                subtitle = "Update message text in place",
+                enabled = !vm.busy,
+                onClick = { editMode = "inline" },
+            )
             if (message.role == "user") {
-                TextButton(enabled = modelReady && !vm.busy, onClick = { editMode = "resend" }) {
-                    Text("Edit & resend")
-                }
+                SheetActionRow(
+                    icon = Icons.Default.Refresh,
+                    title = "Edit & resend",
+                    subtitle = "Edit prompt and generate a new reply",
+                    enabled = modelReady && !vm.busy,
+                    onClick = { editMode = "resend" },
+                )
             } else {
                 if (index == vm.currentMessages.lastIndex) {
-                    TextButton(enabled = modelReady && !vm.busy, onClick = { close(); vm.regenerate(index) }) {
-                        Text("Regenerate")
-                    }
+                    SheetActionRow(
+                        icon = Icons.Default.Refresh,
+                        title = "Regenerate",
+                        subtitle = "Create another swipe variant",
+                        enabled = modelReady && !vm.busy,
+                        onClick = { close(); vm.regenerate(index) },
+                    )
                     if (message.cutOff) {
-                        TextButton(enabled = vm.isLoaded && !vm.busy, onClick = { close(); vm.continueReply(index) }) {
-                            Text("Continue")
-                        }
+                        SheetActionRow(
+                            icon = Icons.Default.PlayArrow,
+                            title = "Continue",
+                            subtitle = "Resume generating from cut-off point",
+                            enabled = vm.isLoaded && !vm.busy,
+                            onClick = { close(); vm.continueReply(index) },
+                        )
                     }
                 }
-                TextButton(onClick = {
-                    context.startActivity(
-                        Intent.createChooser(
-                            Intent(Intent.ACTION_SEND).setType("text/plain")
-                                .putExtra(Intent.EXTRA_TEXT, message.visibleContent),
-                            "Share reply",
-                        ),
-                    )
-                    close()
-                }) { Text("Share reply") }
+                SheetActionRow(
+                    icon = Icons.Default.Share,
+                    title = "Share reply",
+                    subtitle = "Send text to another app",
+                    onClick = {
+                        context.startActivity(
+                            Intent.createChooser(
+                                Intent(Intent.ACTION_SEND).setType("text/plain")
+                                    .putExtra(Intent.EXTRA_TEXT, message.visibleContent),
+                                "Share reply",
+                            ),
+                        )
+                        close()
+                    },
+                )
             }
-            TextButton(enabled = !vm.busy, onClick = { close(); vm.removeMessage(index) }) { Text("Delete message") }
+            SheetActionRow(
+                icon = Icons.Default.Delete,
+                title = "Delete message",
+                subtitle = "Remove this message from the thread",
+                enabled = !vm.busy,
+                onClick = { close(); vm.removeMessage(index) },
+            )
         }
     }
 }

@@ -157,6 +157,7 @@ class SettingsStore(context: Context) {
     var accent by label("appearance_accent", DEFAULT_ACCENT)
     var font by number("chat_font_sp", 15)
     var haptics by flag("chat_haptics", true)
+    var reduceMotion by flag("reduce_motion", false)
     var calculator by flag("plugin_calc", true)
     var clock by flag("plugin_clock", false)
 

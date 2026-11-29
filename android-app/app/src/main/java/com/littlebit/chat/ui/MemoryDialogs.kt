@@ -14,7 +14,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,16 +80,18 @@ fun RamGuardDialog(vm: ChatViewModel) {
             }
         },
         confirmButton = {
-            TextButton(onClick = { act(primary) }) { Text(primary) }
+            TonalPillButton(text = primary, primary = true, onClick = { act(primary) })
         },
         dismissButton = {
             // CPU / Anyway / Cancel stay reachable on small screens; the text
             // above scrolls instead of clipping the buttons.
             Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
             ) {
-                for (action in secondary) TextButton(onClick = { act(action) }) { Text(action) }
+                for (action in secondary) {
+                    TonalPillButton(text = action, onClick = { act(action) })
+                }
             }
         },
     )
@@ -147,15 +148,17 @@ fun BenchmarkSetupDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            TonalPillButton(
+                text = "Start Benchmark",
+                primary = true,
                 enabled = vm.isLoaded && !vm.benchmarking,
                 onClick = {
                     onDismiss()
                     vm.benchmark(preset, backend)
                 },
-            ) { Text("Start Benchmark") }
+            )
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TonalPillButton(text = "Cancel", onClick = onDismiss) },
     )
 }
 
