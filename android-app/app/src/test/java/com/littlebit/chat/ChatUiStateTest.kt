@@ -63,7 +63,7 @@ class ChatUiStateTest {
 
     @Test
     fun `every screen has an action and all actions are distinct`() {
-        val screens = Screen.entries
+        val screens = Screen.values()
         assertEquals(8, screens.size)
         val actions = listOf(
             ChatAction.OpenChat, ChatAction.OpenHistory, ChatAction.OpenModelHub,

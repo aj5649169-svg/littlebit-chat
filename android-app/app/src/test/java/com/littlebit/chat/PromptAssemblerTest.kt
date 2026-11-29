@@ -33,6 +33,7 @@ class PromptAssemblerTest {
         history: List<ChatMessage> = listOf(turn("user", "hi")),
         userText: String = "and the weather?",
         template: String = ChatTemplate.MODEL_DEFAULT.id,
+        fast: Boolean = false,
     ) = PromptAssembler.assemble(
         systemPrompt = "You are helpful.",
         characterCard = card,
@@ -43,7 +44,7 @@ class PromptAssemblerTest {
         chatSummary = summary,
         history = history,
         userText = userText,
-        fast = false,
+        fast = fast,
         chatTemplate = template,
         customTemplate = "",
     )
