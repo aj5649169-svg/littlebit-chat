@@ -92,6 +92,13 @@ class PromptAssemblerTest {
     }
 
     @Test
+    fun `before_char lore sits ahead of the character card`() {
+        val system = assemble(matches = listOf(match("b", "The town is foggy.", LorePosition.BEFORE_CHAR))).system
+        assertTrue(system.contains("a port town"))
+        assertTrue(system.indexOf("The town is foggy.") < system.indexOf("a port town"))
+    }
+
+    @Test
     fun `after_char lore is appended after the card`() {
         val system = assemble(matches = listOf(match("a", "End of world info.", LorePosition.AFTER_CHAR))).system
         assertTrue(system.indexOf("a port town") < system.indexOf("End of world info."))

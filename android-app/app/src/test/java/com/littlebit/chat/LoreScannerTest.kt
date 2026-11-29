@@ -133,6 +133,20 @@ class LoreScannerTest {
     }
 
     @Test
+    fun `a secondary-only entry needs one of its secondary keys`() {
+        val onlySecondary = entry("s", emptyList(), "Gold hoard.", secondary = listOf("gold"))
+        assertFalse(LoreScanner.matches(onlySecondary, listOf("an unrelated message")))
+        assertTrue(LoreScanner.matches(onlySecondary, listOf("a gold coin")))
+    }
+
+    @Test
+    fun `case sensitive matching also respects token boundaries`() {
+        val art = entry("art", listOf("art"), "Art history.", caseSensitive = true)
+        assertFalse(LoreScanner.matches(art, listOf("Starting ART late")))
+        assertTrue(LoreScanner.matches(art, listOf("we discuss ART nightly")))
+    }
+
+    @Test
     fun `entries are sorted by insertion order then priority`() {
         val matches = LoreScanner.scan(
             book(

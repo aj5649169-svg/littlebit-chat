@@ -56,7 +56,10 @@ object MarkdownParser {
                 index++
                 while (index < lines.size) {
                     val body = lines[index].trimEnd()
-                    if (body.trimStart().startsWith("`".repeat(fence))) {
+                    // A closing fence may be longer than the opener but must
+                    // carry nothing else: "```not-a-close" is still code.
+                    val marker = body.trimStart().takeWhile { it == '`' }
+                    if (marker.length >= fence && body.trimStart().drop(marker.length).isBlank()) {
                         index++
                         break
                     }
@@ -313,7 +316,10 @@ object MarkdownParser {
                 if (link != null) {
                     flush()
                     out.add(link)
-                    index += link.label.length + link.url.length
+                    // The label and the url are the same string; count it once
+                    // so text after the link survives and excluded trailing
+                    // punctuation is picked up by the next iteration.
+                    index += link.url.length
                     continue
                 }
             }

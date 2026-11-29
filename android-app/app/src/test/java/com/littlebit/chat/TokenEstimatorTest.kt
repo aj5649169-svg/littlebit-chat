@@ -91,4 +91,13 @@ class TokenEstimatorTest {
         assertTrue(TokenEstimator.isCjk('한'))
         assertFalse(TokenEstimator.isCjk('a'))
     }
+
+    @Test
+    fun `supplementary cjk glyphs count as cjk`() {
+        // U+20000 is a surrogate pair, so it must be read as one code point.
+        val glyph = "\uD840\uDC00"
+        assertTrue(TokenEstimator.isCjk(0x20000))
+        assertEquals(1, TokenEstimator.estimate(glyph))
+        assertTrue(TokenEstimator.isPredominantlyCjk(glyph))
+    }
 }

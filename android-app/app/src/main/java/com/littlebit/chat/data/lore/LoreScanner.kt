@@ -63,6 +63,11 @@ object LoreScanner {
         if (entry.keys.isNotEmpty()) {
             val any = entry.keys.any { contains(text, it, entry.caseSensitive) }
             if (!any) return false
+        } else if (entry.secondaryKeys.isNotEmpty()) {
+            // A secondary-only entry has no primary key to admit it, so a
+            // secondary key is what fires it instead of matching everything.
+            val any = entry.secondaryKeys.any { contains(text, it, entry.caseSensitive) }
+            if (!any) return false
         }
         if (entry.selective) {
             val all = entry.secondaryKeys.isNotEmpty() &&
@@ -74,9 +79,10 @@ object LoreScanner {
 
     private fun contains(text: String, needle: String, caseSensitive: Boolean): Boolean {
         if (needle.isEmpty()) return false
-        if (caseSensitive) return text.contains(needle)
-        val haystack = text.lowercase()
-        val key = needle.lowercase()
+        // Case sensitivity changes the comparison only; token boundaries apply
+        // to both modes, so "art" never fires inside "starting".
+        val haystack = if (caseSensitive) text else text.lowercase()
+        val key = if (caseSensitive) needle else needle.lowercase()
         var from = 0
         while (true) {
             val at = haystack.indexOf(key, from)

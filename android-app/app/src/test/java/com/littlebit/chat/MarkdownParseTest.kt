@@ -63,6 +63,14 @@ class MarkdownParseTest {
     }
 
     @Test
+    fun `a fence-like line with trailing text stays inside the code block`() {
+        val blocks = MarkdownParser.parse("```\na\n```not-a-close\nb\n```")
+        val code = blocks[0] as Block.CodeBlock
+        assertTrue(code.code.contains("```not-a-close"))
+        assertTrue(code.code.endsWith("b"))
+    }
+
+    @Test
     fun `strikethrough bold italic and code spans split cleanly`() {
         val spans = MarkdownParser.spans("plain **bold** ~~strike~~ *italic* `code`")
         assertEquals(8, spans.size)
@@ -87,6 +95,14 @@ class MarkdownParseTest {
         assertEquals("https://example.com/x", link[0].url)
         val http = MarkdownParser.spans("visit http://plain.example/a.").filterIsInstance<Span.Link>()
         assertEquals("http://plain.example/a", http.single().url)
+    }
+
+    @Test
+    fun `text after an autolink is preserved`() {
+        val spans = MarkdownParser.spans("see https://example.com/x after")
+        assertEquals("see ", (spans[0] as Span.Plain).text)
+        assertEquals("https://example.com/x", (spans[1] as Span.Link).url)
+        assertEquals(" after", (spans[2] as Span.Plain).text)
     }
 
     @Test

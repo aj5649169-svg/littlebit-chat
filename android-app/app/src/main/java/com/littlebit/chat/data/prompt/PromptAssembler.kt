@@ -73,8 +73,9 @@ object PromptAssembler {
         values.putAll(macroValues)
 
         // The card composes with the system prompt instead of replacing it.
+        // They stay apart so BEFORE_CHAR lore can sit ahead of the card alone.
+        val personaBlock = systemPrompt.takeIf { it.isNotBlank() }?.let { Macros.expand(it, values) }
         val cardBlocks = ArrayList<String>()
-        systemPrompt.takeIf { it.isNotBlank() }?.let { cardBlocks.add(Macros.expand(it, values)) }
         characterCard?.let { card ->
             listOf(card.description, card.personality, card.scenario, card.cardSystemPrompt())
                 .filter { it.isNotBlank() }
@@ -91,8 +92,12 @@ object PromptAssembler {
             .map { Macros.expand(it.content, values) }
 
         val system = buildString {
+            personaBlock?.let { append(it) }
+            if (beforeChar.isNotEmpty()) {
+                if (isNotEmpty()) append("\n\n")
+                append(beforeChar.joinToString("\n"))
+            }
             cardBlocks.forEach { block -> if (isNotEmpty()) append("\n\n"); append(block) }
-            if (beforeChar.isNotEmpty()) append("\n\n").append(beforeChar.joinToString("\n"))
             if (afterChar.isNotEmpty()) append("\n\n").append(afterChar.joinToString("\n"))
             if (chatSummary?.isNotBlank() == true) {
                 append("\n\nSummary of earlier turns, already discussed with the user:\n")

@@ -30,18 +30,23 @@ object TokenEstimator {
         var cjk = 0
         var code = 0
         var other = 0
-        for (c in text) {
+        // Supplementary CJK glyphs are surrogate pairs, which no `Char` can
+        // hold, so the loops walk code points instead.
+        var index = 0
+        while (index < text.length) {
+            val point = text.codePointAt(index)
+            index += Character.charCount(point)
             // Whitespace is free in every script: spaces between Devanagari
             // words must not look like tokens.
-            if (c.isWhitespace()) continue
+            if (Character.isWhitespace(point)) continue
             when {
                 // Syntax characters are counted first: `isLatin` covers every
                 // ASCII code point, so a `/` or `=` would otherwise be read as
                 // English text and the code term would never fire.
-                isCode(c) -> code++
-                isLatin(c) -> latin++
-                isIndic(c) -> indic++
-                isCjk(c) -> cjk++
+                isCode(point) -> code++
+                isLatin(point) -> latin++
+                isIndic(point) -> indic++
+                isCjk(point) -> cjk++
                 else -> other++
             }
         }
@@ -62,28 +67,35 @@ object TokenEstimator {
         if (text.isEmpty()) return false
         var cjk = 0
         var other = 0
-        for (c in text) {
-            if (isCjk(c)) cjk++ else if (!c.isWhitespace()) other++
+        var index = 0
+        while (index < text.length) {
+            val point = text.codePointAt(index)
+            index += Character.charCount(point)
+            if (isCjk(point)) cjk++ else if (!Character.isWhitespace(point)) other++
         }
         return cjk > other
     }
 
-    fun isLatin(c: Char): Boolean = c.code < 0x0250
+    fun isLatin(c: Char): Boolean = isLatin(c.code)
 
-    fun isIndic(c: Char): Boolean = c.code in 0x0900..0x0DFF
+    fun isLatin(point: Int): Boolean = point < 0x0250
 
-    fun isCjk(c: Char): Boolean {
-        val code = c.code
-        return code in 0x3040..0x30FF || code in 0x4E00..0x9FFF ||
-            code in 0xAC00..0xD7AF || code in 0x3400..0x4DBF || code in 0xF900..0xFAFF ||
-            code in 0x20000..0x2FA1F
-    }
+    fun isIndic(c: Char): Boolean = isIndic(c.code)
+
+    fun isIndic(point: Int): Boolean = point in 0x0900..0x0DFF
+
+    fun isCjk(c: Char): Boolean = isCjk(c.code)
+
+    fun isCjk(point: Int): Boolean =
+        point in 0x3040..0x30FF || point in 0x4E00..0x9FFF ||
+            point in 0xAC00..0xD7AF || point in 0x3400..0x4DBF || point in 0xF900..0xFAFF ||
+            point in 0x20000..0x2FA1F
 
     private val CODE_CHARS = charArrayOf(
     '{', '}', '[', ']', '(', ')', '<', '>', ';', ':', '=', '+', '-', '*', '/', '%',
     '$', '#', '@', '|', '&', '!', '~', '^', '\\', '"', '\'', '_',
 )
 
-/** Dense syntax characters that make a line estimate higher than prose. */
-    private fun isCode(c: Char): Boolean = c in CODE_CHARS
+    /** Dense syntax characters that make a line estimate higher than prose. */
+    private fun isCode(point: Int): Boolean = point in 0x20..0x7E && point.toChar() in CODE_CHARS
 }
