@@ -37,13 +37,12 @@ class ChatDb(
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // v1 is the first real schema; v2 adds swipe variants and the rolling
-        // summary columns additively. Each step is one transaction so a failure
-        // rolls the whole version back and the previous schema stays readable.
+        // v2 adds swipe variants and the rolling summary columns; v3 adds the
+        // nullable attachment column. Each version is one transaction so a
+        // failure rolls the whole step back and the previous schema stays
+        // readable. Every step is additive and idempotent.
         if (oldVersion < 2) ensureV2(db)
-        if (oldVersion >= 2) {
-            throw IllegalStateException("No chat database migration from $oldVersion to $newVersion")
-        }
+        if (oldVersion < 3) ensureV3(db)
     }
 
     override fun onOpen(db: SQLiteDatabase) {
@@ -51,18 +50,35 @@ class ChatDb(
         // Heals databases created by the broken v1.3.7/v1.3.9 build, which
         // declared version 2 but installed the v1 tables. Without this, those
         // installs keep failing every summary and swipe read after the update.
-        // Every step is idempotent, so a healthy database pays two no-op DDLs.
+        // Every step is idempotent, so a healthy database pays a few no-op DDLs.
         ensureV2(db)
+        ensureV3(db)
     }
 
     /** Applies every missing v1 -> v2 step in one transaction. */
-    private fun ensureV2(db: SQLiteDatabase) {
-        db.beginTransaction()
+    private fun ensureV2(db: SQLiteDatabase) {        db.beginTransaction()
         try {
             ChatSql.V2_STEPS.forEach { step ->
                 when (step) {
                     // A replayed or partially applied upgrade must not fail with
                     // "duplicate column name".
+                    is ChatSql.Step.AddColumn ->
+                        if (!hasColumn(db, step.table, step.column)) db.execSQL(step.sql)
+                    is ChatSql.Step.Raw -> db.execSQL(step.sql)
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Applies every missing v2 -> v3 step in one transaction. */
+    private fun ensureV3(db: SQLiteDatabase) {
+        db.beginTransaction()
+        try {
+            ChatSql.V3_STEPS.forEach { step ->
+                when (step) {
                     is ChatSql.Step.AddColumn ->
                         if (!hasColumn(db, step.table, step.column)) db.execSQL(step.sql)
                     is ChatSql.Step.Raw -> db.execSQL(step.sql)

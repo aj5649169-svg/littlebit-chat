@@ -37,6 +37,13 @@ data class GenerateResult(
 }
 
 
+/**
+ * Placeholder a multimodal prompt carries where the image belongs. The native
+ * side substitutes the loaded projector's own marker token, so no model-specific
+ * token text ever crosses into Kotlin.
+ */
+const val VISION_IMAGE_MARKER = "{{IMAGE}}"
+
 /** Blocking operations are serialized on the inference dispatcher. stop() is thread-safe. */
 interface LlmEngine {
     val isLoaded: Boolean
@@ -47,6 +54,34 @@ interface LlmEngine {
     fun continueGenerate(params: SamplingParams, onToken: (String) -> Unit): GenerateResult
     fun formatChat(systemPrompt: String, messages: List<Pair<String, String>>, thinking: Boolean = false): String
     fun promptSize(prompt: String): Int
+
+    /**
+     * Loads an mmproj GGUF projector for the already-loaded text model.
+     *
+     * Blocking. Throws [IllegalStateException] with a readable reason when the
+     * file is unreadable, produced by another llama.cpp build or has no vision
+     * encoder. Replaces a previously loaded projector.
+     */
+    fun loadProjector(path: String)
+
+    /** True only when a projector is loaded and actually advertises vision. */
+    fun supportsVision(): Boolean
+
+    /**
+     * One image turn. [rgb] is tightly packed RGB888 of [width] x [height];
+     * [prompt] must contain a single `{{IMAGE}}` slot. The native side clears
+     * the KV cache first, evaluates the image and text, then streams tokens.
+     * Later text turns re-prefill because the cached positions are invalidated.
+     */
+    fun generateVision(
+        prompt: String,
+        rgb: ByteArray,
+        width: Int,
+        height: Int,
+        params: SamplingParams,
+        prefill: (Int, Int) -> Unit = { _, _ -> },
+        onToken: (String) -> Unit = {},
+    ): GenerateResult
 
     /** Real token count for [text]; [parseSpecial] treats special tokens as one token each. */
     fun countTokens(text: String, parseSpecial: Boolean = true): Int

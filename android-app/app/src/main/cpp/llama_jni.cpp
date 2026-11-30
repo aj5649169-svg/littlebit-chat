@@ -9,6 +9,8 @@
 #include <android/log.h>
 
 #include <llama.h>
+#include <mtmd.h>
+#include <mtmd-helper.h>
 #include "jinja/parser.h"
 #include "json.h"
 #include <limits>
@@ -82,6 +84,9 @@ struct NativeEngine {
     // UTF-8 code points may span token-piece boundaries or a speculative
     // generate/continue boundary. Keep incomplete bytes here until complete.
     std::string         pending_utf8;
+    // Optional libmtmd projector (mmproj GGUF). Owned by this engine and freed
+    // in nativeUnload before the text model. nullptr for text-only models.
+    mtmd_context *      mtmd   = nullptr;
 };
 
 // One small app-private breadcrumb per phase. No model paths, prompts or reply text.
@@ -1590,6 +1595,278 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeContinueGenerate(
     }
 }
 
+// --------------------------------------------------------------------------
+// GGUF vision via libmtmd (pinned tools/mtmd).
+//
+// The projector (mmproj GGUF) is owned by NativeEngine and freed before the
+// text model in nativeUnload. Projector encoding is deliberately kept on the
+// CPU: on the Mali-G615 target the LLM already owns the Vulkan backend, and a
+// second GPU consumer would compete for the same memory and queue.
+// --------------------------------------------------------------------------
+
+// Kotlin places {{IMAGE}} where the picture belongs in the templated prompt;
+// the projector's own marker (e.g. <__media__>) is substituted here so the
+// Kotlin layer never hardcodes a model-specific token.
+constexpr char kImagePlaceholder[] = "{{IMAGE}}";
+
+std::string expandImagePlaceholder(const std::string & prompt, const char * marker,
+                                   int * out_count) {
+    std::string out;
+    out.reserve(prompt.size() + 64);
+    size_t from = 0;
+    int count = 0;
+    for (size_t at = prompt.find(kImagePlaceholder, from);
+         at != std::string::npos;
+         at = prompt.find(kImagePlaceholder, from)) {
+        out.append(prompt, from, at - from);
+        out.append(marker);
+        from = at + sizeof(kImagePlaceholder) - 1;
+        ++count;
+    }
+    out.append(prompt, from, std::string::npos);
+    if (out_count != nullptr) *out_count = count;
+    return out;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_littlebit_chat_engine_LlamaJni_nativeLoadProjector(
+        JNIEnv * env, jobject, jlong handle, jstring jpath) {
+    auto * e = reinterpret_cast<NativeEngine *>(handle);
+    if (e == nullptr || e->ctx == nullptr || e->model == nullptr) {
+        throwIllegalState(env, "no model loaded");
+        return -1;
+    }
+    if (jpath == nullptr) {
+        throwIllegalState(env, "projector path is null");
+        return -1;
+    }
+    const std::string path = toStdString(env, jpath);
+    if (e->mtmd != nullptr) {
+        mtmd_free(e->mtmd);
+        e->mtmd = nullptr;
+    }
+    try {
+        mtmd_context_params params = mtmd_context_params_default();
+        params.use_gpu   = false;
+        params.n_threads = cappedThreads(static_cast<int>(std::thread::hardware_concurrency()));
+        params.print_timings = false;
+        recordStage("projector_load threads=%d", params.n_threads);
+        mtmd_context * ctx = mtmd_init_from_file(path.c_str(), e->model, params);
+        if (ctx == nullptr) {
+            throw std::runtime_error(
+                "could not load projector: the mmproj file is unreadable, truncated or "
+                "belongs to a different llama.cpp version");
+        }
+        if (!mtmd_support_vision(ctx)) {
+            mtmd_free(ctx);
+            throw std::runtime_error(
+                "this projector has no vision encoder; choose an mmproj file that matches the model");
+        }
+        e->mtmd = ctx;
+        recordStage("projector_ready");
+        return 0;
+    } catch (const std::exception & ex) {
+        throwIllegalState(env, ex.what());
+        return -1;
+    }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_littlebit_chat_engine_LlamaJni_nativeProjectorSupportsVision(
+        JNIEnv *, jobject, jlong handle) {
+    auto * e = reinterpret_cast<NativeEngine *>(handle);
+    if (e == nullptr || e->mtmd == nullptr) return JNI_FALSE;
+    return mtmd_support_vision(e->mtmd) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_littlebit_chat_engine_LlamaJni_nativeGenerateVision(
+        JNIEnv * env, jobject, jlong handle, jstring jprompt, jbyteArray jrgb,
+        jint width, jint height, jdoubleArray sampler, jint max_tokens, jint budget,
+        jobjectArray jstopStrings, jobject jcallback) {
+    auto * e = reinterpret_cast<NativeEngine *>(handle);
+    if (e == nullptr || e->ctx == nullptr) {
+        throwIllegalState(env, "no model loaded");
+        return -1;
+    }
+    if (e->mtmd == nullptr) {
+        throwIllegalState(env, "no vision projector loaded");
+        return -1;
+    }
+    if (!mtmd_support_vision(e->mtmd)) {
+        throwIllegalState(env, "the loaded projector has no vision encoder");
+        return -1;
+    }
+    if (jcallback == nullptr) {
+        throwIllegalState(env, "callback is null");
+        return -1;
+    }
+    if (jrgb == nullptr || jprompt == nullptr) {
+        throwIllegalState(env, "missing image or prompt");
+        return -1;
+    }
+    // Bounded input: the Kotlin preprocessor already downscales, this caps a
+    // malformed caller before allocating anything native.
+    const jlong pixels = static_cast<jlong>(width) * static_cast<jlong>(height);
+    if (width <= 0 || height <= 0 || width > 16384 || height > 16384 ||
+        pixels > (64LL * 1024 * 1024) / 3 ||
+        env->GetArrayLength(jrgb) != pixels * 3) {
+        throwIllegalState(env, "image pixels are invalid or too large");
+        return -1;
+    }
+
+    StopFilter stopFilter(env, jstopStrings);
+    jobject cb = env->NewGlobalRef(jcallback);
+    if (cb == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        throwIllegalState(env, "could not retain generation callback");
+        return -1;
+    }
+
+    try {
+        e->started = std::chrono::steady_clock::now();
+        e->ttft_ms = 0;
+        e->decode_rate = 0;
+        e->prompt_tokens = 0; e->prompt_ms = 0; e->gen_ms = 0;
+        e->stop.store(false);
+        e->pending_utf8.clear();
+        e->thinking = false;
+        e->thought_tokens = 0;
+        e->close_thought = -1;
+
+        int markers = 0;
+        const std::string prompt = expandImagePlaceholder(
+            toStdString(env, jprompt), mtmd_get_marker(e->mtmd), &markers);
+        if (markers != 1) {
+            callOnError(env, cb, "internal error: the visual prompt must contain exactly one image slot");
+            env->DeleteGlobalRef(cb);
+            return -1;
+        }
+
+        std::vector<unsigned char> rgb(static_cast<size_t>(pixels) * 3);
+        env->GetByteArrayRegion(jrgb, 0, static_cast<jsize>(rgb.size()),
+                                reinterpret_cast<jbyte *>(rgb.data()));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            callOnError(env, cb, "could not read image pixels");
+            env->DeleteGlobalRef(cb);
+            return -1;
+        }
+
+        std::unique_ptr<mtmd_bitmap, decltype(&mtmd_bitmap_free)> bitmap(
+            mtmd_bitmap_init(static_cast<uint32_t>(width), static_cast<uint32_t>(height), rgb.data()),
+            mtmd_bitmap_free);
+        if (!bitmap) {
+            callOnError(env, cb, "could not allocate image bitmap");
+            env->DeleteGlobalRef(cb);
+            return -1;
+        }
+
+        mtmd_input_text text{ prompt.c_str(), prompt.size(), false, true };
+        const mtmd_bitmap * bitmaps[] = { bitmap.get() };
+        std::unique_ptr<mtmd_input_chunks, decltype(&mtmd_input_chunks_free)> chunks(
+            mtmd_input_chunks_init(), mtmd_input_chunks_free);
+        if (!chunks) {
+            callOnError(env, cb, "could not allocate multimodal input chunks");
+            env->DeleteGlobalRef(cb);
+            return -1;
+        }
+        const int32_t tokenized = mtmd_tokenize(e->mtmd, chunks.get(), &text, bitmaps, 1);
+        if (tokenized != 0) {
+            callOnError(env, cb, tokenized == 1
+                ? "the projector expected a different number of images than the prompt provides"
+                : "the projector could not preprocess this image (unsupported size or format)");
+            env->DeleteGlobalRef(cb);
+            return -1;
+        }
+
+        // An image turn owns the whole conversation prefix: mtmd eval advances
+        // positions chunk-wise, so the one-token-per-position prefix cache used
+        // by nativeGenerate cannot be reused across it.
+        auto mem = llama_get_memory(e->ctx);
+        llama_memory_clear(mem, false);
+        e->cached_tokens.clear();
+        e->n_past = 0;
+
+        const int logical_batch = static_cast<int>(llama_n_batch(e->ctx));
+        const int n_batch = std::min(static_cast<int>(llama_n_ubatch(e->ctx)), logical_batch);
+        // n_tokens counts embeddings; n_pos counts KV positions (M-RoPE images
+        // consume several positions per token), so the context budget uses n_pos.
+        const size_t n_prompt = mtmd_helper_get_n_tokens(chunks.get());
+        const llama_pos n_prompt_pos = mtmd_helper_get_n_pos(chunks.get());
+        if (static_cast<int>(n_prompt_pos) > static_cast<int>(llama_n_ctx(e->ctx)) - 4) {
+            callOnError(env, cb, "the image plus prompt is too long for the configured context size");
+            env->DeleteGlobalRef(cb);
+            return -1;
+        }
+
+        std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> chain(
+            buildSampler(env, sampler, e->vocab, static_cast<int>(llama_vocab_n_tokens(e->vocab))),
+            llama_sampler_free);
+        if (!chain) {
+            env->DeleteGlobalRef(cb);
+            if (!env->ExceptionCheck()) throwIllegalState(env, "could not create sampler");
+            return -1;
+        }
+
+        recordStage("vision_prefill arch=%s layers=%d ctx=%d batch=%d tokens=%d pos=%d",
+                    e->arch.c_str(), e->gpu_layers, static_cast<int>(llama_n_ctx(e->ctx)),
+                    n_batch, static_cast<int>(n_prompt), static_cast<int>(n_prompt_pos));
+        e->in_prefill.store(true);
+        env->CallVoidMethod(cb, g_prefill, 0, static_cast<jint>(n_prompt_pos));
+        if (env->ExceptionCheck()) {
+            e->in_prefill.store(false);
+            env->DeleteGlobalRef(cb);
+            return -1;
+        }
+
+        const auto prefill_start = std::chrono::steady_clock::now();
+        llama_pos new_n_past = 0;
+        const int32_t eval = mtmd_helper_eval_chunks(e->mtmd, e->ctx, chunks.get(), 0, 0,
+                                                     n_batch, true, &new_n_past);
+        e->in_prefill.store(false);
+        const double secs = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - prefill_start).count();
+        if (eval != 0) {
+            llama_memory_clear(mem, false);
+            e->cached_tokens.clear();
+            e->n_past = 0;
+            auto detail = "vision eval failed (rc=" + std::to_string(eval) +
+                          "); the projector or image is incompatible with this model";
+            callOnError(env, cb, detail.c_str());
+            env->DeleteGlobalRef(cb);
+            return -1;
+        }
+        e->n_past = static_cast<int>(new_n_past);
+        // Sentinel positions: a later text turn cannot prefix-match an image
+        // prefill, so it transparently re-prefills instead of reading garbage.
+        e->cached_tokens.assign(static_cast<size_t>(e->n_past), static_cast<llama_token>(-1));
+        e->prompt_tokens = static_cast<int>(n_prompt);
+        e->prompt_ms = secs * 1000.0;
+        e->prefill_rate = secs > 0 ? static_cast<double>(n_prompt_pos) / secs : 0;
+        env->CallVoidMethod(cb, g_prefill, static_cast<jint>(n_prompt_pos), static_cast<jint>(n_prompt_pos));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            env->DeleteGlobalRef(cb);
+            return -1;
+        }
+
+        int status = 0;
+        if (!e->stop.load()) {
+            status = runSamplingLoop(env, e, cb, chain.get(), max_tokens, budget, &stopFilter);
+        }
+
+        env->DeleteGlobalRef(cb);
+        if (e->stop.load()) return 1;
+        return status;
+    } catch (const std::exception & ex) {
+        e->in_prefill.store(false);
+        callOnError(env, cb, ex.what());
+        env->DeleteGlobalRef(cb);
+        return -1;
+    }
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_littlebit_chat_engine_LlamaJni_nativeStop(JNIEnv *, jobject, jlong handle) {
     auto * e = reinterpret_cast<NativeEngine *>(handle);
@@ -1609,6 +1886,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_littlebit_chat_engine_LlamaJni_nativeUnload(JNIEnv *, jobject, jlong handle) {
     auto * e = reinterpret_cast<NativeEngine *>(handle);
     if (e == nullptr) return;
+    if (e->mtmd != nullptr) mtmd_free(e->mtmd);
     if (e->ctx != nullptr) llama_free(e->ctx);
     if (e->owns_model && e->model != nullptr) llama_model_free(e->model);
     delete e;

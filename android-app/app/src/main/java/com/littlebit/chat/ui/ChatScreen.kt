@@ -1,7 +1,9 @@
 package com.littlebit.chat.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -118,6 +120,8 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -141,8 +145,10 @@ import com.littlebit.chat.engine.ThinkBlocks
 import com.littlebit.chat.engine.TokenEstimator
 import com.littlebit.chat.ui.theme.LocalReduceMotion
 import com.littlebit.chat.ui.theme.MonoTelemetry
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val Suggestions = mapOf(
     "Summarize" to "Summarize the following text: ",
@@ -590,6 +596,10 @@ private fun MessageRow(
     ) {
         if (isUser) {
             Column(horizontalAlignment = Alignment.End) {
+                message.imagePath?.let { name ->
+                    UserAttachedImage(name)
+                    Spacer(Modifier.height(4.dp))
+                }
                 Text(
                     text = message.content,
                     modifier = Modifier
@@ -695,6 +705,31 @@ private fun MessageRow(
             }
         }
     }
+}
+
+/**
+ * The image a user turn was sent with, read back from app-private storage.
+ * Decoded off the main thread and downscaled: the stored JPEG is up to 896 px.
+ */
+@Composable
+private fun UserAttachedImage(name: String) {
+    val context = LocalContext.current
+    val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, name) {
+        value = withContext(Dispatchers.IO) {
+            com.littlebit.chat.data.AttachmentStore.file(context, name)?.let { stored ->
+                runCatching {
+                    com.littlebit.chat.engine.vision.VisionImagePreprocessor.decode(stored, 640)
+                }.getOrNull()
+            }
+        }
+    }
+    val image = bitmap ?: return
+    Image(
+        bitmap = image.asImageBitmap(),
+        contentDescription = "Image sent with this message",
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.size(180.dp).clip(RoundedCornerShape(16.dp)),
+    )
 }
 
 @Composable
@@ -1145,6 +1180,11 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.attach(uri)
     }
+    // Photo-picker: no storage permission, no broad media access. The image is
+    // copied into app-private storage by the ViewModel before anything is sent.
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.attachImage(uri)
+    }
     val sheetState = rememberModalBottomSheetState()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -1181,6 +1221,33 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
                 },
                 trailingIcon = { Icon(Icons.Default.Close, "Remove attachment") },
             )
+        }
+        AnimatedVisibility(vm.imageAttachment != null) {
+            val pending = vm.imageAttachment ?: return@AnimatedVisibility
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                Image(
+                    bitmap = pending.preview.asImageBitmap(),
+                    contentDescription = "Image attached to this message",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)),
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "Send with a question about this image",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = vm::clearImage) {
+                    Icon(Icons.Default.Close, contentDescription = "Remove image")
+                }
+            }
         }
         if (vm.preWarming) {
             Row(
@@ -1380,6 +1447,25 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
                     IconButton(onClick = { showSheet = true }) {
                         Icon(Icons.Default.Add, contentDescription = "Attachments and prompt tools")
                     }
+                    IconButton(
+                        enabled = !vm.busy,
+                        onClick = {
+                            buzz()
+                            imagePicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                    ) {
+                        Icon(
+                            Icons.Default.Image,
+                            contentDescription = "Attach a photo for the vision model",
+                            tint = if (vm.imageAttachment != null) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                     Surface(
                         onClick = { buzz(); vm.updateFastMode(!vm.fastMode) },
                         shape = RoundedCornerShape(16.dp),
@@ -1444,7 +1530,8 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
                     // nonempty draft reaches the ViewModel, so SendGuard's
                     // refusal is visible; a stale Compose snapshot can no
                     // longer swallow the tap before SendGuard ever runs.
-                    val hasDispatchableDraft = vm.input.isNotBlank() || vm.attachment != null
+                    val hasDispatchableDraft =
+                        vm.input.isNotBlank() || vm.attachment != null || vm.imageAttachment != null
                     val buttonState = when {
                         vm.isStopping -> "stopping"
                         vm.isGenerating -> "generating"

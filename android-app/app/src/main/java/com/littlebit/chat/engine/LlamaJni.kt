@@ -48,6 +48,35 @@ internal object LlamaJni {
         progress: LlamaEngine.ProgressCallback?,
     ): Long
 
+    /**
+     * Loads an mmproj GGUF projector for the already-loaded text model.
+     * Throws IllegalStateException with a readable reason when the file is
+     * unreadable, belongs to another llama.cpp build or has no vision encoder.
+     * Returns 0 on success.
+     */
+    external fun nativeLoadProjector(handle: Long, path: String): Int
+
+    external fun nativeProjectorSupportsVision(handle: Long): Boolean
+
+    /**
+     * Multimodal generation: one RGB image plus a templated prompt containing
+     * exactly one `{{IMAGE}}` slot. Pixels are tightly packed RGB888, as
+     * produced by VisionImagePreprocessor. Same return codes as
+     * [nativeGenerate].
+     */
+    external fun nativeGenerateVision(
+        handle: Long,
+        prompt: String,
+        rgb: ByteArray,
+        width: Int,
+        height: Int,
+        sampler: DoubleArray,
+        maxTokens: Int,
+        thinkingBudget: Int,
+        stopStrings: Array<String>,
+        callback: LlamaEngine.TokenCallback,
+    ): Int
+
     external fun nativeArchitecture(handle: Long): String
     external fun nativeModelDesc(handle: Long): String
     external fun nativeModelGpuLayers(handle: Long): Int

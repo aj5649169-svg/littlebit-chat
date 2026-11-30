@@ -40,6 +40,11 @@ data class ChatMessage(
     val createdAt: Long = 0L,
     /** Stable row identity; survives list reordering and page loads. */
     val id: String = UUID.randomUUID().toString(),
+    /**
+     * App-private attachment file name (relative to `filesDir/attachments/`)
+     * for a user turn that sent an image. Null for plain text turns.
+     */
+    val imagePath: String? = null,
     /** Swipe replies, empty until the reply is regenerated at least once. */
     val variants: List<ReplyVariant> = emptyList(),
     /** Index into [variants], always 0 while [variants] is empty. */

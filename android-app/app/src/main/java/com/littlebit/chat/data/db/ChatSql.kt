@@ -17,7 +17,7 @@ import java.util.UUID
  */
 object ChatSql {
 
-    const val DATABASE_VERSION = 2
+    const val DATABASE_VERSION = 3
     const val DATABASE_NAME = "chats.db"
 
     const val PRAGMA_FOREIGN_KEYS = "PRAGMA foreign_keys=ON"
@@ -62,6 +62,8 @@ object ChatSql {
         const val TIMING_JSON = "timing_json"
         const val CREATED_AT = "created_at"
         const val ACTIVE_VARIANT = "active_variant"
+        /** Attachment file name relative to the app-private `attachments/` dir. */
+        const val IMAGE_PATH = "image_path"
     }
 
     object Sources {
@@ -99,6 +101,7 @@ object ChatSql {
             timing_json TEXT,
             created_at INTEGER NOT NULL DEFAULT 0,
             active_variant INTEGER NOT NULL DEFAULT 0,
+            image_path TEXT,
             FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
         )
     """.trimIndent()
@@ -189,6 +192,26 @@ object ChatSql {
         }
     }
 
+    /**
+     * v2 -> v3: one nullable column remembers the image attached to a user
+     * turn. Additive only, so existing chats keep every row and every swipe.
+     */
+    val V3_STEPS: List<Step> = listOf(
+        Step.AddColumn(
+            table = Messages.TABLE,
+            column = Messages.IMAGE_PATH,
+            sql = "ALTER TABLE ${Messages.TABLE} ADD COLUMN ${Messages.IMAGE_PATH} TEXT",
+        ),
+    )
+
+    /** Flat view of [V3_STEPS] for tests and migration tooling. */
+    val UPGRADE_STATEMENTS_V3: List<String> = V3_STEPS.map { step ->
+        when (step) {
+            is Step.AddColumn -> step.sql
+            is Step.Raw -> step.sql
+        }
+    }
+
     val SELECT_CHATS = """
         SELECT id, title, created_at, updated_at, pinned, trimmed, assistant_id, link,
                summary_text, summarized_until_ordinal
@@ -203,7 +226,7 @@ object ChatSql {
 
     val SELECT_MESSAGES = """
         SELECT id, chat_id, ordinal, role, content, fast, cut_off, backend,
-               search_query, timing_json, created_at
+               search_query, timing_json, created_at, image_path
         FROM messages
     """.trimIndent()
 
@@ -304,6 +327,7 @@ object ChatSql {
         searchQuery = row.searchQuery,
         createdAt = row.createdAt,
         id = row.id,
+        imagePath = row.imagePath,
         variants = row.variants.map { variant ->
             ReplyVariant(
                 id = variant.id,
@@ -333,6 +357,7 @@ object ChatSql {
         searchQuery = message.searchQuery,
         timingJson = timingJson(message.timing),
         createdAt = createdAt,
+        imagePath = message.imagePath,
         sources = message.sources,
         variants = toVariantRecords(message, messageId = id),
         activeVariant = message.activeVariant.coerceIn(0, (message.variants.size - 1).coerceAtLeast(0)),
@@ -439,6 +464,8 @@ data class MessageRecord(
     val searchQuery: String = "",
     val timingJson: String? = null,
     val createdAt: Long = 0L,
+    /** App-private attachment file name for a user image turn; null if none. */
+    val imagePath: String? = null,
     val sources: List<String> = emptyList(),
     /** Swipes, in ordinal order. Empty for a reply that was never regenerated. */
     val variants: List<VariantRecord> = emptyList(),

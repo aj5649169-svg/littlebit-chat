@@ -225,6 +225,64 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
         params: SamplingParams,
         onToken: (String) -> Unit,
         prefill: (Int, Int) -> Unit = { _, _ -> },
+    ): GenerateResult = streamResult(params, onToken, prefill) { sampler, cb ->
+        val stopArray = params.stopStrings.toTypedArray()
+        if (prompt == null) {
+            LlamaJni.nativeContinueGenerate(
+                handle, sampler, params.maxTokens, params.thinkingBudget, stopArray, cb,
+            )
+        } else {
+            LlamaJni.nativeGenerate(
+                handle, prompt, sampler, params.maxTokens, params.thinkingBudget, stopArray, cb,
+            )
+        }
+    }
+
+    override fun loadProjector(path: String) {
+        requireReady()
+        val h = handle
+        check(h != 0L) { "No model loaded" }
+        LlamaJni.nativeLoadProjector(h, path)
+    }
+
+    override fun supportsVision(): Boolean {
+        val h = handle
+        return h != 0L && LlamaJni.nativeProjectorSupportsVision(h)
+    }
+
+    override fun generateVision(
+        prompt: String,
+        rgb: ByteArray,
+        width: Int,
+        height: Int,
+        params: SamplingParams,
+        prefill: (Int, Int) -> Unit,
+        onToken: (String) -> Unit,
+    ): GenerateResult {
+        requireReady()
+        check(handle != 0L) { "No model loaded" }
+        check(LlamaJni.nativeProjectorSupportsVision(handle)) {
+            "No vision projector is loaded for this model"
+        }
+        return streamResult(params, onToken, prefill) { sampler, cb ->
+            val stopArray = params.stopStrings.toTypedArray()
+            LlamaJni.nativeGenerateVision(
+                handle, prompt, rgb, width, height, sampler, params.maxTokens,
+                params.thinkingBudget, stopArray, cb,
+            )
+        }
+    }
+
+    /**
+     * Shared token-stream bookkeeping for text and image turns: collects the
+     * generated text, records the timing snapshot and marks the engine busy for
+     * the whole call so the coordinator never frees native state mid-inference.
+     */
+    private fun streamResult(
+        params: SamplingParams,
+        onToken: (String) -> Unit,
+        prefill: (Int, Int) -> Unit,
+        call: (DoubleArray, TokenCallback) -> Int,
     ): GenerateResult {
         requireReady()
         check(handle != 0L) { "No model loaded" }
@@ -251,17 +309,7 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
                     error = message
                 }
             }
-            val stopArray = params.stopStrings.toTypedArray()
-            val sampler = params.sampler.toDoubleArray()
-            val status = if (prompt == null) {
-                LlamaJni.nativeContinueGenerate(
-                    handle, sampler, params.maxTokens, params.thinkingBudget, stopArray, cb,
-                )
-            } else {
-                LlamaJni.nativeGenerate(
-                    handle, prompt, sampler, params.maxTokens, params.thinkingBudget, stopArray, cb,
-                )
-            }
+            val status = call(params.sampler.toDoubleArray(), cb)
             val m = metrics()
             val timing = ReplyTiming(m[5].toInt(), m[6], tokens, m[7], m[0], m[2].toInt(), m[3].toInt())
             GenerateResult(status, tokens, tps, output.toString(), error, timing)
