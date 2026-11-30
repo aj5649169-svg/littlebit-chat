@@ -1,0 +1,15 @@
+# 08 — Crash recovery: run-local.sh / CI kills the app process with
+# `am force-stop` (or `am crash` where available) before this flow. The app
+# must cold-start into the persisted session without a crash loop, and the
+# drawer must open — proof the Compose tree is alive and interactive.
+appId: ${APP_ID}
+---
+- launchApp:
+    appId: ${APP_ID}
+    clearState: false
+- assertVisible: "PINEAPPLE"
+- assertNotVisible: ".*keeps stopping.*"
+- tapOn: "Open menu"
+- assertVisible: "Workspace"
+- assertVisible: "Chats"
+- takeScreenshot: 08-crash-recovery

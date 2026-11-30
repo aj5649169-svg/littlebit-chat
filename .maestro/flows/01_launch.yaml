@@ -1,0 +1,12 @@
+# 01 — Cold launch on a fresh install: the empty state renders and names the
+# on-device path. No coordinates anywhere; selectors are visible text or
+# content descriptions emitted by the Compose semantics tree.
+appId: ${APP_ID}
+---
+- launchApp:
+    appId: ${APP_ID}
+    clearState: true
+- assertVisible: "What’s on your mind?"
+- assertVisible: "Load a GGUF model to start chatting privately on this device."
+- assertNotVisible: ".*SEND.*" # no crash banner / error surface on first launch
+- takeScreenshot: 01-launch

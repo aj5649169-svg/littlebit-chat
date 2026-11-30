@@ -1,0 +1,27 @@
+# 03 — Send two consecutive messages and require a real, completed assistant
+# reply for each. "Copy reply" only exists once a finished assistant bubble
+# renders, so waiting on it proves streaming completed; "Stop generation"
+# proves the send actually reached the engine. These waits use
+# extendedTimeout because first-token time on a small device model can be
+# tens of seconds under thermal load.
+appId: ${APP_ID}
+---
+- assertVisible: "Message"
+# Turn 1: deterministic single-word probe.
+- inputText: "Reply with exactly one word: PINEAPPLE"
+- tapOn: "Send"
+- assertVisible: "Stop generation"
+- assertVisible:
+    text: "Copy reply"
+    extendedTimeout: true
+- assertNotVisible: "Stop generation"
+- assertVisible: "PINEAPPLE"
+# Turn 2: follow-up that only works if turn 1 landed in context.
+- inputText: "What single word did I ask you to reply with? Answer with only that word."
+- tapOn: "Send"
+- assertVisible:
+    text: "Copy reply"
+    extendedTimeout: true
+- assertNotVisible: "Stop generation"
+- assertVisible: "PINEAPPLE"
+- takeScreenshot: 03-two-turns

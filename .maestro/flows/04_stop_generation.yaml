@@ -1,0 +1,14 @@
+# 04 — Stop: a long generation must be cancellable and the composer must
+# return to the send state. A 500-word essay on a 0.5B model runs for
+# minutes, giving the stop button a wide race window.
+appId: ${APP_ID}
+---
+- assertVisible: "Message"
+- inputText: "Write a 500 word essay about the history of computing."
+- tapOn: "Send"
+- assertVisible: "Stop generation"
+- tapOn: "Stop generation"
+- assertVisible: "Send"
+- assertNotVisible: "Stop generation"
+- assertNotVisible: ".*stopping.*"
+- takeScreenshot: 04-stopped
