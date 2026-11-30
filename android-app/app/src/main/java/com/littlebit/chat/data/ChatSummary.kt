@@ -24,6 +24,90 @@ object ChatSummary {
     const val MAX_SUMMARY_CHARS = 64 * 1024
 
     /**
+     * Share of the context window the summarizer may consume (CTX-02).
+     *
+     * Feeding every selected turn in at once made the summary request itself
+     * overflow at the 0.8 threshold — a 512-token window could not hold the
+     * transcript plus a 512-token answer — and the fold was dropped without a
+     * word. 70 % leaves the remaining 30 % for the notes it writes back.
+     */
+    const val SUMMARY_INPUT_FRACTION = 0.7f
+
+    /** Below this an input budget is too small for notes worth storing. */
+    const val MIN_SUMMARY_INPUT_TOKENS = 64
+
+    /** Appended when a single turn is cut down to fit the summary budget. */
+    const val TRUNCATION_MARKER = "\n[...truncated to fit context window]"
+
+    /** CTX-03: manual compaction with nothing loaded explains itself. */
+    const val NO_MODEL_MESSAGE = "Load a model first to summarize this chat."
+
+    const val ALREADY_RUNNING_MESSAGE = "A summary is already running."
+
+    const val ENGINE_BUSY_MESSAGE = "Finish the current task before compacting."
+
+    /**
+     * Why a fold cannot start, or null when it can.
+     *
+     * Kept pure so the refusal table is JVM-testable without an engine, and so
+     * the ViewModel cannot drift back into a silent `return`.
+     */
+    fun compactionBlocker(
+        loaded: Boolean,
+        summarizing: Boolean = false,
+        engineBusy: Boolean = false,
+    ): String? = when {
+        summarizing -> ALREADY_RUNNING_MESSAGE
+        !loaded -> NO_MODEL_MESSAGE
+        engineBusy -> ENGINE_BUSY_MESSAGE
+        else -> null
+    }
+
+    /** Tokens a summary request may use for [contextCapacity]; 0 when unknown. */
+    fun inputBudget(contextCapacity: Int): Int {
+        if (contextCapacity <= 0) return 0
+        return (contextCapacity * SUMMARY_INPUT_FRACTION).toInt()
+            .coerceAtLeast(MIN_SUMMARY_INPUT_TOKENS)
+    }
+
+    /**
+     * Newest-first greedy selection of [turns] whose rendered prompt fits
+     * [budget]. Older turns are added while there is room, so a tight window
+     * still folds the most recent history instead of failing.
+     *
+     * [turns] must be oldest-first. When even the newest turn is over budget it
+     * is cut down to its longest fitting prefix plus [TRUNCATION_MARKER] rather
+     * than dropped.
+     */
+    fun fitTurnsToBudget(
+        turns: List<ChatMessage>,
+        budget: Int,
+        promptFor: (List<ChatMessage>) -> String,
+        tokenSize: (String) -> Int,
+    ): List<ChatMessage> {
+        if (turns.isEmpty() || budget <= 0) return emptyList()
+        val selected = ArrayList<ChatMessage>()
+        for (index in turns.indices.reversed()) {
+            selected.add(0, turns[index])
+            if (tokenSize(promptFor(selected)) > budget) {
+                // Every further turn only adds tokens, so the first overflow is
+                // the end of the selection.
+                selected.removeAt(0)
+                break
+            }
+        }
+        if (selected.isNotEmpty()) return selected
+        val newest = turns.last()
+        var text = newest.content
+        while (text.isNotEmpty()) {
+            val candidate = newest.copy(content = text + TRUNCATION_MARKER)
+            if (tokenSize(promptFor(listOf(candidate))) <= budget) return listOf(candidate)
+            text = text.dropLast((text.length / 4).coerceAtLeast(1))
+        }
+        return emptyList()
+    }
+
+    /**
      * True when [usedTokens] has reached [threshold] of [contextCapacity].
      *
      * A non-positive capacity means "unknown", which never triggers a summary:

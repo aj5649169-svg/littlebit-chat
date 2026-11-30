@@ -58,6 +58,37 @@ class ChatUiStateTest {
     }
 
     @Test
+    fun `Hi send leaves the chat sendable after the stream ends`() {
+        val ready = ChatUiState(input = "Hi", modelLoaded = true)
+        assertTrue(ready.canSend)
+        assertFalse(ready.busy)
+        assertFalse(ready.hasStream)
+
+        // The first real chat turn owns the composer while prefill/decode runs.
+        val streaming = ready.copy(
+            input = "",
+            busy = true,
+            streaming = true,
+            stream = "Hi",
+            isPrefilling = false,
+        )
+        assertFalse(streaming.canSend)
+        assertTrue(streaming.hasStream)
+
+        // Finalisation must clear every busy gate, not just the text stream.
+        val done = streaming.copy(
+            busy = false,
+            streaming = false,
+            stream = "",
+            messages = listOf(ChatMessage("user", "Hi"), ChatMessage("assistant", "Hello!")),
+        )
+        assertFalse(done.busy)
+        assertFalse(done.hasStream)
+        assertTrue(done.copy(input = "Hi").canSend)
+        assertEquals(2, done.messages.size)
+    }
+
+    @Test
     fun `swipe visibility follows the newest reply`() {
         val swiped = ChatMessage("assistant", "b").swipeTo("c")
         assertTrue(ChatUiState(messages = listOf(swiped)).swipesVisible)

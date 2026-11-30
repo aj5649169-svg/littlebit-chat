@@ -54,6 +54,15 @@ internal object SettingsSearch {
             listOf("storage", "sqlite", "import", "export", "backup", "json", "sillytavern", "openai", "history"),
         ),
         SettingsCategory(
+            "diagnostics",
+            "Diagnostics",
+            "Recent send and image-engine trace, manual export and clearing",
+            listOf(
+                "diagnostics", "trace", "stage", "send", "image", "stall",
+                "cancel", "offline", "export",
+            ),
+        ),
+        SettingsCategory(
             "privacy",
             "Privacy & Diagnostics",
             "Zero-network status, permissions and the crash log",

@@ -14,9 +14,33 @@ fun duration(ms: Double): String {
 }
 
 data class ReplyTiming(val promptTokens: Int, val promptMs: Double, val tokens: Int, val genMs: Double,
-                       val firstMs: Double, val used: Int, val capacity: Int) {
+                       val firstMs: Double, val used: Int, val capacity: Int,
+                       val residentBytes: Long = 0L) {
     val promptRate get() = if (promptMs > 0) promptTokens * 1000 / promptMs else 0.0
     val genRate get() = if (genMs > 0) tokens * 1000 / genMs else 0.0
+
+    /** `1.2s TTFT · 24.8 t/s · 3.1 GB RAM` — the compact live-metrics row. */
+    fun hudText(): String {
+        val ttft = when {
+            firstMs <= 0 -> null
+            firstMs >= 1000 -> String.format(Locale.ROOT, "%.1fs TTFT", firstMs / 1000.0)
+            else -> String.format(Locale.ROOT, "%.0f ms TTFT", firstMs)
+        }
+        val rate = if (genRate > 0) String.format(Locale.ROOT, "%.1f t/s", genRate) else null
+        val ram = if (residentBytes > 0) String.format(Locale.ROOT, "%.1f GB RAM", residentBytes / 1_000_000_000.0) else null
+        return listOfNotNull(ttft, rate, ram).joinToString(" · ")
+    }
+
+    /**
+     * Resident memory only, for the row under [caption].
+     *
+     * REG-03: the caption already prints TTFT and t/s, so repeating them in a
+     * second HUD row was the duplicated telemetry from the device screenshot.
+     * This keeps that row for the one value the caption cannot carry.
+     */
+    fun residentText(): String =
+        if (residentBytes > 0) String.format(Locale.ROOT, "%.1f GB RAM", residentBytes / 1_000_000_000.0) else ""
+
     fun caption(mode: String): String {
         // TTFT sits next to the rate so a slow first token is visible without
         // opening the telemetry sheet. Hidden when the engine reported no TTFT.
@@ -30,5 +54,5 @@ data class ReplyTiming(val promptTokens: Int, val promptMs: Double, val tokens: 
     }
     fun followedBy(next: ReplyTiming?) = next?.copy(promptTokens = promptTokens + next.promptTokens,
         promptMs = promptMs + next.promptMs, tokens = tokens + next.tokens, genMs = genMs + next.genMs,
-        firstMs = firstMs) ?: this
+        firstMs = firstMs, residentBytes = maxOf(residentBytes, next.residentBytes)) ?: this
 }

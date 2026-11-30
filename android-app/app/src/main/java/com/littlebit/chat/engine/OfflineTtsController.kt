@@ -33,6 +33,14 @@ class OfflineTtsController(context: Context) {
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    /**
+     * True while the last failure was a missing or unmatched voice (FEAT-02).
+     * The chat screen turns this into a one-tap
+     * [TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA] intent instead of a dead end.
+     */
+    private val _needsInstall = MutableStateFlow(false)
+    val needsInstall: StateFlow<Boolean> = _needsInstall.asStateFlow()
+
     fun dismissMessage() {
         _message.value = null
     }
@@ -46,6 +54,7 @@ class OfflineTtsController(context: Context) {
         synchronized(lock) {
             val tts = engine.get() ?: createEngine()
             if (initFailed || tts == null) {
+                _needsInstall.value = true
                 _message.value = NO_VOICE
                 return
             }
@@ -89,6 +98,7 @@ class OfflineTtsController(context: Context) {
         if (status != TextToSpeech.SUCCESS || tts == null) {
             initFailed = true
             _speakingId.value = null
+            _needsInstall.value = true
             _message.value = NO_VOICE
             return
         }
@@ -96,9 +106,11 @@ class OfflineTtsController(context: Context) {
         ready = language != TextToSpeech.LANG_MISSING_DATA && language != TextToSpeech.LANG_NOT_SUPPORTED
         if (!ready) {
             _speakingId.value = null
+            _needsInstall.value = true
             _message.value = "No offline voice matches this language. Install one in Android Settings → Text-to-speech."
             return
         }
+        _needsInstall.value = false
         runCatching {
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) = Unit
@@ -120,6 +132,7 @@ class OfflineTtsController(context: Context) {
     private fun start(tts: TextToSpeech, messageId: String, chunks: List<String>) {
         runCatching { tts.stop() }
         _message.value = null
+        _needsInstall.value = false
         _speakingId.value = messageId
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f)
@@ -134,6 +147,7 @@ class OfflineTtsController(context: Context) {
             )
             if (result != TextToSpeech.SUCCESS) {
                 _speakingId.value = null
+                _needsInstall.value = true
                 _message.value = NO_VOICE
                 return
             }

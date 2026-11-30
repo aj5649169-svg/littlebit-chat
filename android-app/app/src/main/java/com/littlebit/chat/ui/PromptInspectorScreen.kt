@@ -13,13 +13,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -30,8 +36,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -40,6 +49,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.littlebit.chat.data.prompt.AssembledPrompt
+import com.littlebit.chat.engine.SamplerPreset
+import com.littlebit.chat.engine.SamplerPresets
 import com.littlebit.chat.engine.TokenEstimator
 import kotlinx.coroutines.launch
 
@@ -55,6 +66,7 @@ fun PromptInspectorScreen(vm: ChatViewModel, onBack: () -> Unit) {
     val buzz = hapticAction()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    var labTab by remember { mutableStateOf(false) }
     val previewInput = vm.input.ifBlank { "(next user message)" }
     val prior = vm.currentMessages.toList()
     val assembled = remember(
@@ -114,6 +126,23 @@ fun PromptInspectorScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+            item(key = "inspector-tabs") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TonalPillButton(
+                        text = "Inspector",
+                        primary = !labTab,
+                        onClick = { labTab = false },
+                    )
+                    TonalPillButton(
+                        text = "Prompt Lab",
+                        primary = labTab,
+                        onClick = { labTab = true },
+                    )
+                }
+            }
+            if (labTab) {
+                item(key = "prompt-lab") { PromptLabPanel(vm) }
+            } else {
             item(key = "inspector-overview") {
                 Card(
                     shape = RoundedCornerShape(20.dp),
@@ -230,8 +259,186 @@ fun PromptInspectorScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 )
             }
 
+            }
             item(key = "inspector-footer") { Spacer(Modifier.height(20.dp)) }
         }
+        }
+    }
+}
+
+/**
+ * FEAT-03 Prompt Lab: one test prompt, two sampler presets, compared on TTFT,
+ * decode speed and token count. The run is sequential because only one
+ * `generate` may own llama.cpp at a time, and the active chat is never touched.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PromptLabPanel(vm: ChatViewModel) {
+    var prompt by remember { mutableStateOf("Explain what a KV cache is in two sentences.") }
+    var presetA by remember { mutableStateOf(SamplerPresets.entries.first()) }
+    var presetB by remember {
+        mutableStateOf(SamplerPresets.byId("precise") ?: SamplerPresets.entries.last())
+    }
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Prompt Lab", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Run one test prompt against two sampler presets. Your chat history is not touched.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = prompt,
+                onValueChange = { prompt = it },
+                label = { Text("Test prompt") },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            LabPresetRow("Run A", presetA) { presetA = it }
+            LabPresetRow("Run B", presetB) { presetB = it }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TonalPillButton(
+                    text = when {
+                        vm.labStage == "Cancelling…" -> "Cancelling…"
+                        vm.labRunning -> "Running ${vm.labStage.ifBlank { "A" }}…"
+                        else -> "Run A vs B"
+                    },
+                    primary = true,
+                    enabled = !vm.labRunning,
+                    onClick = { vm.runPromptLab(prompt, presetA, presetB) },
+                )
+                if (vm.labRunning) {
+                    TonalPillButton(
+                        text = "Cancel",
+                        destructive = true,
+                        onClick = vm::cancelPromptLab,
+                    )
+                }
+            }
+            // REG-04: refusals and failures belong to the lab, not to the chat
+            // banner, and name the owner that is actually in the way.
+            vm.labError?.let { error ->
+                Text(
+                    error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (vm.labRunning) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(
+                        if (vm.labStage == "Cancelling…") {
+                            "Cancelling — waiting for the native call to return…"
+                        } else {
+                            "Running ${vm.labStage.ifBlank { "A" }}, then B…"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            LabResultCard("A", vm.labRunA)
+            LabResultCard("B", vm.labRunB)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LabPresetRow(label: String, selected: SamplerPreset, onSelect: (SamplerPreset) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            SamplerPresets.entries.forEach { preset ->
+                FilterChip(
+                    selected = preset.id == selected.id,
+                    onClick = { onSelect(preset) },
+                    label = {
+                        Text(
+                            preset.label,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LabResultCard(side: String, run: ChatViewModel.LabRun?) {
+    if (run == null) return
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "$side · ${run.label}",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                BadgeChip("%d tok".format(run.tokens), MaterialTheme.colorScheme.primary)
+            }
+            Text(
+                "TTFT %.0f ms · %.1f t/s".format(run.ttftMs, run.tokensPerSec),
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            run.error?.let { error ->
+                Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            // REG-07-04: the lab stores raw engine output. Render its reasoning
+            // block through the same parser the chat uses, so structural tags
+            // never appear as answer text.
+            val split = com.littlebit.chat.engine.ThinkBlocks.split(
+                com.littlebit.chat.engine.ThinkBlocks.normalizeChannels(run.output),
+            )
+            split.think?.let { reasoning ->
+                Text(
+                    "Reasoning",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    reasoning,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                split.answer.ifBlank { if (split.think == null) "(no output)" else "(no answer)" },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
         }
     }
 }

@@ -19,6 +19,7 @@ internal object PermissionLabels {
         "android.permission.READ_EXTERNAL_STORAGE" to "Storage read",
         "android.permission.WRITE_EXTERNAL_STORAGE" to "Storage write",
         "android.permission.READ_MEDIA_IMAGES" to "Photo picker",
+        "android.permission.RECORD_AUDIO" to "Microphone (dictation)",
     )
 
     fun labelFor(permission: String): String {

@@ -155,7 +155,10 @@ fun PluginsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         ) {
                             Text(plugin.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                plugin.description,
+                                // UI-05: a "Coming Soon" chip read like a broken switch.
+                                // The honest status lives on the description line.
+                                if (plugin.isEnabled) plugin.description else
+                                    "${plugin.description} · Not yet available in local offline mode",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -171,7 +174,9 @@ fun PluginsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                                 },
                             )
                         } else {
-                            BadgeChip(text = "Coming Soon", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            // Proper disabled styling: no toggle to tap, nothing implies
+                            // the feature is one tap away.
+                            Switch(checked = false, onCheckedChange = null, enabled = false)
                         }
                     }
                 }

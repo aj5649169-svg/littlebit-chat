@@ -4,11 +4,35 @@ package com.littlebit.chat.engine
  * Thin JNI bindings for libllama_jni.so.
  *
  * See cpp/llama_jni.cpp for the native implementation and the mapping of
- * each signature. Loaded once via [System.loadLibrary] in [LlamaEngine].
+ * each signature. [load] runs once, on first use, and records a failure
+ * instead of throwing: an object initializer that throws reports
+ * `ExceptionInInitializerError` on the inference thread, which kills the app
+ * on the first "Hi" instead of showing what is wrong.
+ *
+ * The `external fun` list must stay byte-identical to `llama_jni.cpp`; the
+ * linker does not check these names.
  */
 internal object LlamaJni {
-    init {
-        System.loadLibrary("llama_jni")
+
+    @Volatile private var failure: String? = null
+    @Volatile private var attempted = false
+
+    /**
+     * Loads libllama_jni.so exactly once. Null on success, one readable line on
+     * failure. Never throws, and never retries a failed load.
+     */
+    @Synchronized
+    fun load(): String? {
+        if (!attempted) {
+            attempted = true
+            failure = try {
+                System.loadLibrary("llama_jni")
+                null
+            } catch (t: Throwable) {
+                EngineInitState.describe(t)
+            }
+        }
+        return failure
     }
 
     external fun nativeInit()

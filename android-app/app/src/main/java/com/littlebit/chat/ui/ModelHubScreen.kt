@@ -11,8 +11,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,18 +26,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -46,14 +48,17 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import com.littlebit.chat.BuildConfig
+import com.littlebit.chat.data.ResumableModelDownloader
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,12 +69,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.littlebit.chat.data.ModelEntry
 import com.littlebit.chat.data.ModelsCatalog
 import com.littlebit.chat.data.RamBudgetEstimator
+import com.littlebit.chat.ui.theme.CrispShapes
 import com.littlebit.chat.ui.theme.LocalReduceMotion
+import com.littlebit.chat.ui.theme.MonoTelemetry
 import com.littlebit.chat.ui.theme.ObsidianAmber
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -84,12 +93,16 @@ private val ExperimentalColor = ObsidianAmber.experimental
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun ModelHubScreen(vm: ChatViewModel, onBack: () -> Unit, onOpenStudio: () -> Unit) {
+fun ModelHubScreen(
+    vm: ChatViewModel,
+    onBack: () -> Unit,
+    onOpenStudio: () -> Unit,
+    onMenu: () -> Unit = onBack,
+) {
     val context = LocalContext.current
     var models by remember { mutableStateOf<List<ModelEntry>?>(null) }
     var confirmHeavy by remember { mutableStateOf<ModelEntry?>(null) }
-    var category by remember { mutableStateOf("All") }
-    var fitsOnly by remember { mutableStateOf(false) }
+    var crispFilter by remember { mutableStateOf("All") }
     var showArmInfo by remember { mutableStateOf(false) }
     var showQ1Info by remember { mutableStateOf(false) }
 
@@ -135,17 +148,48 @@ fun ModelHubScreen(vm: ChatViewModel, onBack: () -> Unit, onOpenStudio: () -> Un
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Model Hub", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            Column(
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).statusBarsPadding(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Surface(
+                        onClick = onMenu,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Default.Menu,
+                                contentDescription = "Open navigation drawer",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-            )
+                    Text(
+                        "Model Hub",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TonalPillButton(
+                        text = "Import",
+                        icon = Icons.Default.FolderOpen,
+                        enabled = vm.loadProgress < 0f,
+                        onClick = { pickModel.launch(arrayOf("*/*")) },
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
         },
     ) { padding ->
         Box(
@@ -161,41 +205,55 @@ fun ModelHubScreen(vm: ChatViewModel, onBack: () -> Unit, onOpenStudio: () -> Un
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
             item(key = "ram-fit-header") {
+                val budget = if (total > 0L) {
+                    RamBudgetEstimator.deviceFit((total - free).coerceAtLeast(0L), total)
+                } else {
+                    null
+                }
+                val statusColor = when (budget?.tier) {
+                    RamBudgetEstimator.FitTier.SMOOTH -> ObsidianAmber.success
+                    RamBudgetEstimator.FitTier.NEAR_SWAP -> ObsidianAmber.warning
+                    RamBudgetEstimator.FitTier.HIGH_STUTTER -> MaterialTheme.colorScheme.error
+                    null -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
                 Card(
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = CrispShapes.card,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                 ) {
                     Column(
                         Modifier.fillMaxWidth().padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Device RAM fit", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                            BadgeChip(
-                                text = if (total > 0L) "${RamBudgetEstimator.gb(total)} RAM" else "Checking…",
-                                color = MaterialTheme.colorScheme.primary,
+                            Text(
+                                "Device RAM Budget",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(statusColor))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                budget?.tier?.label ?: "Checking…",
+                                style = MonoTelemetry.copy(color = statusColor),
+                                maxLines = 1,
                             )
                         }
-                        if (total > 0L) {
-                            val usedRatio = (1f - free.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                        if (budget != null) {
+                            Box(
+                                Modifier.fillMaxWidth().height(8.dp).clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                            ) {
+                                Box(
+                                    Modifier.fillMaxWidth(budget.fractionOfHeadroom)
+                                        .height(8.dp).clip(CircleShape).background(statusColor),
+                                )
+                            }
                             Text(
-                                "${RamBudgetEstimator.gb(free)} currently free · zero-copy SAF loading",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            LinearProgressIndicator(
-                                progress = { usedRatio },
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                            )
-                            Text(
-                                when {
-                                    total >= 12L * 1024 * 1024 * 1024 -> "Compact, 8B spotlight, and Large 2-bit tiers fit comfortably."
-                                    total >= 8L * 1024 * 1024 * 1024 -> "Compact and 8B spotlight tiers fit well; use 2K context for larger models."
-                                    else -> "Recommended: Compact 0.6B–3B GGUFs to avoid background app kills."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                budget.readout,
+                                style = MonoTelemetry.copy(color = MaterialTheme.colorScheme.onSurface),
+                                maxLines = 1,
                             )
                         }
                     }
@@ -205,7 +263,7 @@ fun ModelHubScreen(vm: ChatViewModel, onBack: () -> Unit, onOpenStudio: () -> Un
             vm.diffusionModel?.let { name ->
                 item(key = "diffusion-guard") {
                     Card(
-                        shape = RoundedCornerShape(20.dp),
+                        shape = CrispShapes.card,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
                     ) {
@@ -250,7 +308,7 @@ fun ModelHubScreen(vm: ChatViewModel, onBack: () -> Unit, onOpenStudio: () -> Un
 
             item(key = "local") {
                 Card(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = CrispShapes.card,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                 ) {
@@ -311,7 +369,7 @@ fun ModelHubScreen(vm: ChatViewModel, onBack: () -> Unit, onOpenStudio: () -> Un
             vm.loadError?.let { error ->
                 item(key = "load-error") {
                     Card(
-                        shape = RoundedCornerShape(20.dp),
+                        shape = CrispShapes.card,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
                     ) {
@@ -389,16 +447,25 @@ fun ModelHubScreen(vm: ChatViewModel, onBack: () -> Unit, onOpenStudio: () -> Un
                     )
                 }
                 item(key = "filters") {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = fitsOnly,
-                            onClick = { fitsOnly = !fitsOnly },
-                            label = { Text("Fits my phone", maxLines = 1, softWrap = false) },
-                        )
-                        for (name in listOf("All") + ModelsCatalog.TIER_ORDER.filter { t -> catalog.any { it.tier == t } }) {
+                    // UI-01: the last chip was clipped to "Visior" on 390 dp.
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (name in listOf("All", "3B–4B Fast", "8B Heavy", "Vision")) {
                             FilterChip(
-                                selected = category == name,
-                                onClick = { category = name },
+                                selected = crispFilter == name,
+                                onClick = { crispFilter = name },
+                                shape = CrispShapes.pill,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                ),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (crispFilter == name) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                ),
                                 label = { Text(name, maxLines = 1, softWrap = false) },
                             )
                         }
@@ -406,13 +473,23 @@ fun ModelHubScreen(vm: ChatViewModel, onBack: () -> Unit, onOpenStudio: () -> Un
                 }
                 for (tier in ModelsCatalog.TIER_ORDER) {
                     val group = catalog.filter {
-                        it.tier == tier && (category == "All" || category == tier) && (!fitsOnly || fitsPhone(fit(it)))
+                        val matchesCrisp = when (crispFilter) {
+                            "3B–4B Fast" -> it.tier == "Compact" || it.tier == "0.55-Bit (LittleBit)"
+                            "8B Heavy" -> it.tier == "8B spotlight" || it.tier == "Large 2-bit"
+                            "Vision" -> it.tier == "Image"
+                            else -> true
+                        }
+                        it.tier == tier && matchesCrisp
                     }
                     if (group.isEmpty()) continue
                     item(key = "tier-$tier") {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Spacer(Modifier.height(4.dp))
-                            Text(group.first().tierLabel, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                group.first().tierLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             if (tier == "0.55-Bit (LittleBit)") {
                                 TechnicalDisclosureCard(
                                     title = "0.55-Bit (Q1_0) · Advanced conversion",
@@ -433,9 +510,19 @@ fun ModelHubScreen(vm: ChatViewModel, onBack: () -> Unit, onOpenStudio: () -> Un
                         ModelCard(
                             entry = entry,
                             fit = fit(entry),
+                            download = vm.modelDownload?.takeIf { it.modelId == entry.id },
                             onDownload = {
-                                if (fit(entry) == "May OOM") confirmHeavy = entry else openInChrome(entry.url)
+                                when {
+                                    fit(entry) == "May OOM" -> confirmHeavy = entry
+                                    // FEAT-04: standard downloads in-app and resumes;
+                                    // offline keeps the zero-network browser hand-off.
+                                    BuildConfig.WEB_SEARCH -> vm.startModelDownload(entry)
+                                    else -> openInChrome(entry.url)
+                                }
                             },
+                            onPause = vm::pauseModelDownload,
+                            onResume = vm::resumeModelDownload,
+                            onCancel = vm::cancelModelDownload,
                         )
                     }
                 }
@@ -460,7 +547,10 @@ fun ModelHubScreen(vm: ChatViewModel, onBack: () -> Unit, onOpenStudio: () -> Un
                 TonalPillButton(
                     text = "Download anyway",
                     primary = true,
-                    onClick = { openInChrome(entry.url); confirmHeavy = null },
+                    onClick = {
+                        if (BuildConfig.WEB_SEARCH) vm.startModelDownload(entry) else openInChrome(entry.url)
+                        confirmHeavy = null
+                    },
                 )
             },
             dismissButton = {
@@ -479,14 +569,14 @@ private fun TechnicalDisclosureCard(
 ) {
     val reduceMotion = LocalReduceMotion.current
     Card(
-        shape = RoundedCornerShape(20.dp),
+        shape = CrispShapes.card,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
+                .clip(CrispShapes.card)
                 .clickable(onClick = onToggle)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         ) {
@@ -534,7 +624,7 @@ private fun LocalModelCard(
     var menuOpen by remember(file.absolutePath) { mutableStateOf(false) }
     Card(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(20.dp),
+        shape = CrispShapes.card,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -579,7 +669,7 @@ private fun LinkedModelCard(
     var menuOpen by remember(uri) { mutableStateOf(false) }
     Card(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(20.dp),
+        shape = CrispShapes.card,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -610,65 +700,98 @@ private fun LinkedModelCard(
 @Composable
 private fun LoadedModelCard(vm: ChatViewModel) {
     Card(
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+        shape = CrispShapes.card,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("Loaded in RAM", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                Text(vm.modelName?.let(::modelTitle).orEmpty(), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                vm.modelInfo?.let { info ->
-                    Text(
-                        "${"%.1f".format(info.sizeBytes / 1e9)} GB · ${info.fileType} · ${vm.activeBackendLabel}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            vm.modelName?.let(::modelTitle).orEmpty(),
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(ObsidianAmber.success))
+                    }
+                    vm.modelInfo?.let { info ->
+                        Text(
+                            "${"%.1f".format(info.sizeBytes / 1e9)} GB · ${info.fileType} · ${vm.activeBackendLabel}",
+                            style = MonoTelemetry.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+                            maxLines = 1,
+                        )
+                    }
                 }
+                vm.modelInfo?.let { BadgeChip(it.fileType, MaterialTheme.colorScheme.primary) }
             }
-            TonalPillButton(text = "Unload", enabled = !vm.busy, onClick = vm::unloadModel)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Active in memory",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ObsidianAmber.successBright,
+                    modifier = Modifier.weight(1f),
+                )
+                TonalPillButton(text = "Unload", enabled = !vm.busy, onClick = vm::unloadModel)
+            }
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ModelCard(entry: ModelEntry, fit: String, onDownload: () -> Unit) {
+private fun ModelCard(
+    entry: ModelEntry,
+    fit: String,
+    download: ResumableModelDownloader.Progress?,
+    onDownload: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
+) {
     Card(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(20.dp),
+        shape = CrispShapes.card,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text(entry.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(4.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        BadgeChip(entry.quant, MaterialTheme.colorScheme.onSurfaceVariant)
-                        BadgeChip("%.2f GB".format(entry.sizeGB), MaterialTheme.colorScheme.onSurfaceVariant)
-                        BadgeChip(
-                            fit,
-                            when (fit) {
-                                "Great fit" -> RecommendedColor
-                                "May OOM" -> MaterialTheme.colorScheme.error
-                                else -> MaterialTheme.colorScheme.primary
-                            },
-                        )
-                    }
+                    Text(
+                        "${String.format("%.1f", entry.sizeGB)} GB · ${entry.quant} · Download",
+                        style = MonoTelemetry.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
+                BadgeChip(entry.quant, MaterialTheme.colorScheme.primary)
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    fit,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = when (fit) {
+                        "Great fit" -> ObsidianAmber.successBright
+                        "May OOM" -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.primary
+                    },
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 TonalPillButton(
                     text = "Download",
                     icon = Icons.Default.Download,
                     onClick = onDownload,
                 )
             }
+            download?.let { state -> DownloadRow(state, onPause, onResume, onCancel) }
             if (entry.recommended || entry.experimental || entry.tier == "0.55-Bit (LittleBit)") {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (entry.recommended) BadgeChip("Recommended", RecommendedColor)
@@ -685,4 +808,80 @@ private fun ModelCard(entry: ModelEntry, fit: String, onDownload: () -> Unit) {
             }
         }
     }
+}
+
+/**
+ * FEAT-04: live progress for one in-app download, with Pause / Resume / Cancel.
+ *
+ * Pause leaves the `.part` file in place, so Resume continues with an HTTP
+ * Range request instead of restarting a multi-gigabyte transfer.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DownloadRow(
+    state: ResumableModelDownloader.Progress,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val fraction = state.fraction
+        if (fraction == null) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        } else {
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Text(
+            buildString {
+                append(state.fileName)
+                append(" · ")
+                append(downloadBytes(state.bytes))
+                if (state.totalBytes > 0L) append(" / ${downloadBytes(state.totalBytes)}")
+                if (state.bytesPerSecond > 0L) append(" · ${downloadBytes(state.bytesPerSecond)}/s")
+            },
+            style = MonoTelemetry.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        state.message?.let { message ->
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (state.state == ResumableModelDownloader.State.FAILED) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when (state.state) {
+                ResumableModelDownloader.State.RUNNING -> {
+                    TonalPillButton(text = "Pause", onClick = onPause)
+                    TonalPillButton(text = "Cancel", destructive = true, onClick = onCancel)
+                }
+                ResumableModelDownloader.State.PAUSED -> {
+                    TonalPillButton(text = "Resume", primary = true, onClick = onResume)
+                    TonalPillButton(text = "Cancel", destructive = true, onClick = onCancel)
+                }
+                ResumableModelDownloader.State.FAILED -> {
+                    TonalPillButton(text = "Retry", primary = true, onClick = onResume)
+                    TonalPillButton(text = "Dismiss", onClick = onCancel)
+                }
+                else -> Unit
+            }
+        }
+    }
+}
+
+private fun downloadBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 -> "%.2f GB".format(bytes / (1024.0 * 1024 * 1024))
+    bytes >= 1024L * 1024 -> "%.1f MB".format(bytes / (1024.0 * 1024))
+    else -> "%.0f KB".format(bytes / 1024.0)
 }

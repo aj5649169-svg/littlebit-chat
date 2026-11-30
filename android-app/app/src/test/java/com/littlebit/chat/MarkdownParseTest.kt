@@ -181,4 +181,19 @@ class MarkdownParseTest {
         assertEquals(early, later.subList(0, early.size))
         assertEquals(2, memo.size)
     }
+
+    @Test
+    fun `a closed fence becomes a stable completed block`() {
+        val memo = HashMap<String, List<Block>>()
+        val early = MarkdownParser.parseStream("intro\n\n```kotlin\nval x = 1\n```", memo)
+        val later = MarkdownParser.parseStream("intro\n\n```kotlin\nval x = 1\n```\n\nnext", memo)
+        assertEquals(early, later.subList(0, early.size))
+    }
+
+    @Test
+    fun `an open fence never commits its partial code`() {
+        val memo = HashMap<String, List<Block>>()
+        MarkdownParser.parseStream("intro\n\n```\nunfinished", memo)
+        assertEquals(setOf("intro"), memo.keys)
+    }
 }

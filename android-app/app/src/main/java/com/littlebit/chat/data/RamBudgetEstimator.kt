@@ -24,6 +24,18 @@ object RamBudgetEstimator {
 
     enum class Risk { SAFE, TIGHT, DANGER }
 
+    /** Honest device-fit tiers for the Crisp Obsidian-Amber RAM card. */
+    enum class FitTier(val label: String) {
+        SMOOTH("Smooth on this device"),
+        NEAR_SWAP("Near swap limit"),
+        HIGH_STUTTER("High stutter risk"),
+    }
+
+    /** Safe headroom is a little under half of physical RAM (45–50%). */
+    const val SAFE_HEADROOM_FRACTION = 0.47
+    const val SMOOTH_MAX = 0.40
+    const val NEAR_SWAP_MAX = 0.55
+
     /** Weights grow ~15 % once llama.cpp repacks tensors into anonymous memory. */
     const val WEIGHT_OVERHEAD = 1.15
 
@@ -82,6 +94,44 @@ object RamBudgetEstimator {
     fun gb(bytes: Long): String =
         String.format(Locale.ROOT, "%.1f GB", bytes.toDouble() / (1024.0 * 1024.0 * 1024.0))
 
+    /** Total RAM the app may use without pushing the kernel toward swap. */
+    fun safeHeadroomBytes(totalBytes: Long): Long =
+        (totalBytes.coerceAtLeast(0L) * SAFE_HEADROOM_FRACTION).toLong()
+
+    /** Classifies an estimate as a fraction of physical RAM. */
+    fun fitTier(estimateBytes: Long, totalBytes: Long): FitTier {
+        val total = totalBytes.coerceAtLeast(1L)
+        val fraction = estimateBytes.coerceAtLeast(0L).toDouble() / total
+        return when {
+            fraction < SMOOTH_MAX -> FitTier.SMOOTH
+            fraction <= NEAR_SWAP_MAX -> FitTier.NEAR_SWAP
+            else -> FitTier.HIGH_STUTTER
+        }
+    }
+
+    data class DeviceFit(
+        val tier: FitTier,
+        val estimateBytes: Long,
+        val totalBytes: Long,
+        val safeHeadroomBytes: Long,
+    ) {
+        val fractionOfTotal: Float
+            get() = (estimateBytes.toFloat() / totalBytes.coerceAtLeast(1L)).coerceIn(0f, 1f)
+
+        val fractionOfHeadroom: Float
+            get() = (estimateBytes.toFloat() / safeHeadroomBytes.coerceAtLeast(1L)).coerceIn(0f, 1f)
+
+        val readout: String
+            get() = "${gb(estimateBytes)} / ${gb(safeHeadroomBytes)} safe headroom"
+    }
+
+    fun deviceFit(estimateBytes: Long, totalBytes: Long): DeviceFit = DeviceFit(
+        tier = fitTier(estimateBytes, totalBytes),
+        estimateBytes = estimateBytes.coerceAtLeast(0L),
+        totalBytes = totalBytes.coerceAtLeast(0L),
+        safeHeadroomBytes = safeHeadroomBytes(totalBytes),
+    )
+
     fun kvCacheBytes(nCtx: Int, q8Kv: Boolean = false): Long =
         nCtx.coerceAtLeast(0).toLong() * if (q8Kv) KV_BYTES_PER_TOKEN_Q8 else KV_BYTES_PER_TOKEN
 
@@ -123,9 +173,96 @@ object RamBudgetEstimator {
         return Budget(estimate, totalRamBytes, availRamBytes, risk, kv, credited)
     }
 
+    /**
+     * Three-way pre-load gate (`STAB-02`).
+     *
+     * The dialog only asked "is this SAFE?", so the worst case — an estimate at
+     * or above the device's physical RAM — reached `llama_model_load_*` and let
+     * the kernel's low-memory killer end the process with no explanation.
+     * [BLOCK_CRITICAL_OOM] is refused before any allocation; [WARN_NEAR_LIMIT]
+     * keeps the existing dialog with its "Load anyway" escape hatch.
+     */
+    enum class LoadGate { SAFE, WARN_NEAR_LIMIT, BLOCK_CRITICAL_OOM }
+
+    data class LoadDecision(
+        val gate: LoadGate,
+        val budget: Budget,
+        /** Why it was refused or flagged, plus what the user can do; null when SAFE. */
+        val message: String?,
+    ) {
+        val mayLoad: Boolean get() = gate != LoadGate.BLOCK_CRITICAL_OOM
+    }
+
+    /**
+     * Classifies [budget] for a load.
+     *
+     * Unknown RAM (`totalBytes <= 0`, a stripped test image) is never treated as
+     * critical: refusing every load because the number is missing would be
+     * worse than the risk it guards.
+     */
+    fun loadGate(budget: Budget): LoadDecision {
+        if (budget.totalBytes <= 0L) return LoadDecision(LoadGate.SAFE, budget, null)
+        val needed = budget.effectiveBytes()
+        if (needed >= budget.totalBytes) {
+            return LoadDecision(
+                LoadGate.BLOCK_CRITICAL_OOM,
+                budget,
+                "This load needs ~${budget.estimateText()} but the device has " +
+                    "${budget.totalText()} total RAM, so Android would kill the app mid-load. " +
+                    "Pick a smaller quantization, load at 1K context, or turn Vulkan off.",
+            )
+        }
+        if (budget.risk == Risk.SAFE) return LoadDecision(LoadGate.SAFE, budget, null)
+        return LoadDecision(
+            LoadGate.WARN_NEAR_LIMIT,
+            budget,
+            "Close other apps before loading, or load at a smaller context / on CPU.",
+        )
+    }
+
     /** First launch on a 6 GB-class phone: keep the safe 2K context. */
     fun isSmallDevice(totalRamBytes: Long): Boolean = totalRamBytes in 1..SMALL_DEVICE_BYTES
 
     /** Context the dialog recommends when the estimate is TIGHT or DANGER. */
     fun safeContext(current: Int): Int = minOf(current, 2048)
+
+    /**
+     * Largest power-of-two context at or below [requested] whose estimate fits
+     * the device's safe headroom. The floor is 512 tokens: a model that cannot
+     * fit even there is rejected by the RAM dialog rather than silently OOMing.
+     *
+     * On a 5 GB phone a 4.7 GB Qwen3 8B file still needs the guard, but a 2K
+     * default context can now be reduced before `llama_context` reserves the KV
+     * cache. Explicit user context choices are never passed through this helper.
+     */
+    fun safeLoadContext(
+        modelFileBytes: Long,
+        requested: Int,
+        useVulkan: Boolean,
+        totalRamBytes: Long,
+        availRamBytes: Long,
+        lowMemory: Boolean = false,
+        q8Kv: Boolean = false,
+    ): Int {
+        val fallback = requested.coerceIn(512, 32_768)
+        // ActivityManager can be unavailable in a stripped test/emulator image.
+        // Never cap every load just because RAM could not be measured.
+        if (totalRamBytes <= 0L) return fallback
+        val target = safeHeadroomBytes(totalRamBytes)
+        var candidate = fallback
+        while (candidate > 512) {
+            val estimate = estimate(
+                modelFileBytes = modelFileBytes,
+                nCtx = candidate,
+                useVulkan = useVulkan,
+                totalRamBytes = totalRamBytes,
+                availRamBytes = availRamBytes,
+                lowMemory = lowMemory,
+                q8Kv = q8Kv,
+            ).estimateBytes
+            if (estimate <= target) return candidate
+            candidate = (candidate / 2).coerceAtLeast(512)
+        }
+        return candidate
+    }
 }

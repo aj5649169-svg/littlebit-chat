@@ -137,9 +137,11 @@ object TaesdModel {
         if (tensors.isEmpty()) {
             return "This file contains no SafeTensors tensors."
         }
-        // Official TAESD tensors are `decoder.<n>.<param>`, optionally prefixed
-        // with `taesd.`. A bare substring check also accepted unrelated
-        // checkpoints such as `transformer.decoder.layers.0.weight`.
+        // Official TAESD tensors are `decoder.<n>.<param>` in the original
+        // weights and `decoder.layers.<n>.<param>` in Diffusers' 9.79 MB
+        // diffusion_pytorch_model.safetensors, optionally prefixed with
+        // `taesd.`. A bare substring check also accepted unrelated checkpoints
+        // such as `transformer.decoder.layers.0.weight`.
         // `containsMatchIn`, not `matches`: Kotlin's `matches` requires the whole
         // tensor name, so an anchored prefix pattern would reject every real
         // `decoder.<n>.<param>` key.
@@ -175,5 +177,5 @@ object TaesdModel {
         return names
     }
 
-    private val TAESD_DECODER = Regex("^(?:taesd\\.)?decoder\\.\\d+\\.")
+    private val TAESD_DECODER = Regex("^(?:taesd\\.)?decoder\\.(?:layers\\.)?\\d+\\.")
 }
