@@ -18,12 +18,24 @@ projectJDK: "17"
 onlyDirectory: android-app
 bootstrap: |
   set -eu
-  if [ ! -x "${JAVA_HOME:-}/bin/java" ] && [ -x /opt/idea/jbr/bin/java ]; then
-    export JAVA_HOME=/opt/idea/jbr
-    export PATH="${JAVA_HOME}/bin:${PATH}"
-  elif ! command -v jar >/dev/null 2>&1 && [ -x /opt/idea/jbr/bin/jar ]; then
-    export PATH="/opt/idea/jbr/bin:${PATH}"
+  jdk17=""
+  for candidate in "${JAVA_HOME:-}" /usr/lib/jvm/temurin-17-jdk /usr/lib/jvm/java-17* /opt/java/*17* "${HOME:-/root}/.jdks/"*17*; do
+    if [ -n "$candidate" ] && [ -x "${candidate}/bin/java" ]; then
+      if "${candidate}/bin/java" -version 2>&1 | grep -Eq '"(17|18|19|20|21|22|23)(\.|")'; then
+        jdk17="$candidate"
+        break
+      fi
+    fi
+  done
+  if [ -z "$jdk17" ]; then
+    echo "Compatible JDK (17-23) is required for Gradle 8.10; JAVA_HOME=${JAVA_HOME:-unset}" >&2
+    exit 1
   fi
+  export JAVA_HOME="$jdk17"
+  case ":$PATH:" in
+    *":${JAVA_HOME}/bin:"*) ;;
+    *) export PATH="${JAVA_HOME}/bin:${PATH}" ;;
+  esac
   if [ ! -d "${ANDROID_HOME:-}" ] && [ -d /opt/android-sdk ]; then
     export ANDROID_HOME=/opt/android-sdk
   fi
@@ -31,6 +43,15 @@ bootstrap: |
   GRADLE_PIN=8.10
   GRADLE_SHA256=5b9c5eb3f9fc2c94abaea57d90bd78747ca117ddbbf96c859d3741181a12bf2a
   [ -f gradle.properties ] || cp android-app/gradle.properties gradle.properties
+  grep -q '^org\.gradle\.java\.home=' gradle.properties 2>/dev/null \
+    || printf '\norg.gradle.java.home=%s\n' "$jdk17" >> gradle.properties
+  for ghome in "${GRADLE_USER_HOME:-${HOME:-/root}/.gradle}" /data/cache/gradle; do
+    if [ -d "$(dirname "$ghome")" ]; then
+      mkdir -p "$ghome"
+      grep -q '^org\.gradle\.java\.home=' "${ghome}/gradle.properties" 2>/dev/null \
+        || printf 'org.gradle.java.home=%s\n' "$jdk17" >> "${ghome}/gradle.properties"
+    fi
+  done
 
   # Generate pinned 8.10 wrappers in both root and android-app/ when not already
   # staged by the host workflow so Qodana never falls back to Gradle 9.x.
