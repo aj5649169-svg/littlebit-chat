@@ -27,7 +27,9 @@
 - Local Dream (CC BY-NC 4.0) and Edge Gallery archives are downloaded to `_sources/` only; not extracted, not read, and must not be copied. `_sources/` is untracked and must not be committed.
 
 ## CI results
-- None yet.
+- `0731c8d` (recovery commit): `build` failed on MNN compile errors in `mnn_engine.cpp` (VARP `!` and out-of-scope `latent`). Detekt, CodeQL, Analyze (actions/c-cpp/python) passed. Android Lint failed as a knock-on effect of the native build failure. Qodana was still running.
+- `2749781` (fix: `get()` null checks, `latent` hoisted): pushed. Detekt, CodeQL, Analyze (actions/c-cpp/python) passed. `build`, `qodana` and `Android Lint` still IN_PROGRESS at last poll; results pending.
+- Phase 1 gate is NOT yet satisfied: it needs `build`, `qodana`, `Android Lint`, Detekt, CodeQL and Static Analysis green on one commit.
 
 ## Known blockers
 - Physical-device proof is pending for every image, VQA, TTS and ASR feature. CI success is not device proof.
