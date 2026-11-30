@@ -36,6 +36,14 @@ bootstrap: |
     *":${JAVA_HOME}/bin:"*) ;;
     *) export PATH="${JAVA_HOME}/bin:${PATH}" ;;
   esac
+  if [ ! -s "${JAVA_HOME}/lib/security/cacerts" ]; then
+    for store in /opt/idea/jbr/lib/security/cacerts /etc/ssl/certs/java/cacerts; do
+      if [ -s "$store" ]; then
+        export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Djavax.net.ssl.trustStore=${store}"
+        break
+      fi
+    done
+  fi
   if [ ! -d "${ANDROID_HOME:-}" ] && [ -d /opt/android-sdk ]; then
     export ANDROID_HOME=/opt/android-sdk
   fi

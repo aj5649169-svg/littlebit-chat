@@ -81,7 +81,20 @@ jobs:
         run: |
           set -euo pipefail
           test -x "${JAVA_HOME}/bin/java"
-          echo "HOST_JDK_17=${JAVA_HOME}" >> "$GITHUB_ENV"
+          rm -rf "$RUNNER_TEMP/jdk17"
+          cp -a "$JAVA_HOME" "$RUNNER_TEMP/jdk17"
+          # Dereference cacerts (hostedtoolcache often symlinks to host /etc/ssl/certs/java/cacerts,
+          # which would dangle inside the mounted Qodana container and break Gradle TLS).
+          if [ -L "$RUNNER_TEMP/jdk17/lib/security/cacerts" ] || [ ! -s "$RUNNER_TEMP/jdk17/lib/security/cacerts" ]; then
+            rm -f "$RUNNER_TEMP/jdk17/lib/security/cacerts"
+            if [ -s /etc/ssl/certs/java/cacerts ]; then
+              cp -fL /etc/ssl/certs/java/cacerts "$RUNNER_TEMP/jdk17/lib/security/cacerts"
+            elif [ -s "$JAVA_HOME/lib/security/cacerts" ]; then
+              cp -fL "$JAVA_HOME/lib/security/cacerts" "$RUNNER_TEMP/jdk17/lib/security/cacerts"
+            fi
+          fi
+          test -s "$RUNNER_TEMP/jdk17/lib/security/cacerts"
+          echo "HOST_JDK_17=$RUNNER_TEMP/jdk17" >> "$GITHUB_ENV"
           GRADLE_PIN=8.10
           GRADLE_SHA256=5b9c5eb3f9fc2c94abaea57d90bd78747ca117ddbbf96c859d3741181a12bf2a
           [ -f gradle.properties ] || cp android-app/gradle.properties gradle.properties
