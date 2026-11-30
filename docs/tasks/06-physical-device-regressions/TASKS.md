@@ -33,10 +33,10 @@
 - **Fix:**
   - Native return is now measured separately: `NATIVE_GENERATE_ENTER` at
     `ChatViewModel.kt:3272`, `NATIVE_RETURNED` with the real JNI duration at `:3335`.
-  - `DRAFT_FLUSH_JOINED` (`:3339`), `MESSAGE_COMMITTED` (`:3443`), `STORE_SYNCED`
-    (`:3445`) and `GENERATION_RETURNED` (`:3448`) expose each post-generation stage.
+  - `DRAFT_FLUSH_JOINED` (`:3352`), `MESSAGE_COMMITTED` (`:3444`), `STORE_SYNCED`
+    (`:3448`) and `GENERATION_RETURNED` (`:3457`) expose each post-generation stage.
   - `TURN_COMPLETED` is emitted from `endTurn()` with the whole accepted-turn duration
-    (`ChatViewModel.kt:2915`), so READY is distinguishable from native completion.
+    (`ChatViewModel.kt:2917`), so READY is distinguishable from native completion.
   - The KV sidecar moved off the reply path: `scheduleKvCacheSave` (`:4272`) waits
     `KV_SAVE_IDLE_DELAY_MS` (1.5 s), cancels on a new Send (`:2102`, `:4312`), and re-checks
     the coordinator under `engineMutex` before writing. It claims `EngineOwner.KV_SAVE`
@@ -48,9 +48,9 @@
   Send waits on `engineMutex` like any other native owner. The composer is already READY and
   the wait is labelled `WAITING_FOR_ENGINE`; it is not a frozen "Sending…" bubble. Actual
   stage durations must be read from the new events on the Realme.
-- **Proof:** `ChatViewModel.kt:2102`, `:2339`, `:2915`, `:3272`, `:3335`, `:3443`, `:3445`,
-  `:3448`, `:3454`, `:4224`, `:4272`, `:4312`; `SettingsStore.kt:184`;
-  `SendTransaction.kt:24`.
+- **Proof:** `ChatViewModel.kt:2102`, `:2339`, `:2917`, `:3272`, `:3335`, `:3444`, `:3448`,
+  `:3454`, `:3457`, `:4224`, `:4272`, `:4312`; `SettingsStore.kt:184`;
+  `SendTransaction.kt:23`.
 - **Verification:** source — read and diffed. CI — not run. Physical — pending instrumented
   APK.
 
@@ -101,18 +101,18 @@
   - The lab has its own `labError` / `labStage` (`ChatViewModel.kt:2656`, `:2660`). Refusals and
     failures no longer touch `chatError`; a valid run clears the stale refusal (`:2703`).
   - Refusals name the owner that is actually blocking: generating, summarizing, benchmarking,
-    studio, loading, RAM dialog (`:2679`).
+    studio, loading, RAM dialog (`:2690`).
   - `labRunning` is part of `busy` and `busyForLlmLoad` (`:446`, `:835`, `:518`) and is a
     `SendGuard` gate (`ui/SendGuard.kt:34`, `:95`), so chat, benchmark, summaries and model
     loads cannot overlap the lab.
   - Cancel targets the lab's own claim only (`:2803`), does not drop ownership, and clears
-    `labRunning` only in the run's `finally` after `engine.generate` returns (`:2787`).
+    `labRunning` only in the run's `finally` after `engine.generate` returns (`:2777–2779`).
   - Both sides run the same formatted prompt with `engine.reset()` before each
     (`:2729`), so A/B is not biased by the other side's KV cache. The chat's cache is
     invalidated before and after the lab (`:2719`, `:2757`).
   - `LAB_RUN_STARTED` / `LAB_RUN_FINISHED` / `LAB_CANCEL_REQUESTED` / `LAB_FAILED` events make
     the stages visible without user content.
-- **Proof:** `ChatViewModel.kt:446`, `:518`, `:835`, `:2656`, `:2679`, `:2729`, `:2787`,
+- **Proof:** `ChatViewModel.kt:446`, `:518`, `:835`, `:2656`, `:2690`, `:2729`, `:2777`,
   `:2803`; `SendGuard.kt:34`, `:95`; `PromptInspectorScreen.kt:313`, `:331`, `:345`.
 - **Verification:** source. CI — not run. Physical — pending: run A/B, Cancel mid-B, then Send
   immediately.
@@ -122,7 +122,7 @@
 - **Status:** `[NOT DONE]` (full acceptance) — partial source fixes landed
 - **Implemented:**
   - Progress now uses the native callback's denominator, not our estimate:
-    `studio/ImageProgress.kt:114` and the tracker fraction at `:268`. The reported device case
+    `studio/ImageProgress.kt:114` and the tracker fraction at `:270`. The reported device case
     (2 requested steps at 0.75 strength → estimate 1, native total 2) now renders `Step 1 / 2`
     instead of `Step 1 / 1`.
   - Native step `0` is no longer logged as a completed sampler step, and the authoritative
@@ -144,7 +144,7 @@
   `SAMPLING_STARTED`, `STEP_COMPLETED step=n/total requested=m`, `VAE_DECODE_STARTED`,
   `COMPLETED`, `SELECTED_BACKEND`; then img2img and a real inpainting checkpoint + mask;
   then Cancel mid-sampling and a subsequent successful render.
-- **Proof:** `studio/ImageProgress.kt:114`, `:268`; `ChatViewModel.kt:676`, `:779`;
+- **Proof:** `studio/ImageProgress.kt:114`, `:270`; `ChatViewModel.kt:676`, `:779`;
   `sd_jni.cpp:466–484`; test `ImageProgressTest.kt:91`.
 
 ## REG-06 — Accurate, privacy-safe diagnostics
@@ -158,7 +158,7 @@
     `dlopen` text) from a Kotlin/init failure (`ExceptionInInitializerError`,
     `NoClassDefFoundError` → `the native bridge failed to initialize.`) instead of blaming a
     missing `.so` for every `LinkageError`
-    (`engine/EngineInitState.kt:33`, `:74–78`).
+    (`engine/EngineInitState.kt:33`, `:70–78`).
   - JNI return and application completion are separate events (`NATIVE_RETURNED` vs
     `MESSAGE_COMMITTED` / `STORE_SYNCED` / `TURN_COMPLETED`), with terminal and cancellation
     outcomes (`STOP_ACKNOWLEDGED`, `STOP_AFTER_NATIVE`, `COMPLETED`, `CANCELLED`, `FAILED`).
@@ -167,8 +167,8 @@
   - Existing bounded file, rotation, export and clear controls are untouched.
   - Build identity already comes from `BuildConfig.VERSION_NAME/VERSION_CODE`; no commit SHA is
     exposed by existing build metadata and no workflow/Gradle change was made to invent one.
-- **Proof:** `Diagnostics.kt:93`; `EngineInitState.kt:33`, `:74–78`;
-  `ChatViewModel.kt:3335`, `:3344`, `:2915`, `:779`; tests `DiagnosticsTest.kt:70`,
+- **Proof:** `Diagnostics.kt:93`; `EngineInitState.kt:33`, `:70–78`;
+  `ChatViewModel.kt:3335`, `:3322`, `:2917`, `:779`; tests `DiagnosticsTest.kt:70`,
   `EngineInitStateTest.kt`.
 - **Verification:** source. CI — not run. Physical — pending a diagnostics export from a fresh
   report.
