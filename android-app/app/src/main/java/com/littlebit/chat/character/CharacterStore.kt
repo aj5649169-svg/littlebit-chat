@@ -36,6 +36,12 @@ class CharacterStore(context: Context) {
         val files = root.listFiles { file -> file.isFile && file.name.endsWith(".json") } ?: emptyArray()
         val loaded = ArrayList<CharacterCard>(files.size)
         for (file in files) {
+            // The same 2 MB ceiling as an import: a corrupt or replaced file
+            // must not be read into the heap just because it sits in filesDir.
+            if (file.length() > CharacterJson.MAX_DECODED_CHARS) {
+                Log.w("LittleBitCharacters", "Skipped oversized card ${file.name}")
+                continue
+            }
             val text = runCatching { file.readText() }.getOrNull() ?: continue
             when (val result = CharacterJson.parse(text, fallbackId = file.nameWithoutExtension)) {
                 is CharacterJson.Result.Success -> {
@@ -82,8 +88,9 @@ class CharacterStore(context: Context) {
             lastError = null
             true
         } catch (t: Throwable) {
-            lastError = "Could not save that card: ${t.message ?: t.javaClass.simpleName}"
-            Log.e("LittleBitCharacters", lastError!!, t)
+            val message = "Could not save that card: ${t.message ?: t.javaClass.simpleName}"
+            lastError = message
+            Log.e("LittleBitCharacters", message, t)
             false
         }
     }

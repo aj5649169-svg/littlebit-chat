@@ -121,7 +121,7 @@ class ChatStore(
             sessions.sortByDescending { it.updatedAt }
         } catch (t: Throwable) {
             lastError = "Could not read chat history: ${t.message ?: t.javaClass.simpleName}"
-            Log.e("LittleBitChatStore", lastError!!, t)
+            Log.e("LittleBitChatStore", lastError.orEmpty(), t)
         }
     }
 
@@ -327,7 +327,7 @@ class ChatStore(
             if (dao.listChats().isEmpty()) {
                 oversized = true
                 lastError = ChatBudget.overLimitMessage(file.length())
-                Log.e("LittleBitChatStore", lastError!!)
+                Log.e("LittleBitChatStore", lastError.orEmpty())
             }
             return
         }
