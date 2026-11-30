@@ -123,15 +123,36 @@ jobs:
         working-directory: android-app
         run: gradle wrapper --gradle-version "${GRADLE_VERSION}" --distribution-type bin
 
+      - name: Verify wrapper
+        working-directory: android-app
+        run: |
+          set -uo pipefail
+          ./gradlew --version 2>&1 | tee "$RUNNER_TEMP/gradle-version.log"
+
       - name: Run lint for both flavors
         working-directory: android-app
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
         run: |
-          set -o pipefail
+          set -uo pipefail
           ./gradlew --no-daemon --stacktrace \
             :app:lintOfflineDebug \
-            :app:lintStandardDebug 2>&1 | tee "$RUNNER_TEMP/lint.log"
+            :app:lintStandardDebug > "$RUNNER_TEMP/lint.log" 2>&1
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            # A single 4 KB annotation over the log tail is what kept the real
+            # error hidden behind pages of compiler warnings. Emit the lines
+            # around the last FAILURE block as annotations instead.
+            python3 - "$RUNNER_TEMP/lint.log" <<'PY'
+          import sys, urllib.parse
+          lines = open(sys.argv[1], errors="replace").read().splitlines()
+          marks = [i for i, l in enumerate(lines) if l.startswith("FAILURE:")]
+          start = marks[-1] if marks else max(0, len(lines) - 40)
+          chunk = "\n".join(l.rstrip() for l in lines[start:start + 25])[:3900]
+          print("::error title=Lint failure::" + urllib.parse.quote(chunk, safe=" ,.:;-_()[]{}<>='\"|&%#@!?*+$`/"))
+          PY
+          fi
+          exit "$status"
 
       - name: Upload lint reports
         if: always()
@@ -149,4 +170,4 @@ jobs:
         run: |
           log="$RUNNER_TEMP/lint.log"
           [ -f "$log" ] || exit 0
-          tail -n 120 "$log"
+          tail -n 40 "$log"
