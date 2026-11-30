@@ -241,7 +241,6 @@ std::vector<std::string> ClipTokenizer::split(const std::string& text) const {
     // digits are emitted one at a time, as CLIP does.
     std::vector<std::string> words;
     size_t i = 0;
-    bool pendingSpace = false;
     auto escaped = [](unsigned char c) { return c >= 128; };
     auto isLetter = [&](unsigned char c) { return std::isalpha(c) != 0 || escaped(c); };
     auto isDigit = [](unsigned char c) { return std::isdigit(c) != 0; };
@@ -249,13 +248,10 @@ std::vector<std::string> ClipTokenizer::split(const std::string& text) const {
     while (i < text.size()) {
         const unsigned char c = static_cast<unsigned char>(text[i]);
         if (std::isspace(c)) {
-            pendingSpace = !words.empty();
             ++i;
             continue;
         }
         std::string token;
-        if (pendingSpace) token.push_back(' ');
-        pendingSpace = false;
         if (c == '\'') {
             bool matched = false;
             for (const char* suffix : kContractions) {
@@ -308,6 +304,9 @@ std::vector<std::string> ClipTokenizer::bpe(const std::string& token) const {
     std::vector<std::string> parts;
     parts.reserve(token.size());
     for (unsigned char b : token) parts.push_back(byteMap().at(b));
+    // CLIP marks the word end on its last symbol (`word</w>`), matching the
+    // vocabulary entries and the reference `bpe` routine.
+    if (!parts.empty()) parts.back() += "</w>";
     while (parts.size() > 1) {
         int bestRank = -1;
         size_t bestIndex = 0;
