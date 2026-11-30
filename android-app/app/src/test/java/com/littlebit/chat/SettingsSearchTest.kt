@@ -36,7 +36,9 @@ class SettingsSearchTest {
 
     @Test
     fun `search matches titles and summaries too`() {
-        assertEquals(listOf("model"), SettingsSearch.matching("Engine").map { it.id })
+        assertEquals(listOf("model", "diagnostics"), SettingsSearch.matching("Engine").map { it.id })
+        assertEquals(listOf("model"), SettingsSearch.matching("Model & Engine").map { it.id })
+        assertEquals(listOf("diagnostics"), SettingsSearch.matching("image-engine trace").map { it.id })
         assertTrue(SettingsSearch.matching("permissions").any { it.id == "privacy" })
     }
 
