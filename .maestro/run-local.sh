@@ -80,6 +80,8 @@ if [[ "$MODE" == "direct" ]]; then
   echo "Model staged directly into files/models"
 else
   adb push "$REPORT_DIR/$MODEL_FILE" "/sdcard/Download/$MODEL_FILE" >/dev/null
+  # Trigger media indexing so AOSP DocumentsUI displays the pushed file immediately.
+  adb shell "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file:///sdcard/Download/$MODEL_FILE'" >/dev/null 2>&1 || true
   FLOW_02="${FLOW_02:-02b_model_load_saf.yaml}"
   echo "Model staged to /sdcard/Download (SAF picker flow)"
 fi

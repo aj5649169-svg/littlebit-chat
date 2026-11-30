@@ -756,7 +756,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                                         saveAs.launch("LittleBit.png")
                                     } else {
                                         scope.launch {
-                                            runCatching {
+                                            catchingCancellation {
                                                 withContext(Dispatchers.IO) {
                                                     val values = ContentValues().apply {
                                                         put("display_name", "LittleBit-${System.currentTimeMillis()}.png")
@@ -785,7 +785,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     scope.launch {
-                                        runCatching {
+                                        catchingCancellation {
                                             val uri = withContext(Dispatchers.IO) {
                                                 val file = File(context.cacheDir, "exports/LittleBit.png")
                                                 file.parentFile?.mkdirs()

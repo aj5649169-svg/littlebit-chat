@@ -14,15 +14,63 @@ jobs:
       contents: write
       pull-requests: write
       checks: write
+    env:
+      NDK_VERSION: "28.2.13676358"
+      VULKAN_SDK_VERSION: "1.4.363.0"
+      VULKAN_SDK_SHA256: "197962f5cbf80baf2775a03336a01cee7c8745686c65aaa70d3f751ade4d7e43"
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}  # to check out the actual pull request commit, not the merge commit
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}  # to check out the actual pull request commit, not the merge commit
           fetch-depth: 0  # a full history is required for pull request analysis
+          submodules: false
+
+      # AGP's NativeModelBuilder runs CMake configure for :app and :image-runtime
+      # during Qodana's Gradle import, so pinned submodules must be present.
+      - name: Checkout pinned inference submodules
+        run: |
+          git submodule update --init --depth 1 third_party/llama.cpp third_party/stable-diffusion.cpp
+          git -C third_party/stable-diffusion.cpp submodule update --init --depth 1 ggml
+
+      # Stage LunarG Vulkan SDK + SPIRV-Headers outside the workspace and mount
+      # them into Qodana's Docker container so NativeModelBuilder finds glslc,
+      # Vulkan headers, and SPIRV-Headers without modifying repo files.
+      - name: Cache host Vulkan SDK
+        uses: actions/cache@v4
+        id: vulkan-cache
+        with:
+          path: ${{ runner.temp }}/vulkan-sdk
+          key: qodana-vulkan-${{ env.VULKAN_SDK_VERSION }}-spirv
+
+      - name: Install host Vulkan SDK and SPIR-V headers
+        if: steps.vulkan-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y xz-utils spirv-headers
+          mkdir -p "$RUNNER_TEMP/vulkan-sdk"
+          curl -fsSL --retry 3 \
+            "https://sdk.lunarg.com/sdk/download/${VULKAN_SDK_VERSION}/linux/vulkan_sdk.tar.xz" \
+            -o "$RUNNER_TEMP/vulkan-sdk/vulkan_sdk.tar.xz"
+          echo "${VULKAN_SDK_SHA256}  $RUNNER_TEMP/vulkan-sdk/vulkan_sdk.tar.xz" | sha256sum --check
+          tar -xf "$RUNNER_TEMP/vulkan-sdk/vulkan_sdk.tar.xz" -C "$RUNNER_TEMP/vulkan-sdk"
+          rm -f "$RUNNER_TEMP/vulkan-sdk/vulkan_sdk.tar.xz"
+          sdk_x86="$RUNNER_TEMP/vulkan-sdk/${VULKAN_SDK_VERSION}/x86_64"
+          cfg="$(dpkg -L spirv-headers | grep -m1 'SPIRV-HeadersConfig\.cmake$' || true)"
+          if [ ! -e "$sdk_x86/share/cmake/SPIRV-Headers/SPIRV-HeadersConfig.cmake" ] && [ ! -e "$sdk_x86/lib/cmake/SPIRV-Headers/SPIRV-HeadersConfig.cmake" ] && [ -n "$cfg" ]; then
+            mkdir -p "$sdk_x86/share/cmake" "$sdk_x86/include"
+            cp -rn "$(dirname "$cfg")" "$sdk_x86/share/cmake/"
+            if [ -d /usr/include/spirv ] && [ ! -e "$sdk_x86/include/spirv" ]; then
+              cp -rn /usr/include/spirv "$sdk_x86/include/"
+            fi
+          fi
+
       - name: 'Qodana Scan'
         uses: JetBrains/qodana-action@v2026.3
         with:
           pr-mode: false
+          upload-result: true
+          args: -v,${{ runner.temp }}/vulkan-sdk:/opt/vulkan-sdk,-e,VULKAN_SDK=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64,-e,VULKAN_INCLUDE_DIR=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/include,-e,VULKAN_GLSLC_EXECUTABLE=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/bin/glslc,-e,CMAKE_PREFIX_PATH=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64:/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/lib/VulkanLoader,-e,ANDROID_NDK_HOME=/opt/android-sdk/ndk/${{ env.NDK_VERSION }}
         env:
           QODANA_TOKEN: ${{ secrets.QODANA_TOKEN_1208363899 }}
           QODANA_ENDPOINT: 'https://qodana.cloud'

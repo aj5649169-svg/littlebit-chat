@@ -3,6 +3,8 @@ package com.littlebit.chat.data
 import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -27,29 +29,29 @@ class ChatSession(
     link: String = "",
 ) {
     var title by mutableStateOf(title)
-    var updatedAt by mutableStateOf(updatedAt)
+    var updatedAt by mutableLongStateOf(updatedAt)
     var pinned by mutableStateOf(pinned)
-    var createdAt by mutableStateOf(createdAt)
+    var createdAt by mutableLongStateOf(createdAt)
     var assistantId by mutableStateOf(assistantId)
     var link by mutableStateOf(link)
 
     /** Messages dropped from the start of this chat to stay inside [ChatBudget]. */
-    var trimmed by mutableStateOf(0)
+    var trimmed by mutableIntStateOf(0)
 
     /** Rolling summary injected into the prompt; null until one is produced. */
     var summaryText by mutableStateOf<String?>(null)
 
     /** Messages already folded into [summaryText]; -1 when never summarized. */
-    var summarizedUntilOrdinal by mutableStateOf(ChatSummary.NO_SUMMARY)
+    var summarizedUntilOrdinal by mutableIntStateOf(ChatSummary.NO_SUMMARY)
 
     /** Ordinal of the first message currently loaded in [messages]. */
-    var oldestOrdinal by mutableStateOf(0)
+    var oldestOrdinal by mutableIntStateOf(0)
 
     /** True when an older page exists in SQLite but is not loaded yet. */
     var hasOlderMessages by mutableStateOf(false)
 
     /** Total number of stored messages, including pages not loaded in memory. */
-    var totalMessages by mutableStateOf(messages.size)
+    var totalMessages by mutableIntStateOf(messages.size)
 }
 
 /**

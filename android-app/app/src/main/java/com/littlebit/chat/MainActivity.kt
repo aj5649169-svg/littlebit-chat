@@ -96,8 +96,9 @@ import com.littlebit.chat.ui.theme.ObsidianAmber
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.system.exitProcess
 import kotlinx.coroutines.launch
@@ -176,12 +177,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         installCrashLogHandler()
         if (savedInstanceState == null) stageSharedText(intent)
-        val permission = android.Manifest.permission.POST_NOTIFICATIONS
-        val prefs = getSharedPreferences("notifications", MODE_PRIVATE)
-        if (android.os.Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("asked", false) &&
-            checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            prefs.edit().putBoolean("asked", true).apply()
-            requestPermissions(arrayOf(permission), 11)
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            val permission = android.Manifest.permission.POST_NOTIFICATIONS
+            val prefs = getSharedPreferences("notifications", MODE_PRIVATE)
+            if (!prefs.getBoolean("asked", false) &&
+                checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                prefs.edit().putBoolean("asked", true).apply()
+                requestPermissions(arrayOf(permission), 11)
+            }
         }
         setContent {
             val vm: ChatViewModel = viewModel()
@@ -664,7 +667,9 @@ private fun DrawerNavRow(
     }
 }
 
-private val timeFormat = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
+private fun formatChatTimestamp(epochMs: Long): String =
+    DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.getDefault())
+        .format(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()))
 
 @Composable
 private fun ChatHistoryRow(
@@ -731,7 +736,7 @@ private fun ChatHistoryRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    timeFormat.format(Date(session.updatedAt)),
+                    formatChatTimestamp(session.updatedAt),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

@@ -6,6 +6,8 @@ appId: ${APP_ID}
 - launchApp:
     appId: ${APP_ID}
     clearState: true
+    permissions:
+      all: allow
 - assertVisible: "What’s on your mind?"
 - assertVisible: "Load a GGUF model to start chatting privately on this device."
 # Error/crash surfaces that must not exist on a clean first launch.

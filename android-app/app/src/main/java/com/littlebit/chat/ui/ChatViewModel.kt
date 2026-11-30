@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -390,15 +391,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var isCopyingModel by mutableStateOf(false)
         private set
-    var copyTotalBytes by mutableStateOf(-1L)
+    var copyTotalBytes by mutableLongStateOf(-1L)
         private set
     var modelLoadSuccessVersion by mutableIntStateOf(0)
         private set
     var attachment by mutableStateOf<Attachment?>(null)
         private set
     private var attachmentRequest = 0
-    var ttft by mutableStateOf(0.0)
-    var prefill by mutableStateOf(0.0)
+    var ttft by mutableDoubleStateOf(0.0)
+    var prefill by mutableDoubleStateOf(0.0)
     var used by mutableIntStateOf(0)
     var capacity by mutableIntStateOf(0)
     var benchmarking by mutableStateOf(false)
@@ -1151,7 +1152,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var rawStream by mutableStateOf("")
         private set
-    var lastTps by mutableStateOf(0.0)
+    var lastTps by mutableDoubleStateOf(0.0)
         private set
     var lastTokens by mutableIntStateOf(0)
         private set
@@ -1644,7 +1645,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             file.isFile && file.length() > 0
                         }.getOrDefault(false)
                         if (!cancelLoad && (!seekable || preview)) {
-                            val header = if (seekable) inspectFile(file) else null
+                            val header = if (seekable) {
+                                runCatching {
+                                    java.io.FileInputStream(fd.fileDescriptor).use {
+                                        com.littlebit.chat.data.GgufHeader.read(it.channel)
+                                    }
+                                }.getOrNull().also {
+                                    runCatching {
+                                        android.system.Os.lseek(fd.fileDescriptor, 0, android.system.OsConstants.SEEK_SET)
+                                    }
+                                }
+                            } else null
                             approval = Approval(uri, name, if (seekable) file.length() else size, !seekable, header)
                         } else if (!cancelLoad) {
                             lastDirectUri = uri
@@ -3599,7 +3610,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         releaseEngine(owner)
                     }
                 }
-            } catch(e: Exception) { chatError = e.message } finally { benchmarking = false }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                chatError = e.message
+            } finally {
+                benchmarking = false
+            }
         }
     }
     fun applyWinner() {
@@ -3651,6 +3668,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         stopRequested = false
         foreground("Benchmarking…") { cancelBenchmark() }
         benchmarking = true
+        var coroutineCancelled = false
         viewModelScope.launch(inference) {
             try {
                 cancelPrewarm()
@@ -3690,11 +3708,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         releaseEngine(owner)
                     }
                 }
+            } catch (e: CancellationException) {
+                coroutineCancelled = true
+                throw e
             } catch (e: Exception) {
                 // A message-less failure used to leave the button looking dead.
                 if (!stopRequested) chatError = e.message ?: "Benchmark failed: ${e.javaClass.simpleName}"
             } finally {
-                if (requested != original || !engine.isLoaded) {
+                if (!coroutineCancelled && (requested != original || !engine.isLoaded)) {
                     // Restore the backend the user was chatting on; a failed run must
                     // never leave the app without a usable model.
                     runCatching {
@@ -3838,9 +3859,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         activeBenchmark?.stop()
         finishForeground()
         runCatching { engine.stop() }
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { engineMutex.withLock { releaseModel(); draftName = null } }
-        runCatching { draftFd?.close() }
-        draftFd = null
+        draftName = null
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { engineMutex.withLock { releaseModel() } }
         if (studioNativeLoaded) runCatching { com.littlebit.chat.studio.SdNative.unload() }
         inference.close()
         store.close()
@@ -4485,6 +4505,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val models = withContext(Dispatchers.IO) { cloudClient.listModels(settings.cloudEndpoint) }
                 cloudModels = models.take(200)
                 if (models.isEmpty()) chatError = "The provider returned no models."
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 chatError = "Fetch models: ${e.message ?: e.javaClass.simpleName}"
             } finally {
