@@ -18,38 +18,57 @@ projectJDK: "17"
 onlyDirectory: android-app
 bootstrap: |
   set -eu
-  if [ -z "${JAVA_HOME:-}" ] && [ -x /opt/idea/jbr/bin/java ]; then
+  if [ ! -x "${JAVA_HOME:-}/bin/java" ] && [ -x /opt/idea/jbr/bin/java ]; then
     export JAVA_HOME=/opt/idea/jbr
     export PATH="${JAVA_HOME}/bin:${PATH}"
+  elif ! command -v jar >/dev/null 2>&1 && [ -x /opt/idea/jbr/bin/jar ]; then
+    export PATH="/opt/idea/jbr/bin:${PATH}"
   fi
-  if [ -z "${ANDROID_HOME:-}" ] && [ -d /opt/android-sdk ]; then
+  if [ ! -d "${ANDROID_HOME:-}" ] && [ -d /opt/android-sdk ]; then
     export ANDROID_HOME=/opt/android-sdk
   fi
+
   GRADLE_PIN=8.10
   GRADLE_SHA256=5b9c5eb3f9fc2c94abaea57d90bd78747ca117ddbbf96c859d3741181a12bf2a
-  archive="/tmp/gradle-${GRADLE_PIN}-bin.zip"
-  if [ ! -f "$archive" ]; then
-    curl -fsSL --retry 3 -o "$archive" \
-      "https://services.gradle.org/distributions/gradle-${GRADLE_PIN}-bin.zip"
-  fi
-  echo "${GRADLE_SHA256}  ${archive}" | sha256sum --check
-  rm -rf "/tmp/gradle-${GRADLE_PIN}"
-  unzip -q -o "$archive" -d /tmp
-
-  # Install pinned 8.10 wrapper and daemon settings in both repository root and
-  # android-app/ so Qodana's root composite import never falls back to Gradle
-  # 9.x or default 512 MB daemon heap.
   [ -f gradle.properties ] || cp android-app/gradle.properties gradle.properties
-  for dir in . android-app; do
-    (
-      cd "$dir"
-      "/tmp/gradle-${GRADLE_PIN}/bin/gradle" wrapper \
-        --gradle-version "$GRADLE_PIN" \
-        --distribution-type bin \
-        --gradle-distribution-sha256-sum "$GRADLE_SHA256"
-      grep -q "gradle-${GRADLE_PIN}-bin.zip" gradle/wrapper/gradle-wrapper.properties
-    )
-  done
+
+  # Generate pinned 8.10 wrappers in both root and android-app/ when not already
+  # staged by the host workflow so Qodana never falls back to Gradle 9.x.
+  if [ ! -x ./gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ] \
+    || ! grep -q "gradle-${GRADLE_PIN}-bin.zip" gradle/wrapper/gradle-wrapper.properties 2>/dev/null \
+    || [ ! -x android-app/gradlew ] || [ ! -f android-app/gradle/wrapper/gradle-wrapper.jar ] \
+    || ! grep -q "gradle-${GRADLE_PIN}-bin.zip" android-app/gradle/wrapper/gradle-wrapper.properties 2>/dev/null; then
+    archive="/tmp/gradle-${GRADLE_PIN}-bin.zip"
+    if [ ! -f "$archive" ]; then
+      curl -fsSL --retry 3 -o "$archive" \
+        "https://services.gradle.org/distributions/gradle-${GRADLE_PIN}-bin.zip"
+    fi
+    echo "${GRADLE_SHA256}  ${archive}" | sha256sum --check
+    rm -rf "/tmp/gradle-${GRADLE_PIN}"
+    if command -v unzip >/dev/null 2>&1; then
+      unzip -q -o "$archive" -d /tmp
+    elif command -v python3 >/dev/null 2>&1; then
+      python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$archive" /tmp
+      chmod -R +x "/tmp/gradle-${GRADLE_PIN}/bin"
+    elif command -v jar >/dev/null 2>&1; then
+      (cd /tmp && jar xf "$archive")
+      chmod -R +x "/tmp/gradle-${GRADLE_PIN}/bin"
+    else
+      echo "No archive extractor (unzip, python3, jar) found to unpack ${archive}" >&2
+      exit 1
+    fi
+
+    for dir in . android-app; do
+      (
+        cd "$dir"
+        "/tmp/gradle-${GRADLE_PIN}/bin/gradle" wrapper \
+          --gradle-version "$GRADLE_PIN" \
+          --distribution-type bin \
+          --gradle-distribution-sha256-sum "$GRADLE_SHA256"
+        grep -q "gradle-${GRADLE_PIN}-bin.zip" gradle/wrapper/gradle-wrapper.properties
+      )
+    done
+  fi
 
   # Pre-generate BuildConfig sources for both flavors before Qodana inspects.
   (

@@ -65,12 +65,41 @@ jobs:
             fi
           fi
 
+      - name: 'Set up JDK 17 for Gradle wrapper bootstrap'
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: 'Set up Gradle 8.10'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10'
+          validate-wrappers: false
+
+      - name: 'Generate pinned Gradle 8.10 wrappers for root and android-app'
+        run: |
+          set -euo pipefail
+          GRADLE_PIN=8.10
+          GRADLE_SHA256=5b9c5eb3f9fc2c94abaea57d90bd78747ca117ddbbf96c859d3741181a12bf2a
+          [ -f gradle.properties ] || cp android-app/gradle.properties gradle.properties
+          for dir in . android-app; do
+            (
+              cd "$dir"
+              gradle wrapper \
+                --gradle-version "$GRADLE_PIN" \
+                --distribution-type bin \
+                --gradle-distribution-sha256-sum "$GRADLE_SHA256"
+              grep -q "gradle-${GRADLE_PIN}-bin.zip" gradle/wrapper/gradle-wrapper.properties
+            )
+          done
+
       - name: 'Qodana Scan'
         uses: JetBrains/qodana-action@v2026.3
         with:
           pr-mode: false
           upload-result: true
-          args: -v,${{ runner.temp }}/vulkan-sdk:/opt/vulkan-sdk,-e,VULKAN_SDK=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64,-e,VULKAN_INCLUDE_DIR=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/include,-e,VULKAN_GLSLC_EXECUTABLE=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/bin/glslc,-e,CMAKE_PREFIX_PATH=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64:/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/lib/VulkanLoader,-e,ANDROID_NDK_HOME=/opt/android-sdk/ndk/${{ env.NDK_VERSION }}
+          args: -v ${{ runner.temp }}/vulkan-sdk:/opt/vulkan-sdk -e VULKAN_SDK=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64 -e VULKAN_INCLUDE_DIR=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/include -e VULKAN_GLSLC_EXECUTABLE=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/bin/glslc -e CMAKE_PREFIX_PATH=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64:/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/lib/VulkanLoader -e ANDROID_NDK_HOME=/opt/android-sdk/ndk/${{ env.NDK_VERSION }}
         env:
           QODANA_TOKEN: ${{ secrets.QODANA_TOKEN_1208363899 }}
           QODANA_ENDPOINT: 'https://qodana.cloud'
