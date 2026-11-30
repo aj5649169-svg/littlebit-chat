@@ -655,6 +655,8 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                     elapsedSeconds = st.elapsedSeconds,
                     stalledSeconds = st.stalledSeconds,
                     attempt = st.attempt,
+                    backend = st.backend,
+                    profile = st.profile,
                     onCancel = vm::cancelImage,
                 )
             } else {
@@ -862,6 +864,8 @@ private fun StudioProgressPreview(
     elapsedSeconds: Int,
     stalledSeconds: Int,
     attempt: Int,
+    backend: String,
+    profile: String,
     onCancel: () -> Unit,
 ) {
     val reduceMotion = LocalReduceMotion.current
@@ -928,6 +932,10 @@ private fun StudioProgressPreview(
                             append(elapsedSeconds).append("s elapsed")
                             if (stalledSeconds >= 10) append(" · no progress ").append(stalledSeconds).append('s')
                             if (attempt > 0) append(" · CPU fallback attempt ").append(attempt + 1)
+                            // Actual resolved backend and RAM-validated profile,
+                            // not the requested one.
+                            if (backend.isNotBlank()) append(" · ").append(backend)
+                            if (profile.isNotBlank()) append(" · ").append(profile)
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -116,4 +116,37 @@ class SendTransactionTest {
         }
         assertEquals(2, coordinator.finishedIds().size)
     }
+
+    @Test
+    fun `a waiting send is cancelled on the control path and frees the slot`() {
+        val coordinator = SendCoordinator()
+        val tx = begin(coordinator)!!
+        assertTrue(coordinator.advance(tx.id, SendStage.WAITING_FOR_ENGINE))
+        assertTrue(coordinator.cancelWaiting(tx.id))
+        assertNull("the waiting turn is consumed immediately", coordinator.active())
+        assertFalse(coordinator.isActive(tx.id))
+        assertFalse(coordinator.advance(tx.id, SendStage.GENERATING))
+        // A new Send is accepted without waiting for the abandoned coroutine.
+        val next = begin(coordinator, "next")!!
+        assertTrue(coordinator.isActive(next.id))
+        // Its late continuation still cannot touch the new turn.
+        assertFalse(coordinator.advance(tx.id, SendStage.COMPLETED))
+        assertFalse(coordinator.conclude(tx.id, SendStage.COMPLETED))
+    }
+
+    @Test
+    fun `control-path cancellation never drops a generating or finalizing turn`() {
+        val coordinator = SendCoordinator()
+        val generating = begin(coordinator)!!
+        assertTrue(coordinator.advance(generating.id, SendStage.GENERATING))
+        assertFalse(coordinator.cancelWaiting(generating.id))
+        assertTrue(coordinator.isActive(generating.id))
+        assertTrue(coordinator.conclude(generating.id, SendStage.COMPLETED))
+        assertTrue(coordinator.consume(generating.id) != null)
+
+        val finalizing = begin(coordinator, "final")!!
+        assertTrue(coordinator.advance(finalizing.id, SendStage.FINALIZING))
+        assertFalse(coordinator.cancelWaiting(finalizing.id))
+        assertTrue(coordinator.isActive(finalizing.id))
+    }
 }

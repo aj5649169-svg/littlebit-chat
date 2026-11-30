@@ -62,6 +62,12 @@ class StudioState {
     /** 0 for the first native attempt, 1 for the CPU fallback. */
     var attempt by mutableIntStateOf(0)
 
+    /** Backend the native engine actually resolved for this attempt. */
+    var backend by mutableStateOf("")
+
+    /** RAM-validated parameter profile: "resident" or "disk-lowram". */
+    var profile by mutableStateOf("")
+
     /** True between pressing Cancel and the native call returning. */
     var cancelling by mutableStateOf(false)
 

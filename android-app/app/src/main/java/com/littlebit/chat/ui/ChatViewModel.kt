@@ -342,6 +342,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------- KV cache
     var kvCacheBytes by mutableLongStateOf(0L)
 
+    /** True only while an explicit [saveKvCacheNow] native write is running. */
+    var kvSaving by mutableStateOf(false)
+        private set
+
+    /** Truthful outcome of the last explicit save; null before the first one. */
+    var kvSaveStatus by mutableStateOf<String?>(null)
+        private set
+
+    /** One native writer at a time, released only after the JNI call returned. */
+    private val kvSaveOwnership = KvCacheSaveOwnership()
+
     /** Wall-clock restore time of the last KV cache hit, or -1 when none. */
     var kvResumeMillis by mutableLongStateOf(-1L)
         private set
@@ -592,6 +603,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         Diagnostics.record(operation, "MEMORY_HEADROOM", "appUsedMb=${residentBytes() / (1024L * 1024L)}")
         studioBusy = true
         studioError = null
+        studioState.backend = ""
+        studioState.profile = ""
         imageCancelRequestedAt = 0L
         imageCancelAckAt = 0L
         // stable-diffusion.cpp and llama.cpp cannot share the device's RAM on a
@@ -603,7 +616,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         try {
             Diagnostics.record(operation, "NATIVE_LIBRARY_INIT", "")
             com.littlebit.chat.studio.SdNative.prepare()
-            Diagnostics.record(operation, "BACKEND_DISCOVERY", "automatic: GPU then CPU")
+            Diagnostics.record(
+                operation,
+                "BACKEND_DISCOVERY",
+                runCatching { com.littlebit.chat.studio.SdNative.backendPlan() }
+                    .getOrDefault("unknown"),
+            )
             studioNativeLoaded = true
         } catch (t: Throwable) {
             Diagnostics.record(operation, "NATIVE_LIBRARY_FAILED", EngineInitState.readable(t))
@@ -662,11 +680,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     if (snapshot.samplingStarted && !backendReported) {
                         backendReported = true
-                        Diagnostics.record(
-                            operation,
-                            "SELECTED_BACKEND",
-                            com.littlebit.chat.studio.SdNative.backend(),
-                        )
+                        val selected = com.littlebit.chat.studio.SdNative.backend()
+                        studioState.backend = selected
+                        Diagnostics.record(operation, "SELECTED_BACKEND", selected)
+                        // REG-07-03: prove whether the RAM check kept the
+                        // checkpoint resident or fell back to disk streaming.
+                        val profile = com.littlebit.chat.studio.SdNative.profile()
+                        studioState.profile = profile
+                        Diagnostics.record(operation, "MEMORY_PROFILE", profile)
                     }
                     if (snapshot.phase == ImageProgress.PHASE_SAMPLING && !loadFinishedReported) {
                         loadFinishedReported = true
@@ -745,7 +766,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }
-                Diagnostics.record(operation, "BACKEND_REQUEST", "automatic (GPU then CPU)")
+                Diagnostics.record(
+                    operation,
+                    "BACKEND_REQUEST",
+                    runCatching { com.littlebit.chat.studio.SdNative.backendPlan() }
+                        .getOrDefault("unknown"),
+                )
                 // The native render runs on [imageThread] outside `engineMutex`: a
                 // wedged SD step can no longer block Send, a model load or an
                 // unload, and an abandoned run cannot overwrite a newer result.
@@ -803,6 +829,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             studioState.progressFraction = 0f
                             studioState.elapsedSeconds = 0
                             studioState.stalledSeconds = 0
+                            studioState.backend = ""
+                            studioState.profile = ""
                             if (clearRamNote && studioNote?.startsWith("Freed chat model RAM") == true) {
                                 studioNote = null
                             }
@@ -833,7 +861,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var ramWarning by mutableStateOf<RamWarning?>(null)
         private set
     val busy get() = studioBusy || summarizing || isGenerating || benchmarking || labRunning ||
-        loadProgress >= 0f || ramWarning != null
+        kvSaving || loadProgress >= 0f || ramWarning != null
     private var cacheSession: String? = null
     private var cacheSystem: String? = null
     private var cacheContextSignature: String? = null
@@ -1998,6 +2026,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         loading = loadProgress >= 0f,
         ramDialog = ramWarning != null,
         promptLab = labRunning,
+        kvSaving = kvSaving,
     )
 
     /** STAB-00-E: named owners of the single native llama context. */
@@ -2098,8 +2127,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         sendAcceptedAtMs = android.os.SystemClock.elapsedRealtime()
         Diagnostics.record("chat", "SEND_ACCEPTED", "tx=${tx.id} chars=${text.length} replace=$replaceFrom")
         activeTurnId = tx.id
-        // REG-01: a deferred KV sidecar write must never make this turn wait.
-        cancelKvCacheSave("send")
+        // REG-07-01: a reply never schedules a sidecar write, so there is
+        // nothing to cancel here; an explicit manual save is gated by SendGuard.
         // 1. Commit and persist the accepted turn *before* any fallible work.
         if (replaceFrom != null) {
             while (currentMessages.size > replaceFrom) currentMessages.removeAt(currentMessages.lastIndex)
@@ -2117,7 +2146,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         ttsController?.stop()
         if (settings.notifyGeneration) foreground("Generating…", ::stopGeneration)
         isGenerating = true
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             var result: GenerateResult? = null
             try {
                 if (!sendCoordinator.advance(tx.id, SendStage.PREPARING)) return@launch
@@ -2251,26 +2280,40 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } catch (t: CancellationException) {
                 sendCoordinator.conclude(tx.id, SendStage.CANCELLED)
                 Diagnostics.record("chat", "SEND_CANCELLED", "tx=${tx.id}")
-                failSend(
-                    "Cancelled",
-                    "The reply was cancelled. The message is kept — tap Retry to generate a reply.",
-                    ::retryLastSend,
-                )
+                // REG-07-02: a new turn may already own the composer after a
+                // control-path Stop consumed this transaction. Its banner and
+                // state must survive this late continuation.
+                if (sendCoordinator.transaction(tx.id) != null) {
+                    failSend(
+                        "Cancelled",
+                        "The reply was cancelled. The message is kept — tap Retry to generate a reply.",
+                        ::retryLastSend,
+                    )
+                }
                 throw t
             } catch (t: Throwable) {
                 sendCoordinator.conclude(tx.id, SendStage.FAILED)
                 Diagnostics.record("chat", "SEND_FAILED", "tx=${tx.id} ${Diagnostics.describeFailure(t)}")
-                failSend(
-                    "Preparation",
-                    "${EngineInitState.readable(t)} The message is kept — tap Retry.",
-                    ::retryLastSend,
-                )
+                if (sendCoordinator.transaction(tx.id) != null) {
+                    failSend(
+                        "Preparation",
+                        "${EngineInitState.readable(t)} The message is kept — tap Retry.",
+                        ::retryLastSend,
+                    )
+                }
             } finally {
-                pendingSendMessageId = null
-                sendCoordinator.consume(tx.id)
-                endTurn()
+                // Only the turn that still owns its transaction may clear the
+                // composer or end the turn. A control-path Stop already did it,
+                // and a newer turn may be running now.
+                if (sendCoordinator.transaction(tx.id) != null) {
+                    pendingSendMessageId = null
+                    sendCoordinator.consume(tx.id)
+                    endTurn()
+                }
             }
         }
+        activeSendJob = job
+        job.invokeOnCompletion { if (activeSendJob === job) activeSendJob = null }
         return true
     }
 
@@ -2333,8 +2376,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** The accepted Send whose turn is still on the inference path. */
     @Volatile private var activeTurnId = 0L
 
-    /** REG-01: deferred, opt-in KV sidecar write. Never on the reply path. */
-    private var kvSaveJob: Job? = null
+    /**
+     * REG-07-02: the coroutine that owns the accepted Send. It is cancelled on
+     * the control path so a Stop never has to queue behind a native owner that
+     * is blocking the inference dispatcher.
+     */
+    private var activeSendJob: Job? = null
 
     fun stopGeneration() {
         val active = sendCoordinator.active()
@@ -2350,6 +2397,42 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             Diagnostics.record("chat", "STOP_IGNORED", "tx=$tx stage=$stage double-tap guard")
             return
         }
+        // REG-07-02: a transaction that has not reached native work is released
+        // on the control path. On the device a Stop behind a native KV write
+        // waited 7.1 s / 6.0 s for the inference dispatcher to free up.
+        if (active != null && !nativeCallActive &&
+            (stage == SendStage.PENDING || stage == SendStage.PREPARING ||
+                stage == SendStage.WAITING_FOR_ENGINE || stage == SendStage.FORMATTING)
+        ) {
+            stopRequested = true
+            // owner=CHAT covers a generation that started between the active
+            // check and this line; the native stop flag then aborts it.
+            if (activeOwner == EngineOwner.CHAT || activeOwner == EngineOwner.NONE) {
+                runCatching { engine.stop() }
+            }
+            Diagnostics.record(
+                "chat",
+                "STOP_WAITING",
+                "tx=${active.id} stage=$stage owner=$activeOwner",
+            )
+            val cancelled = sendCoordinator.cancelWaiting(active.id)
+            activeSendJob?.cancel()
+            activeSendJob = null
+            activeTurnId = 0L
+            pendingSendMessageId = null
+            isStopping = false
+            if (cancelled) {
+                Diagnostics.record("chat", "CANCELLED", "tx=${active.id} stage=$stage control=1")
+                failSend(
+                    "Cancelled",
+                    "Send cancelled while it waited for the engine. The message is kept — tap Retry.",
+                    ::retryLastSend,
+                )
+            }
+            endTurn()
+            return
+        }
+
         stopRequested = true
         isStopping = true
         // Only the operation that is actually running may be stopped. A stale
@@ -2847,8 +2930,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         /** Prompt Lab answers are deliberately short so A/B stays quick. */
         const val LAB_MAX_TOKENS = 160
 
-        /** REG-01: a new Send cancels the deferred sidecar before it starts. */
-        const val KV_SAVE_IDLE_DELAY_MS = 1_500L
 
         const val NO_MODEL_FOR_SUMMARY = ChatSummary.NO_MODEL_MESSAGE
         const val COMPACTION_FAILED = "Context compaction failed — older turns were preserved."
@@ -3448,10 +3529,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             "STORE_SYNCED",
             "tx=$transactionId ms=${android.os.SystemClock.elapsedRealtime() - committedAt}",
         )
-        // REG-01: the opt-in KV sidecar is the longest post-generation step
-        // (llama_state_save_file walks the whole context). It runs after the
-        // reply is durable, never on the composer's critical path.
-        if (targetMessageId == null) scheduleKvCacheSave(targetSessionId)
+        // REG-07-01: a finished reply never starts a disk KV write. The device
+        // measured 26.2 s and 31.0 s native writes holding the engine while the
+        // user was already typing; persistence is now an explicit Settings action.
         Diagnostics.record(
             "chat",
             "GENERATION_RETURNED",
@@ -4158,6 +4238,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearKvCache() {
+        if (kvSaving) {
+            loadStatus = "Wait for the KV save to finish, then clear."
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             kvCacheDir.deleteRecursively()
             ui {
@@ -4220,12 +4304,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
-    /** Opt-in persistence after a completed turn. Failures are silent cache misses. */
-    private fun saveKvCacheAfterTurn(sessionId: String) {
-        if (!settings.saveKvCache || !engine.isLoaded) return
-        if (stopRequested) return
+    /**
+     * Explicit manual persistence after a turn. No reply schedules this.
+     *
+     * @return tokens persisted, or 0 when the chat is too short, the commit
+     * failed, or persistence is off — so the caller can report the truth.
+     */
+    private fun saveKvCacheAfterTurn(sessionId: String): Int {
+        if (!settings.saveKvCache || !engine.isLoaded) return 0
         val dir = kvCacheDir
-        if (!dir.exists() && !dir.mkdirs()) return
+        if (!dir.exists() && !dir.mkdirs()) return 0
         val tokens = runCatching {
             engine.saveKvCache(KvCacheStore.tempFile(dir, sessionId).absolutePath)
         }.getOrDefault(-1)
@@ -4233,7 +4321,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             // Too small to be worth the write: a 1K-token prefill is cheaper than
             // serialising and validating a cache file.
             KvCacheStore.tempFile(dir, sessionId).delete()
-            return
+            return 0
         }
         val tag = assembleForTurn(
             userText = "",
@@ -4252,68 +4340,92 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             promptHash = tag,
             savedAt = System.currentTimeMillis(),
         )
-        KvCacheStore.commit(dir, sessionId, meta)
+        if (!KvCacheStore.commit(dir, sessionId, meta)) return 0
         KvCacheStore.prune(dir, sessionId)
         val bytes = KvCacheStore.sizeBytes(dir)
         ui { kvCacheBytes = bytes }
+        return tokens
     }
 
     /**
-     * REG-01: writes the sidecar only after the engine went idle.
+     * REG-07-01: the only path that writes a sidecar.
      *
-     * The reply is already committed and the composer is READY when this is
-     * scheduled. A new Send cancels the job before it touches the context, and
-     * the job re-checks the send coordinator under [engineMutex], so a turn
-     * that queued first is never delayed by a sidecar that started later. If the
-     * user sends while the native write is already running, that Send waits on
-     * the engine like any other named owner — the composer is not frozen and the
-     * wait is visible as WAITING_FOR_ENGINE.
+     * Nothing schedules this after a reply. [kvSaving] makes the send gate and
+     * every other engine owner refuse while the native call runs, and
+     * [KvCacheSaveOwnership] keeps the claim until the synchronous JNI call has
+     * actually returned. No cancel is offered or recorded: a native write cannot
+     * be interrupted safely, so advertising an early cancellation would be false.
      */
-    private fun scheduleKvCacheSave(sessionId: String?) {
-        if (sessionId == null || !settings.saveKvCache || !engine.isLoaded) return
-        cancelKvCacheSave("reschedule")
-        kvSaveJob = viewModelScope.launch(inference) {
-            delay(KV_SAVE_IDLE_DELAY_MS)
-            if (stopRequested || sendCoordinator.active() != null) {
-                Diagnostics.record("chat", "KV_SAVE_SKIPPED", "reason=turn-active")
-                return@launch
+    fun saveKvCacheNow() {
+        val session = currentSession ?: run {
+            kvSaveStatus = "Open a chat before saving its KV cache."
+            return
+        }
+        if (!KvCachePolicy.manualSaveAllowed(settings.saveKvCache, engine.isLoaded, !busy)) {
+            kvSaveStatus = when {
+                !settings.saveKvCache -> "Turn on disk KV cache first."
+                !engine.isLoaded -> "Load a model before saving the KV cache."
+                else -> "Wait for the current task to finish, then save."
             }
-            engineMutex.withLock {
-                if (stopRequested || sendCoordinator.active() != null || isGenerating ||
-                    summarizing || benchmarking || studioBusy || !engine.isLoaded
-                ) {
-                    Diagnostics.record("chat", "KV_SAVE_SKIPPED", "reason=engine-owned")
-                    return@withLock
+            return
+        }
+        val ticket = kvSaveOwnership.begin() ?: return
+        kvSaving = true
+        kvSaveStatus = "Saving… chat stays paused until the native write returns."
+        Diagnostics.record("chat", "KV_SAVE_REQUESTED", "session=${session.id.take(8)}")
+        val job = viewModelScope.launch(inference) {
+            val started = android.os.SystemClock.elapsedRealtime()
+            try {
+                engineMutex.withLock {
+                    if (isGenerating || summarizing || benchmarking || studioBusy || labRunning ||
+                        !engine.isLoaded
+                    ) {
+                        Diagnostics.record("chat", "KV_SAVE_SKIPPED", "reason=engine-owned")
+                        ui { kvSaveStatus = "The engine was busy — nothing was written." }
+                        return@withLock
+                    }
+                    val owner = claimEngine(EngineOwner.KV_SAVE)
+                    try {
+                        Diagnostics.record("chat", "KV_SAVE_STARTED", "session=${session.id.take(8)}")
+                        val tokens = saveKvCacheAfterTurn(session.id)
+                        val bytes = KvCacheStore.sizeBytes(kvCacheDir)
+                        Diagnostics.record(
+                            "chat",
+                            "KV_SAVE_DONE",
+                            "ms=${android.os.SystemClock.elapsedRealtime() - started} tokens=$tokens",
+                        )
+                        ui {
+                            kvSaveStatus = if (tokens >= KvCacheStore.MIN_SAVE_TOKENS) {
+                                "Saved ${KvCacheStore.formatBytes(bytes)} — restored next time this chat opens."
+                            } else {
+                                "This chat is shorter than 1K tokens, so no cache file was written."
+                            }
+                        }
+                    } finally {
+                        releaseEngine(owner)
+                        // Ownership is only advertised as released here: the
+                        // synchronous native write has actually returned.
+                        Diagnostics.record(
+                            "chat",
+                            "KV_SAVE_EXITED",
+                            "ms=${android.os.SystemClock.elapsedRealtime() - started}",
+                        )
+                    }
                 }
-                val owner = claimEngine(EngineOwner.KV_SAVE)
-                val started = android.os.SystemClock.elapsedRealtime()
-                try {
-                    Diagnostics.record("chat", "KV_SAVE_STARTED", "session=${sessionId.take(8)}")
-                    saveKvCacheAfterTurn(sessionId)
-                    Diagnostics.record(
-                        "chat",
-                        "KV_SAVE_DONE",
-                        "ms=${android.os.SystemClock.elapsedRealtime() - started}",
-                    )
-                } catch (t: Throwable) {
-                    if (t is CancellationException) throw t
-                    Diagnostics.record("chat", "KV_SAVE_FAILED", Diagnostics.describeFailure(t))
-                } finally {
-                    releaseEngine(owner)
-                }
+            } catch (e: CancellationException) {
+                Diagnostics.record("chat", "KV_SAVE_CANCEL_REQUESTED", "vm-scope")
+                throw e
+            } catch (t: Throwable) {
+                Diagnostics.record("chat", "KV_SAVE_FAILED", Diagnostics.describeFailure(t))
+                ui { kvSaveStatus = "The KV cache was not saved." }
             }
         }
-    }
-
-    /**
-     * Drops a deferred sidecar write. Cancelling before the mutex is taken is
-     * free; cancelling during the native write lets it finish safely.
-     */
-    private fun cancelKvCacheSave(reason: String) {
-        val job = kvSaveJob ?: return
-        kvSaveJob = null
-        job.cancel()
-        Diagnostics.record("chat", "KV_SAVE_CANCELLED", "reason=$reason")
+        // A cancelled scope can skip the body entirely; release from the job so
+        // a dead scope cannot strand the single save owner.
+        job.invokeOnCompletion {
+            kvSaveOwnership.release(ticket)
+            ui { kvSaving = false }
+        }
     }
 
     // ------------------------------------------------------------------ cloud

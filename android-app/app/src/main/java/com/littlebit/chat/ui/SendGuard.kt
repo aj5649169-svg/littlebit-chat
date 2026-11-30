@@ -32,6 +32,9 @@ object SendGuard {
 
         /** REG-04: an A/B run owns the shared native engine. */
         PROMPT_LAB,
+
+        /** REG-07-01: an explicit disk KV save owns the engine until it returns. */
+        KV_SAVE,
     }
 
     /**
@@ -54,6 +57,8 @@ object SendGuard {
         val ramDialog: Boolean = false,
         /** REG-04: the Prompt Lab holds the engine until its native call returns. */
         val promptLab: Boolean = false,
+        /** REG-07-01: a manual sidecar write is in flight. */
+        val kvSaving: Boolean = false,
     )
 
     data class Decision(val gate: Gate, val message: String? = null) {
@@ -96,6 +101,12 @@ object SendGuard {
                 "The Prompt Lab is running. Cancel it there, then send.",
             )
         }
+        if (snapshot.kvSaving) {
+            return Decision(
+                Gate.KV_SAVE,
+                "Saving the KV cache to disk. Send again when the save finishes.",
+            )
+        }
         if (snapshot.loading) {
             return Decision(
                 Gate.LOADING,
@@ -136,6 +147,7 @@ object SendGuard {
         loading: Boolean = false,
         ramDialog: Boolean = false,
         promptLab: Boolean = false,
+        kvSaving: Boolean = false,
     ): String? = when {
         !hasModel -> "Load a model before running a benchmark."
         !hasPath -> "This model has no reusable file path. Reload it from Model Hub, then benchmark."
@@ -144,6 +156,7 @@ object SendGuard {
         benchmarking -> "A benchmark is already running."
         studioBusy -> "Image Studio is still rendering. Finish or cancel it, then benchmark."
         promptLab -> "The Prompt Lab is running. Cancel it there, then benchmark."
+        kvSaving -> "The KV cache is saving to disk. Wait for it to finish, then benchmark."
         loading -> "A model is still loading. Wait for it to finish, then benchmark."
         ramDialog -> "The RAM warning is open. Choose how to load the model, then benchmark."
         else -> null

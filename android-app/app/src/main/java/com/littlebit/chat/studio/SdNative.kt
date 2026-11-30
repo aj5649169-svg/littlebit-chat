@@ -97,6 +97,18 @@ internal object SdNative {
         return nativeBackend()
     }
 
+    /** Truthful backend plan for this device, before a context is created. */
+    fun backendPlan(): String {
+        if (state != State.LOADED) return "unknown"
+        return runCatching { nativeBackendPlan() }.getOrDefault("unknown")
+    }
+
+    /** "resident" or "disk-lowram": the RAM-validated parameter profile. */
+    fun profile(): String {
+        if (state != State.LOADED) return "unknown"
+        return runCatching { nativeProfile() }.getOrDefault("unknown")
+    }
+
     fun render(
         files: Array<String>,
         prompt: String,
@@ -126,6 +138,8 @@ internal object SdNative {
     private external fun nativeUnload()
     private external fun nativeRendering(): Boolean
     private external fun nativeBackend(): String
+    private external fun nativeBackendPlan(): String
+    private external fun nativeProfile(): String
     private external fun nativeRender(
         files: Array<String>,
         prompt: String,

@@ -128,6 +128,28 @@ class SendCoordinator(private val finishedMemory: Int = 8) {
         return advance(id, stage)
     }
 
+    /**
+     * REG-07-02: control-path cancellation for a transaction that has not
+     * reached native generation.
+     *
+     * The caller has already checked that no native call is running. Consuming
+     * the transaction here frees the Send slot immediately, so a new Send is not
+     * refused while the cancelled coroutine is still queued behind an unrelated
+     * native owner. Every later continuation checks its id, so the abandoned
+     * turn can never generate or commit a reply.
+     */
+    @Synchronized
+    fun cancelWaiting(id: Long): Boolean {
+        val transaction = current ?: return false
+        if (transaction.id != id || transaction.stage.terminal) return false
+        if (transaction.stage == SendStage.GENERATING || transaction.stage == SendStage.FINALIZING) {
+            return false
+        }
+        if (!advance(id, SendStage.CANCELLED)) return false
+        consume(id)
+        return true
+    }
+
     /** Clears a terminal transaction after the turn is fully unwound. */
     @Synchronized
     fun consume(id: Long): SendTransaction? {

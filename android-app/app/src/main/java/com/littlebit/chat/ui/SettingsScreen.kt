@@ -397,8 +397,8 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     selected = settings.batch.coerceAtMost(512).toString(),
                 ) { settings.batch = it.toInt(); reloadNeeded = true }
                 SwitchRow(
-                    title = "Save KV cache on disk",
-                    subtitle = "On by default above 1K tokens. Reuses the prompt cache between turns; only the two most recent chats are kept.",
+                    title = "Keep KV cache on disk",
+                    subtitle = "Off by default. A saved cache is restored when this chat reopens; no reply writes one automatically.",
                     checked = settings.saveKvCache,
                 ) { enabled ->
                     settings.saveKvCache = enabled
@@ -406,11 +406,31 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     vm.refreshKvCacheSize()
                 }
                 if (settings.saveKvCache) {
-                    TonalPillButton(
-                        text = "Clear KV cache (${com.littlebit.chat.engine.KvCacheStore.formatBytes(vm.kvCacheBytes)})",
-                        enabled = !vm.busy,
-                        onClick = vm::clearKvCache,
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TonalPillButton(
+                            text = if (vm.kvSaving) "Saving…" else "Save cache now",
+                            primary = true,
+                            enabled = !vm.busy,
+                            onClick = vm::saveKvCacheNow,
+                        )
+                        TonalPillButton(
+                            text = "Clear (${com.littlebit.chat.engine.KvCacheStore.formatBytes(vm.kvCacheBytes)})",
+                            enabled = !vm.busy,
+                            onClick = vm::clearKvCache,
+                        )
+                    }
+                    Text(
+                        "Saving pauses chat until the native write returns. Chats shorter than 1K tokens are skipped.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    vm.kvSaveStatus?.let { status ->
+                        Text(
+                            status,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
             } }
             if (onSubPage("model") && vm.isLoaded && reloadNeeded) item { SettingPanel("Engine settings changed") {

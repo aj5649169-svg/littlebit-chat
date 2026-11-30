@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cstdio>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -44,6 +46,9 @@ struct ProgressState {
     bool sampling_started = false;
     bool weights_done = false;
     std::string backend = "CPU";
+    // "resident" keeps weights on the runtime backend; "disk-lowram" falls
+    // back to on-demand checkpoint reads when the model does not fit in RAM.
+    std::string profile = "unknown";
 };
 std::mutex progress_lock;
 ProgressState progress_state;
@@ -339,6 +344,62 @@ void cancel_active() {
     std::lock_guard<std::mutex> guard(active_lock);
     if (active) sd_cancel_generation(active, SD_CANCEL_ALL);
 }
+
+// Names reported by the compiled ggml backends ("CPU", "Vulkan0", ...).
+std::string device_names() {
+    std::vector<char> devs(sd_list_devices(nullptr, 0) + 1);
+    sd_list_devices(devs.data(), devs.size());
+    std::string devices(devs.data());
+    std::transform(devices.begin(), devices.end(), devices.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    return devices;
+}
+
+// A Vulkan attempt on Mali/Immortalis can terminate the process inside the
+// driver before the GPU->CPU retry runs (same failure the chat guard covers).
+bool mali_vulkan_unsafe() {
+    const std::string devices = device_names();
+    return devices.find("mali") != std::string::npos ||
+           devices.find("immortalis") != std::string::npos;
+}
+
+std::string backend_plan() {
+    if (mali_vulkan_unsafe()) return "CPU (Mali Vulkan guard)";
+    if (device_names().find("vulkan") == std::string::npos) return "CPU (no Vulkan device)";
+    return "Auto (Vulkan then CPU)";
+}
+
+// MemAvailable is the kernel's own estimate after reclaimable page cache, which
+// is exactly what a large mmap + sampler working set needs to stay out of swap.
+long long available_ram_bytes() {
+    FILE *info = fopen("/proc/meminfo", "r");
+    if (!info) return -1;
+    char line[256]{};
+    long long value = 0;
+    long long available = -1;
+    while (fgets(line, sizeof(line), info)) {
+        if (sscanf(line, "MemAvailable: %lld", &value) == 1) {
+            available = value * 1024;
+            break;
+        }
+    }
+    fclose(info);
+    return available;
+}
+
+long long model_bytes(const std::vector<std::string> &paths, const std::string &taesd) {
+    long long total = 0;
+    for (const auto &path : paths) {
+        if (path.empty()) continue;
+        const long long size = file_size(path);
+        if (size > 0) total += size;
+    }
+    if (!taesd.empty()) {
+        const long long size = file_size(taesd);
+        if (size > 0) total += size;
+    }
+    return total;
+}
 }  // namespace
 
 extern "C" JNIEXPORT void JNICALL Java_com_littlebit_chat_studio_SdNative_nativePrepare(JNIEnv *, jobject) {
@@ -381,6 +442,18 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_littlebit_chat_studio_SdNative_na
 
 extern "C" JNIEXPORT jstring JNICALL Java_com_littlebit_chat_studio_SdNative_nativeBackend(JNIEnv *env, jobject) {
     return env->NewStringUTF(snapshot_progress().backend.c_str());
+}
+
+// Truthful plan before a context exists: the Mali guard means this device never
+// starts a Vulkan attempt, so the UI must not say "GPU then CPU" for it.
+extern "C" JNIEXPORT jstring JNICALL Java_com_littlebit_chat_studio_SdNative_nativeBackendPlan(JNIEnv *env, jobject) {
+    return env->NewStringUTF(backend_plan().c_str());
+}
+
+// "resident" or "disk-lowram": where this render's parameters actually live.
+extern "C" JNIEXPORT jstring JNICALL Java_com_littlebit_chat_studio_SdNative_nativeProfile(JNIEnv *env, jobject) {
+    std::lock_guard<std::mutex> guard(progress_lock);
+    return env->NewStringUTF(progress_state.profile.c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL Java_com_littlebit_chat_studio_SdNative_nativeStatus(JNIEnv *env, jobject) {
@@ -460,27 +533,36 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
         } else {
             c.model_path = paths[0].c_str();
         }
-        // Pinned include/stable-diffusion.h@2988060: enable_mmap keeps weights
-        // file-backed, diffusion_flash_attn is the low-RAM attention path, and
-        // taesd_path swaps in the 1-3 s decoder when a staged file is supplied.
-        c.n_threads = 4;
+        // REG-07-03: the pinned header (include/stable-diffusion.h@2988060)
+        // documents params_backend="disk" as "reload parameters from the model
+        // file on demand … can be slower because evicted weights must be read
+        // again", and disk is never chosen implicitly. Combined with
+        // disable_prefetch=true, eager_load=false, conditioning_cache_size=0 and
+        // four threads, that made the first CPU unet pass stream the 1.88 GB
+        // checkpoint instead of sampling it. Keep the supported baseline:
+        // weights stay resident on the runtime backend, async prefetch and the
+        // 4-entry conditioning cache are on, and mmap keeps the checkpoint
+        // file-backed so 12 GB devices do not pay for a second copy.
+        c.n_threads = std::clamp(sd_get_num_physical_cores(), 2, 8);
         c.enable_mmap = true;
-        c.diffusion_flash_attn = true;
+        c.disable_prefetch = false;
+        c.conditioning_cache_size = 4;
+        c.params_backend = nullptr;
+        // Validate the memory-backed baseline against *current* free RAM. The
+        // checkpoint plus ~1.5 GB of sampler/VAE working set must fit without
+        // swapping; otherwise fall back to upstream's disk params (slow, low
+        // residency) instead of OOM-ing a phone. The profile is exposed so the
+        // diagnostics and Studio caption never claim a resident run that was not.
+        constexpr long long kImageWorkingSetBytes = 1536LL * 1024 * 1024;
+        const long long available = available_ram_bytes();
+        const long long model_total = model_bytes(paths, taesd);
+        const bool memory_fit = available <= 0 || model_total + kImageWorkingSetBytes <= available;
+        if (!memory_fit) c.params_backend = "disk";
         if (!taesd.empty()) c.taesd_path = taesd.c_str();
-        c.eager_load = false;
-        c.disable_prefetch = true;
-        c.conditioning_cache_size = 0;
-        c.params_backend = "disk";
-        std::vector<char> devs(sd_list_devices(nullptr, 0) + 1);
-        sd_list_devices(devs.data(), devs.size());
-        std::string devices(devs.data());
-        std::transform(devices.begin(), devices.end(), devices.begin(),
-                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
         // Match every Mali-capable device spelling, not only "Mali". A first
         // Vulkan attempt can terminate the process before the normal GPU->CPU
         // retry runs, so choose the stable CPU path up front.
-        const bool prefer_cpu =
-            devices.find("mali") != std::string::npos || devices.find("immortalis") != std::string::npos;
+        const bool prefer_cpu = mali_vulkan_unsafe();
 
         sd_img_gen_params_t g;
         sd_img_gen_params_init(&g);
@@ -534,6 +616,10 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
             ? std::max(1, static_cast<int>(static_cast<float>(want) * bounded_strength))
             : want;
         reset_progress(effective_steps);
+        {
+            std::lock_guard<std::mutex> guard(progress_lock);
+            progress_state.profile = memory_fit ? "resident" : "disk-lowram";
+        }
         cancelled.store(false);
         sd_set_log_callback(log_callback, nullptr);
         sd_set_progress_callback(progress, nullptr);
@@ -547,6 +633,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
             const std::string backend = (prefer_cpu || attempt) ? "CPU" : "GPU";
             begin_attempt(attempt, backend, effective_steps);
             c.backend = backend == "CPU" ? "CPU" : nullptr;
+            // Upstream defaults flash attention off. Keep it off for the CPU
+            // baseline (the path this device uses) and on for a real GPU try.
+            c.diffusion_flash_attn = backend != "CPU";
             const std::string key = context_key(paths, taesd, w, h, backend);
             sd_ctx_t *ctx = nullptr;
             if (!take_cached_context(key, &ctx)) {

@@ -416,10 +416,28 @@ private fun LabResultCard(side: String, run: ChatViewModel.LabRun?) {
             run.error?.let { error ->
                 Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
+            // REG-07-04: the lab stores raw engine output. Render its reasoning
+            // block through the same parser the chat uses, so structural tags
+            // never appear as answer text.
+            val split = com.littlebit.chat.engine.ThinkBlocks.split(
+                com.littlebit.chat.engine.ThinkBlocks.normalizeChannels(run.output),
+            )
+            split.think?.let { reasoning ->
+                Text(
+                    "Reasoning",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    reasoning,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Text(
-                run.output.ifBlank { "(no output)" },
+                split.answer.ifBlank { if (split.think == null) "(no output)" else "(no answer)" },
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.onSurface,
             )
         }
     }

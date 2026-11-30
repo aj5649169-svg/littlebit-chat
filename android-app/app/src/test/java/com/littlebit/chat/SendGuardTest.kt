@@ -136,4 +136,15 @@ class SendGuardTest {
         )
         blockers.forEach { assertTrue(it.orEmpty().isNotBlank()) }
     }
+
+    @Test
+    fun `a manual KV save refuses a competing send and benchmark truthfully`() {
+        val decision = SendGuard.decide(loadedDraft().copy(kvSaving = true))
+        assertEquals(SendGuard.Gate.KV_SAVE, decision.gate)
+        assertTrue(decision.message.orEmpty().contains("KV cache"))
+        assertTrue(
+            SendGuard.benchmarkBlocker(hasModel = true, hasPath = true, kvSaving = true)
+                .orEmpty().contains("KV cache"),
+        )
+    }
 }

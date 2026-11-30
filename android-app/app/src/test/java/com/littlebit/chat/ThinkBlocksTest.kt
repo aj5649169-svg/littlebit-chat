@@ -98,4 +98,20 @@ class ThinkBlocksTest {
         assertEquals("A B", ThinkBlocks.strip("A <|channel>thought\nx<channel|> B").replace(Regex("\\s+"), " "))
         assertEquals("plain", ThinkBlocks.strip("plain"))
     }
+
+    /**
+     * REG-07-04: Prompt Inspector stores raw engine output. It must render the
+     * same split the chat does, so a supported model's `think` tags never appear
+     * as answer text in the A/B cards.
+     */
+    @Test fun promptLabOutputSplitsStructuralTags() {
+        val raw = "Prefill " + ThinkBlocks.SHORT_OPEN + "compare presets" +
+            ThinkBlocks.SHORT_CLOSE + " The answer."
+        val split = ThinkBlocks.split(ThinkBlocks.normalizeChannels(raw))
+        assertEquals("compare presets", split.think)
+        assertEquals("Prefill The answer.", split.answer)
+        assertFalse(split.answer.contains(ThinkBlocks.SHORT_OPEN))
+        assertFalse(split.answer.contains(ThinkBlocks.SHORT_CLOSE))
+        assertFalse(split.answer.contains("compare presets"))
+    }
 }

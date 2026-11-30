@@ -177,11 +177,20 @@ class SettingsStore(context: Context) {
     var persona by label("persona", if (systemPrompt == DEFAULT_SYSTEM_PROMPT) "Concise" else "Custom")
 
     /**
-     * On-disk KV cache, on by default. Chats shorter than
-     * [com.littlebit.chat.engine.KvCacheStore.MIN_SAVE_TOKENS] are skipped so a
-     * short conversation never pays for a cache write it cannot reuse.
+     * On-disk KV cache: OFF by default, and never written automatically.
+     *
+     * REG-07-01: the old default-on setting scheduled a native write after every
+     * reply; on the device one write held the engine for 26.2 s and 31.0 s while
+     * the composer was already accepting the next message. The key was only ever
+     * written by an explicit toggle, so an absent legacy key falls back to
+     * [com.littlebit.chat.engine.KvCachePolicy.DEFAULT_DISK_PERSISTENCE] (false),
+     * while an explicit value is preserved. Restoring a compatible sidecar still
+     * works; writing one is the explicit "Save cache now" action.
      */
-    var saveKvCache by flag("save_kv_cache", true)
+    var saveKvCache by flag(
+        "save_kv_cache",
+        com.littlebit.chat.engine.KvCachePolicy.DEFAULT_DISK_PERSISTENCE,
+    )
 
     /** Standard-edition cloud API (the offline build never reads these for networking). */
     var cloudMode by flag("cloud_mode", false)
