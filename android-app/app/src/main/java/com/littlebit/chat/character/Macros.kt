@@ -23,7 +23,7 @@ object Macros {
     /** Supported tokens in template order; unknown tokens are left untouched. */
     val SUPPORTED: List<String> = listOf(CHAR, USER, DESCRIPTION, PERSONALITY, SCENARIO, PERSONA)
 
-    private val TOKEN = Regex("\\{\\{\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*}}", RegexOption.IGNORE_CASE)
+    private val TOKEN = Regex("\\{\\{\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*\\}\\}", RegexOption.IGNORE_CASE)
 
     /** Tokens present in [template], without expansion. */
     fun tokensIn(template: String): List<String> =
