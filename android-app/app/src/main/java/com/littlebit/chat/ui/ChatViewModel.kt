@@ -100,8 +100,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             {
                 try {
                     task.run()
+                } catch (t: CancellationException) {
+                    throw t
                 } catch (t: Throwable) {
-                    if (t !is CancellationException) ui { chatError = EngineInitState.describe(t) }
+                    ui { chatError = EngineInitState.describe(t) }
                 }
             },
             "LittleBit inference",
@@ -1818,8 +1820,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 localModels = ModelFiles.listLocalModels(getApplication())
                 loadError = null
                 loadStatus = "Deleted ${file.name}."
+            } catch (t: CancellationException) {
+                throw t
             } catch (t: Throwable) {
-                if (t is CancellationException) throw t
                 loadError = "Delete failed: ${t.message ?: t.javaClass.simpleName}"
             } finally { loadProgress = -1f }
         }
@@ -1934,8 +1937,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
             settings.lastDocumentName = name
             settings.lastModelPath = source
+        } catch (t: CancellationException) {
+            throw t
         } catch (t: Throwable) {
-            if (t is CancellationException) throw t
             if (!engine.isLoaded) {
                 // Nothing owns a descriptor after a failed load: close it before the
                 // caller decides whether it was retained.
@@ -2573,8 +2577,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }
+            } catch (t: CancellationException) {
+                throw t
             } catch (t: Throwable) {
-                if (t is CancellationException) throw t
                 failSend("Regenerate", EngineInitState.readable(t), ::retryLastSend)
             } finally { endTurn() }
         }
@@ -2694,8 +2699,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         releaseEngine(owner)
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
-                if (e is CancellationException) throw e
                 // A refused or failed summary must never break the chat, but it
                 // must be visible.
                 ui { chatError = COMPACTION_FAILED }
@@ -2871,8 +2877,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         releaseEngine(owner)
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
-                if (e is CancellationException) throw e
                 Diagnostics.record(operation, "LAB_FAILED", Diagnostics.describeFailure(e))
                 ui { labError = "Prompt Lab failed: ${EngineInitState.readable(e)}" }
             } finally {
@@ -2993,8 +3000,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         releaseEngine(owner)
                     }
                 }
+            } catch (t: CancellationException) {
+                throw t
             } catch (t: Throwable) {
-                if (t is CancellationException) throw t
                 failSend("Continue", EngineInitState.readable(t), ::retryLastSend)
             } finally { endTurn() }
         }
@@ -3407,8 +3415,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 } else continued.copy(tokens = continued.tokens + draft.tokens,
                     timing = draft.result?.timing?.followedBy(continued.timing) ?: continued.timing)
             }
-        } } catch (t: Throwable) {
-            if (t is CancellationException) throw t
+        } } catch (t: CancellationException) {
+            throw t
+        } catch (t: Throwable) {
             Diagnostics.record("chat", "NATIVE_FAILED", "tx=$transactionId ${Diagnostics.describeFailure(t)}")
             GenerateResult(-1, pieces, 0.0, output.toString(), EngineInitState.readable(t))
         } finally {
@@ -3749,8 +3758,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         if (res.status == 0) "PREWARM_COMPLETED" else "PREWARM_STOPPED",
                         "status=${res.status}",
                     )
+                } catch (t: CancellationException) {
+                    throw t
                 } catch (t: Throwable) {
-                    if (t is CancellationException) throw t
                     // Speculative work is never fatal, but a failure must leave
                     // a trace instead of being swallowed.
                     draft.buffer.setLength(0)
@@ -4608,7 +4618,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 commitCloudReply(completed, cutOff = false)
                 publishStream("")
                 syncActiveToStore()
-            } catch (e: CancellationException) {
+            } catch (expected: CancellationException) {
+                // A stop mid-stream still commits what arrived, so the reply is kept.
                 commitCloudReply(render(), cutOff = true)
                 publishStream("")
                 syncActiveToStore()

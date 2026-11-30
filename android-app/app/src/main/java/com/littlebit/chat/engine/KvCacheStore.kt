@@ -112,7 +112,8 @@ object KvCacheStore {
             tmp.writeText(text)
             move(tmp, file)
             true
-        } catch (t: Throwable) {
+        } catch (expected: Throwable) {
+            // A failed atomic write leaves the previous file in place.
             tmp.delete()
             false
         }

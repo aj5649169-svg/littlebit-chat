@@ -112,7 +112,7 @@ class CharacterStore(context: Context) {
         if (bytes.isEmpty()) return CharacterJson.Result.Failure("That file is empty.")
         if (bytes.size > CharacterJson.MAX_DECODED_CHARS) {
             return CharacterJson.Result.Failure(
-                "Card file is ${formatMegabytes(bytes.size)}, above the 2 MB limit.",
+                "Card file is ${formatMegabytes(bytes.size.toLong())}, above the 2 MB limit.",
             )
         }
         val text = if (PngTextChunk.isPng(bytes)) {

@@ -119,7 +119,7 @@ class OfflineAsrController(context: Context) {
             } else {
                 SpeechRecognizer.createSpeechRecognizer(appContext)
             }
-        } catch (error: Exception) {
+        } catch (expected: Exception) {
             // Some API 31 devices advertise the on-device factory but have no
             // model installed; fall back rather than failing the whole feature.
             if (preferOnDevice) {

@@ -110,12 +110,18 @@ jobs:
 
       - name: Install SDK and NDK components
         run: |
-          sdkmanager --install \
+          # sdkmanager's per-file unzip progress is tens of thousands of lines
+          # and pushes the actual lint failure out of any readable log window.
+          if ! sdkmanager --install \
             "platforms;android-35" \
             "build-tools;35.0.0" \
             "platform-tools" \
             "cmake;3.22.1" \
-            "ndk;${NDK_VERSION}"
+            "ndk;${NDK_VERSION}" > "$RUNNER_TEMP/sdkmanager.log" 2>&1; then
+            tail -n 40 "$RUNNER_TEMP/sdkmanager.log"
+            exit 1
+          fi
+          echo "SDK components installed."
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
