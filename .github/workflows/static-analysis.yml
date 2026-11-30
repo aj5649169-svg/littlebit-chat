@@ -64,18 +64,7 @@ jobs:
             --report "xml:reports/detekt.xml" \
             --report "html:reports/detekt.html" \
             --report "sarif:reports/detekt.sarif" \
-            --jvm-target 17 > detekt.log 2>&1
-          status=$?
-          if [ "$status" -ne 0 ]; then
-            python3 - detekt.log <<'PY'
-          import sys, urllib.parse
-          lines = [l for l in open(sys.argv[1], errors="replace").read().splitlines() if l.strip()]
-          for n, line in enumerate(lines[:10]):
-              print("::error title=detekt %d::" % (n + 1)
-                    + urllib.parse.quote(line.strip()[:350], safe=" ,.:;-_()[]{}<>='\"|&%#@!?*+$`/"))
-          PY
-          fi
-          exit "$status"
+            --jvm-target 17
 
       - name: Upload detekt report
         if: always()
@@ -114,6 +103,10 @@ jobs:
         uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with:
           packages: ''
+          accept-android-sdk-licenses: true
+          # Echoing every license pushes the real Gradle error thousands of
+          # lines past anything readable in the job log.
+          log-accepted-android-sdk-licenses: false
 
       - name: Install SDK and NDK components
         run: |
