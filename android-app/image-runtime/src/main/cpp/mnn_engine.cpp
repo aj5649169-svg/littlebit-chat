@@ -309,7 +309,7 @@ bool MnnEngine::generate(
                 VARP input = _Input({batch, kTextLen}, NCHW, halide_type_of<int>());
                 std::memcpy(input->writeMap<int>(), ids.data(), ids.size() * sizeof(int32_t));
                 auto outputs = prepared.run({input});
-                if (outputs.empty() || !outputs[0]) throw std::runtime_error("MNN text encoder returned no output.");
+                if (outputs.empty() || outputs[0].get() == nullptr) throw std::runtime_error("MNN text encoder returned no output.");
                 std::vector<int> shape;
                 std::vector<float> values = readNchw(outputs[0], &shape);
                 if (shape.size() != 3) throw std::runtime_error("MNN text encoder returned an unexpected shape.");
@@ -363,7 +363,7 @@ bool MnnEngine::generate(
                 }
                 VARP sample = floatInput(input, {1, 3, request.height, request.width});
                 auto outputs = prepared.run({sample});
-                if (outputs.empty() || !outputs[0]) throw std::runtime_error("MNN VAE encoder returned no output.");
+                if (outputs.empty() || outputs[0].get() == nullptr) throw std::runtime_error("MNN VAE encoder returned no output.");
                 std::vector<int> shape;
                 std::vector<float> values = readNchw(outputs[0], &shape);
                 if (shape != std::vector<int>({1, 4, latentH, latentW})) {
@@ -400,6 +400,7 @@ bool MnnEngine::generate(
 
         int unetBatch = 1;
         int unetChannels = kUnetInputChannels;
+        std::vector<float> latent;
         {
             ModuleHandle unet = loadModule(
                 bundle.unet,
@@ -415,7 +416,7 @@ bool MnnEngine::generate(
             const bool inpainting = unetChannels == 9 && hasPhoto && hasMask && !maskedLatent.empty();
             PreparedModule prepared{unet.get()};
 
-            std::vector<float> latent(static_cast<size_t>(4) * latentH * latentW, 0.f);
+            latent.assign(static_cast<size_t>(4) * latentH * latentW, 0.f);
             if (img2img) {
                 const float alpha = alphas[std::clamp(timesteps[0], 0, 999)];
                 const float signal = std::sqrt(alpha);
@@ -487,7 +488,7 @@ bool MnnEngine::generate(
                     VARP difference = _Subtract(cond[0], uncond[0]);
                     outputs = {_Add(uncond[0], _Multiply(_Const(cfg), difference))};
                 }
-                if (outputs.empty() || !outputs[0]) throw std::runtime_error("MNN UNet returned no output.");
+                if (outputs.empty() || outputs[0].get() == nullptr) throw std::runtime_error("MNN UNet returned no output.");
                 // Pipeline modules may return NC4HW4; channel/batch splits and
                 // the sampler expect a plain NCHW tensor.
                 VARP converted = _Convert(outputs[0], NCHW);
@@ -592,7 +593,7 @@ bool MnnEngine::generate(
             for (float& value : scaled) value /= kLatentScale;
             VARP input = floatInput(scaled, {1, 4, latentH, latentW});
             auto outputs = prepared.run({input});
-            if (outputs.empty() || !outputs[0]) throw std::runtime_error("MNN VAE decoder returned no output.");
+            if (outputs.empty() || outputs[0].get() == nullptr) throw std::runtime_error("MNN VAE decoder returned no output.");
             VARP normalized = _Relu6(_Add(_Multiply(outputs[0], _Const(0.5f)), _Const(0.5f)), 0.f, 1.f);
             std::vector<int> shape;
             std::vector<float> pixels = readNchw(normalized, &shape);
