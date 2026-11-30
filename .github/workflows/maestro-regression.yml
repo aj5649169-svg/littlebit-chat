@@ -1,0 +1,121 @@
+name: Maestro device regression
+
+# On-device regression against the APK produced by "Build Android APK".
+#
+# Security: this workflow can read repository contents and its own artifacts,
+# so it must never run untrusted pull-request code. `workflow_run` is limited
+# to `main`, the source run must have succeeded, and the checked-out tree is
+# the base repository's default branch (not the triggering ref). Manual runs
+# are restricted to users with write access by GitHub itself.
+on:
+  workflow_run:
+    workflows: ["Build Android APK"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      edition:
+        description: APK edition under test
+        type: choice
+        options: [offline, standard]
+        default: offline
+      build_run_id:
+        description: Run id of a successful "Build Android APK" run
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: maestro-${{ github.event.workflow_run.id || inputs.build_run_id }}-${{ inputs.edition || 'offline' }}
+  cancel-in-progress: false
+
+jobs:
+  emulator:
+    name: Maestro on arm64 emulator
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    env:
+      EDITION: ${{ inputs.edition || 'offline' }}
+      BUILD_RUN_ID: ${{ inputs.build_run_id || github.event.workflow_run.id }}
+      MAESTRO_VERSION: "1.39.0"
+      MODEL_URL: "https://huggingface.co/bartowski/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/Qwen2.5-0.5B-Instruct-Q4_0.gguf"
+      MODEL_SHA256: "c8cd5f37dd1235fb010c45316d4ff8af875e1a4e0ff368b4bf6cacb9053d4919"
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Download the built APK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: app-release-apk
+          path: artifacts
+          run-id: ${{ env.BUILD_RUN_ID }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+
+      - name: Resolve APK and app id
+        run: |
+          set -euo pipefail
+          apk="$(find artifacts -type f -name "littlebit-chat-${EDITION}-arm64.apk" | head -n 1)"
+          [ -n "$apk" ] || { echo "No APK for edition $EDITION in run $BUILD_RUN_ID"; exit 1; }
+          if [ "$EDITION" = "standard" ]; then
+            echo "APP_ID=com.littlebit.chat.standard" >> "$GITHUB_ENV"
+          else
+            echo "APP_ID=com.littlebit.chat" >> "$GITHUB_ENV"
+          fi
+          echo "APK_PATH=$apk" >> "$GITHUB_ENV"
+          sha256sum "$apk"
+
+      - name: Install pinned Maestro CLI
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/maestro.zip" \
+            "https://github.com/mobile-dev-inc/maestro/releases/download/cli-${MAESTRO_VERSION}/maestro.zip"
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$HOME/.maestro"
+          echo "$HOME/.maestro/maestro/bin" >> "$GITHUB_PATH"
+          "$HOME/.maestro/maestro/bin/maestro" --version
+
+      - name: Enable KVM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-kvm
+          sudo usermod -aG kvm "$USER" || true
+          ls -l /dev/kvm
+
+      - name: Run Maestro flows on an arm64 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          APP_ID: ${{ env.APP_ID }}
+          APK: ${{ env.APK_PATH }}
+          MODEL_URL: ${{ env.MODEL_URL }}
+          MODEL_SHA256: ${{ env.MODEL_SHA256 }}
+        with:
+          api-level: 35
+          target: google_apis
+          arch: arm64-v8a
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            set -euo pipefail
+            ./.maestro/run-local.sh
+
+      - name: Upload Maestro evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: maestro-${{ env.EDITION }}-report
+          path: |
+            maestro-report/junit-*.xml
+            maestro-report/*.png
+          if-no-files-found: warn
+          retention-days: 14

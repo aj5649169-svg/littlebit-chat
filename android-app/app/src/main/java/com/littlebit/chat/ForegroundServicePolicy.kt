@@ -1,6 +1,8 @@
 package com.littlebit.chat
 
+import android.annotation.TargetApi
 import android.content.pm.ServiceInfo
+import android.os.Build
 
 /**
  * Pure decisions for [InferenceForegroundService], kept separate so the
@@ -33,6 +35,7 @@ internal object ForegroundServicePolicy {
         isStopAction(action) && versionMatches && !operationPending
 
     /** Must match android:foregroundServiceType="specialUse" in the manifest. */
+    @TargetApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     fun foregroundServiceType(sdkInt: Int): Int =
         if (sdkInt >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
 }

@@ -52,7 +52,7 @@ import androidx.compose.ui.unit.sp
 
 // Completed blocks are immutable so Compose can skip them while only the
 // trailing block grows during streaming.
-private sealed interface MdBlock {
+internal sealed interface MdBlock {
     @Immutable data class Heading(val level: Int, val text: String) : MdBlock
     @Immutable data class Quote(val text: String) : MdBlock
     @Immutable data object Rule : MdBlock
@@ -63,7 +63,9 @@ private sealed interface MdBlock {
     @Immutable data class Math(val expression: String) : MdBlock
 }
 
-private fun parseMarkdown(text: String, checkpoint: (Int, Int) -> Unit = { _, _ -> }): List<MdBlock> {
+// Internal, not private: MarkdownTextParserTest must exercise the parser that
+// actually renders replies, not only the sibling MarkdownParser suite.
+internal fun parseMarkdown(text: String, checkpoint: (Int, Int) -> Unit = { _, _ -> }): List<MdBlock> {
     val blocks = mutableListOf<MdBlock>()
     val lines = text.replace("\r\n", "\n").split("\n")
     var paragraph = StringBuilder()

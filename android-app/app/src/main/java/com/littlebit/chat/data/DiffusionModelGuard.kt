@@ -66,7 +66,8 @@ object DiffusionModelGuard {
             val tensorHit = scan.tensors.any { tensor -> KEY_MARKERS.any { marker -> tensor.contains(marker, ignoreCase = true) } }
             val keyHit = keys.any { key -> KEY_MARKERS.any { marker -> key.contains(marker, ignoreCase = true) } }
             keyHit || tensorHit
-        } catch (e: Throwable) {
+        } catch (expected: Throwable) {
+            // Probing arbitrary user files: an unreadable input is simply not GGUF.
             false
         }
     }

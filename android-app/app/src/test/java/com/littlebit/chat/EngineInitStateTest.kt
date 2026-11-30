@@ -64,6 +64,9 @@ class EngineInitStateTest {
     }
 
     @Test
+    // The message-less throwable is the fixture: the test asserts the fallback
+    // text produced when an exception carries no message.
+    @Suppress("ThrowingExceptionsWithoutMessageOrCause")
     fun `a plain throwable falls back to its own type`() {
         assertEquals("${EngineInitState.PREFIX}: IllegalStateException", EngineInitState.describe(IllegalStateException()))
     }
@@ -93,6 +96,7 @@ class EngineInitStateTest {
     }
 
     @Test
+    @Suppress("ThrowingExceptionsWithoutMessageOrCause")
     fun `readable keeps an ordinary message and explains an init wrapper`() {
         assertEquals("No model loaded", EngineInitState.readable(IllegalStateException("No model loaded")))
         assertEquals(

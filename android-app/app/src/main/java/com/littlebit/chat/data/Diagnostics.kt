@@ -70,7 +70,8 @@ object Diagnostics {
                 event = event,
                 detail = detail,
             )
-        } catch (t: Throwable) {
+        } catch (ignored: Throwable) {
+            // A trace append must never propagate into a generation path.
             return
         }
         val root = directory ?: return

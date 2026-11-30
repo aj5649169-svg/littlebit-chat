@@ -1,0 +1,34 @@
+# 02b — Same load as 02a, but for unrooted physical devices where the model
+# cannot be pushed into app-private storage. The GGUF was pushed to
+# /sdcard/Download over ADB and is picked through the system file picker
+# (SAF). System picker layouts vary slightly between OEMs; the selectors
+# below target AOSP DocumentsUI text. If the OEM picker cannot surface the
+# file, this flow fails loudly — it never degrades to "skipped".
+appId: ${APP_ID}
+---
+- launchApp:
+    appId: ${APP_ID}
+    clearState: false
+- assertVisible: "Load a GGUF model to start chatting privately on this device."
+- tapOn: "Open Model Hub"
+- assertVisible: "Model Hub"
+- scrollUntilVisible:
+    element:
+      text: "Load Local .gguf"
+    direction: DOWN
+- tapOn: "Load Local .gguf"
+- assertVisible: ".*${MODEL_NAME}.*"
+- tapOn: ".*${MODEL_NAME}.*"
+# A seekable /sdcard document links with 0 B copied; its card offers Load.
+- scrollUntilVisible:
+    element:
+      text: "My Local Models"
+    direction: DOWN
+- tapOn:
+    text: "Load"
+    index: 0
+- extendedWaitUntil:
+    visible: "Active in memory"
+    timeout: 180000
+- assertVisible: "Message"
+- takeScreenshot: 02-model-loaded

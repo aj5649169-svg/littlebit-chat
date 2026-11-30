@@ -11,9 +11,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.littlebit.chat.data.GgufHeader
+import com.littlebit.chat.util.catchingCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 
 @Composable
 fun freeMemory(): Long {
@@ -48,12 +50,19 @@ private fun Summary(h: GgufHeader, ctx: Int) {
 @Composable
 fun HeaderSummary(vm: ChatViewModel, source: String) {
     val context = LocalContext.current
-    val header by produceState<GgufHeader?>(null, source) {
-        value = withContext(Dispatchers.IO) { runCatching {
-            if (source.startsWith("content://")) context.contentResolver.openFileDescriptor(Uri.parse(source), "r")?.use {
-                vm.inspectFile(File(com.littlebit.chat.engine.ModelPath.fromDescriptor(it.fd)))
-            } else vm.inspectFile(File(source))
-        }.getOrNull() }
+    var header by remember(source) { mutableStateOf<GgufHeader?>(null) }
+    LaunchedEffect(source) {
+        header = catchingCancellation {
+            withContext(Dispatchers.IO) {
+                if (source.startsWith("content://")) {
+                    context.contentResolver.openFileDescriptor(Uri.parse(source), "r")?.use { pfd ->
+                        FileInputStream(pfd.fileDescriptor).use { fis -> GgufHeader.read(fis.channel) }
+                    }
+                } else {
+                    vm.inspectFile(File(source))
+                }
+            }
+        }.getOrNull()
     }
     header?.let { Summary(it, vm.settings.contextSize) }
 }

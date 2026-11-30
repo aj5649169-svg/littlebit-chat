@@ -1,17 +1,15 @@
 package com.littlebit.chat.net
 
 import android.content.Context
+import android.util.Log
 import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.GeneralSecurityException
 import java.security.KeyStore
-import java.security.ProviderException
 import java.util.Base64
-import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -67,22 +65,11 @@ class ApiKeyStore(context: Context) {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(TAG_BITS, iv))
             String(cipher.doFinal(ciphertext), Charsets.UTF_8)
-        } catch (e: AEADBadTagException) {
-            clear()
-            null
-        } catch (e: KeyPermanentlyInvalidatedException) {
-            clear()
-            null
-        } catch (e: ProviderException) {
-            clear()
-            null
-        } catch (e: GeneralSecurityException) {
-            clear()
-            null
-        } catch (e: IllegalArgumentException) {
-            clear()
-            null
-        } catch (e: IllegalStateException) {
+        } catch (e: Exception) {
+            // Tag mismatch, an invalidated key, a provider failure or a corrupt
+            // payload all mean the same thing here: no usable key. The key
+            // material itself is never logged, only the exception type.
+            Log.w("LittleBitApiKey", "Dropping unreadable key: ${e.javaClass.simpleName}")
             clear()
             null
         }

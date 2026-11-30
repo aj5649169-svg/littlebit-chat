@@ -1,0 +1,44 @@
+# 03 — Send two consecutive messages and require a real, completed assistant
+# reply for each. "Copy reply" only exists once a finished assistant bubble
+# renders, so waiting on it proves streaming completed; "Stop generation"
+# proves the send actually reached the engine.
+#
+# Two earlier assertions were false-positive prone and are fixed here:
+#  * `assertNotVisible: Stop generation` right after Send could pass before the
+#    generation even started.
+#  * `assertVisible: PINEAPPLE` matched the user's own prompt text, which
+#    contains the very word being asserted. The answer must now be located
+#    *below* its prompt, i.e. in the assistant bubble.
+#
+# `extendedWaitUntil` is the supported long-wait command; the old
+# `extendedTimeout:` key is not part of the assertion schema.
+appId: ${APP_ID}
+---
+- assertVisible: "Message"
+# Turn 1: deterministic single-word probe.
+- inputText: "Reply with exactly one word: PINEAPPLE"
+- tapOn: "Send"
+- extendedWaitUntil:
+    visible: "Stop generation"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: "Copy reply"
+    timeout: 300000
+- assertNotVisible: "Stop generation"
+- assertVisible:
+    text: "PINEAPPLE"
+    below: "Reply with exactly one word: PINEAPPLE"
+# Turn 2: follow-up that only works if turn 1 landed in context.
+- inputText: "What single word did I ask you to reply with? Answer with only that word."
+- tapOn: "Send"
+- extendedWaitUntil:
+    visible: "Stop generation"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: "Copy reply"
+    timeout: 300000
+- assertNotVisible: "Stop generation"
+- assertVisible:
+    text: "PINEAPPLE"
+    below: "What single word did I ask you to reply with.*"
+- takeScreenshot: 03-two-turns

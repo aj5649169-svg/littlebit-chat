@@ -43,6 +43,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -496,9 +497,9 @@ private fun AssistantEditor(
     var name by remember(assistant.id) { mutableStateOf(assistant.name) }
     var prompt by remember(assistant.id) { mutableStateOf(assistant.systemPrompt) }
     var customTemperature by remember(assistant.id) { mutableStateOf(assistant.temperature != null) }
-    var temperature by remember(assistant.id) { mutableStateOf(assistant.temperature?.toFloat() ?: 0.7f) }
+    var temperature by remember(assistant.id) { mutableFloatStateOf(assistant.temperature?.toFloat() ?: 0.7f) }
     var customTokens by remember(assistant.id) { mutableStateOf(assistant.maxTokens != null) }
-    var maxTokens by remember(assistant.id) { mutableStateOf((assistant.maxTokens ?: 1024).toFloat()) }
+    var maxTokens by remember(assistant.id) { mutableFloatStateOf((assistant.maxTokens ?: 1024).toFloat()) }
     var think by remember(assistant.id) { mutableStateOf(assistant.preferThinkMode) }
     var templateId by remember(assistant.id) { mutableStateOf(assistant.templateId) }
     var samplerPresetId by remember(assistant.id) { mutableStateOf(assistant.samplerPresetId) }

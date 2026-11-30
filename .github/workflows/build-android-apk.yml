@@ -150,6 +150,9 @@ jobs:
             :app:compileStandardDebugKotlin \
             :app:assembleOfflineDebug 2>&1 | tee "$RUNNER_TEMP/gradle.log"
 
+      - name: Verify JNI exports match Kotlin declarations
+        run: python3 scripts/verify-jni-exports.py
+
       - name: Show ccache statistics
         if: always()
         run: |

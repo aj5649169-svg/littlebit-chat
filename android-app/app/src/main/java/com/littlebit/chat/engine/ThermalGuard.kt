@@ -1,5 +1,6 @@
 package com.littlebit.chat.engine
 
+import android.annotation.TargetApi
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
@@ -24,6 +25,7 @@ object ThermalGuard {
      * Classifies a reading. `headroom` may be [Float.NaN] (older devices, or
      * `getThermalHeadroom` failing), in which case only the thermal status counts.
      */
+    @TargetApi(Build.VERSION_CODES.Q)
     fun classify(thermalStatus: Int, headroom: Float): Level {
         // 1.0 is the documented THERMAL_STATUS_SEVERE threshold, and 0.95 already
         // means moderate-or-worse on Google's ADPF guidance, so only 1.0 is severe.

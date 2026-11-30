@@ -62,7 +62,7 @@ class InferenceForegroundService : Service() {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
             val existing = manager.activeNotifications.firstOrNull { it.id == ID } ?: return
             runCatching { manager.notify(ID, Notification.Builder.recoverBuilder(context, existing.notification)
-                .setContentText("Generating · %.1f t/s".format(tps)).build()) }
+                .setContentText(String.format(java.util.Locale.US, "Generating · %.1f t/s", tps)).build()) }
         }
 
         /**

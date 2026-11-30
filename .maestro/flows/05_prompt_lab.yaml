@@ -1,0 +1,23 @@
+# 05 — Prompt Lab: reachable from the drawer behind "More tools", and a
+# two-preset comparison must produce measured results. "TTFT" only renders
+# inside a finished LabResultCard, so it is the completion signal. The chat
+# history is untouched by the lab run.
+appId: ${APP_ID}
+---
+- tapOn: "Open menu"
+- assertVisible: "Workspace"
+- assertVisible: "Chats"
+- tapOn: "More tools"
+- tapOn: "Prompt Inspector"
+- assertVisible: "Prompt Inspector"
+- tapOn: "Prompt Lab"
+- assertVisible: "Prompt Lab"
+- assertVisible: "Run A vs B"
+- tapOn: "Run A vs B"
+- extendedWaitUntil:
+    visible: "TTFT"
+    timeout: 300000
+- takeScreenshot: 05-prompt-lab
+# Back to the chat surface for the remaining flows.
+- tapOn: "Back"
+- assertVisible: ".*PINEAPPLE.*"

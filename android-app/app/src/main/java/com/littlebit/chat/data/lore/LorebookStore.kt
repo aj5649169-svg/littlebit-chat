@@ -86,7 +86,7 @@ class LorebookStore(context: Context) {
             stamped
         } catch (t: Throwable) {
             lastError = "Could not save that lorebook: ${t.message ?: t.javaClass.simpleName}"
-            Log.e("LittleBitLore", lastError!!, t)
+            Log.e("LittleBitLore", lastError.orEmpty(), t)
             null
         }
     }
@@ -104,7 +104,7 @@ class LorebookStore(context: Context) {
         val removed = !target.exists() || runCatching { target.delete() }.getOrDefault(false)
         if (!removed) {
             lastError = "Could not delete that lorebook."
-            Log.e("LittleBitLore", lastError!!)
+            Log.e("LittleBitLore", lastError.orEmpty())
             return false
         }
         books.removeAll { it.id == id }
