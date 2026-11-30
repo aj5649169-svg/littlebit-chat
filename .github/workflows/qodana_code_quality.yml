@@ -83,17 +83,13 @@ jobs:
           test -x "${JAVA_HOME}/bin/java"
           rm -rf "$RUNNER_TEMP/jdk17"
           cp -a "$JAVA_HOME" "$RUNNER_TEMP/jdk17"
-          # Dereference cacerts (hostedtoolcache often symlinks to host /etc/ssl/certs/java/cacerts,
-          # which would dangle inside the mounted Qodana container and break Gradle TLS).
-          if [ -L "$RUNNER_TEMP/jdk17/lib/security/cacerts" ] || [ ! -s "$RUNNER_TEMP/jdk17/lib/security/cacerts" ]; then
-            rm -f "$RUNNER_TEMP/jdk17/lib/security/cacerts"
-            if [ -s /etc/ssl/certs/java/cacerts ]; then
-              cp -fL /etc/ssl/certs/java/cacerts "$RUNNER_TEMP/jdk17/lib/security/cacerts"
-            elif [ -s "$JAVA_HOME/lib/security/cacerts" ]; then
-              cp -fL "$JAVA_HOME/lib/security/cacerts" "$RUNNER_TEMP/jdk17/lib/security/cacerts"
-            fi
+          # Resolve symlinked cacerts when present on host; container bootstrap also repairs
+          # from /opt/idea/jbr/lib/security/cacerts if the host symlink target is absent.
+          if [ -L "$RUNNER_TEMP/jdk17/lib/security/cacerts" ] && [ -s "$RUNNER_TEMP/jdk17/lib/security/cacerts" ]; then
+            tmp_cacerts="$RUNNER_TEMP/jdk17/lib/security/cacerts.tmp"
+            cp -fL "$RUNNER_TEMP/jdk17/lib/security/cacerts" "$tmp_cacerts"
+            mv -f "$tmp_cacerts" "$RUNNER_TEMP/jdk17/lib/security/cacerts"
           fi
-          test -s "$RUNNER_TEMP/jdk17/lib/security/cacerts"
           echo "HOST_JDK_17=$RUNNER_TEMP/jdk17" >> "$GITHUB_ENV"
           GRADLE_PIN=8.10
           GRADLE_SHA256=5b9c5eb3f9fc2c94abaea57d90bd78747ca117ddbbf96c859d3741181a12bf2a
@@ -114,7 +110,7 @@ jobs:
         with:
           pr-mode: false
           upload-result: true
-          args: -v ${{ runner.temp }}/vulkan-sdk:/opt/vulkan-sdk -v ${{ env.HOST_JDK_17 }}:/usr/lib/jvm/temurin-17-jdk:ro -e JAVA_HOME=/usr/lib/jvm/temurin-17-jdk -e IDEA_JDK=/opt/idea/jbr -e VULKAN_SDK=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64 -e VULKAN_INCLUDE_DIR=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/include -e VULKAN_GLSLC_EXECUTABLE=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/bin/glslc -e CMAKE_PREFIX_PATH=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64:/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/lib/VulkanLoader -e ANDROID_NDK_HOME=/opt/android-sdk/ndk/${{ env.NDK_VERSION }}
+          args: -v ${{ runner.temp }}/vulkan-sdk:/opt/vulkan-sdk -v ${{ env.HOST_JDK_17 }}:/usr/lib/jvm/temurin-17-jdk -e JAVA_HOME=/usr/lib/jvm/temurin-17-jdk -e IDEA_JDK=/opt/idea/jbr -e VULKAN_SDK=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64 -e VULKAN_INCLUDE_DIR=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/include -e VULKAN_GLSLC_EXECUTABLE=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/bin/glslc -e CMAKE_PREFIX_PATH=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64:/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/lib/VulkanLoader -e ANDROID_NDK_HOME=/opt/android-sdk/ndk/${{ env.NDK_VERSION }}
         env:
           QODANA_TOKEN: ${{ secrets.QODANA_TOKEN_1208363899 }}
           QODANA_ENDPOINT: 'https://qodana.cloud'

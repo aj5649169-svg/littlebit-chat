@@ -36,11 +36,15 @@ bootstrap: |
     *":${JAVA_HOME}/bin:"*) ;;
     *) export PATH="${JAVA_HOME}/bin:${PATH}" ;;
   esac
-  if [ ! -s "${JAVA_HOME}/lib/security/cacerts" ]; then
+  if ! ("${JAVA_HOME}/bin/keytool" -list -keystore "${JAVA_HOME}/lib/security/cacerts" -storepass changeit 2>/dev/null | grep -q 'trustedCertEntry'); then
     for store in /opt/idea/jbr/lib/security/cacerts /etc/ssl/certs/java/cacerts; do
-      if [ -s "$store" ]; then
-        export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Djavax.net.ssl.trustStore=${store}"
-        break
+      if [ -s "$store" ] && ("${JAVA_HOME}/bin/keytool" -list -keystore "$store" -storepass changeit 2>/dev/null | grep -q 'trustedCertEntry'); then
+        if rm -f "${JAVA_HOME}/lib/security/cacerts" 2>/dev/null && cp -fL "$store" "${JAVA_HOME}/lib/security/cacerts" 2>/dev/null; then
+          break
+        else
+          export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Djavax.net.ssl.trustStore=${store}"
+          break
+        fi
       fi
     done
   fi
