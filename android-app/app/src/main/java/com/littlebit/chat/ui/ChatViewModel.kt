@@ -1651,6 +1651,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     } finally { if (!retained) fd.close() }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (!cancelLoad) loadError = "Opening model: ${e.message}"
             } finally {
@@ -1734,6 +1736,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (!cancelLoad) loadError = "Draft disabled: ${e.message}. Main model remains available."
             } finally {
@@ -1976,7 +1980,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         cancelPrewarm()
         loadProgress = 0f
         viewModelScope.launch {
-            engineMutex.withLock { releaseModel(); draftName = null }
+            // llama_free()/llama_model_free() walks multi-GB weights and can
+            // block for hundreds of milliseconds; keep that off Main.
+            engineMutex.withLock {
+                withContext(Dispatchers.IO) { releaseModel() }
+                draftName = null
+            }
             loadProgress = -1f
             modelInfo = null
             modelName = null

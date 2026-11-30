@@ -18,7 +18,7 @@ internal object MiniJson {
      */
     fun parse(text: String): Any? {
         val reader = Reader(text)
-        val value = reader.readValue() ?: return null
+        val value = reader.readValue(DEPTH_ROOT) ?: return null
         reader.skipWhitespace()
         return if (reader.atEnd()) denull(value) else null
     }
@@ -45,6 +45,14 @@ internal object MiniJson {
         return out
     }
 
+    /**
+     * Deepest accepted object/array nesting. Character cards are shallow; a
+     * hostile document with thousands of `[[[[...` levels would otherwise
+     * recurse until the JVM stack overflows, which is a crash, not a parse error.
+     */
+    private const val MAX_DEPTH = 64
+    private const val DEPTH_ROOT = 0
+
     private class Reader(private val text: String) {
         private var index = 0
 
@@ -60,13 +68,14 @@ internal object MiniJson {
          * after consuming the token, so callers tell "absent" from "invalid" by
          * whether the reader advanced.
          */
-        fun readValue(): Any? {
+        fun readValue(depth: Int = DEPTH_ROOT): Any? {
+            if (depth > MAX_DEPTH) return null
             skipWhitespace()
             if (atEnd()) return null
             val before = index
             val value = when (val c = text[index]) {
-                '{' -> readObject()
-                '[' -> readArray()
+                '{' -> readObject(depth)
+                '[' -> readArray(depth)
                 '"' -> readString()
                 't', 'f' -> readBoolean()
                 'n' -> readNull()
@@ -75,7 +84,8 @@ internal object MiniJson {
             return if (value == null && index == before) null else value
         }
 
-        private fun readObject(): Any? {
+        private fun readObject(depth: Int): Any? {
+            if (depth > MAX_DEPTH) return null
             val out = LinkedHashMap<String, Any?>()
             index++
             skipWhitespace()
@@ -91,7 +101,7 @@ internal object MiniJson {
                 if (atEnd() || text[index] != ':') return null
                 index++
                 val before = index
-                val value = readValue()
+                val value = readValue(depth + 1)
                 // A value that consumed nothing means the document ended here.
                 if (value == null && index == before) return null
                 out[key] = value
@@ -109,7 +119,8 @@ internal object MiniJson {
             return null
         }
 
-        private fun readArray(): Any? {
+        private fun readArray(depth: Int): Any? {
+            if (depth > MAX_DEPTH) return null
             val out = ArrayList<Any?>()
             index++
             skipWhitespace()
@@ -119,7 +130,7 @@ internal object MiniJson {
             }
             while (index < text.length) {
                 val before = index
-                val value = readValue()
+                val value = readValue(depth + 1)
                 if (value == null && index == before) return null
                 out.add(value)
                 skipWhitespace()

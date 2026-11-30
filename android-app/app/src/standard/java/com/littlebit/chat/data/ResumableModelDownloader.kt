@@ -133,6 +133,7 @@ class ResumableModelDownloader(private val modelsDir: File) {
                 publish(target, destination.length(), destination.length(), 0L, State.COMPLETE, "Ready")
                 return
             }
+            var retries = 0
             while (true) {
                 if (cancelRequested) return
                 val existing = if (part.isFile) part.length() else 0L
@@ -187,7 +188,12 @@ class ResumableModelDownloader(private val modelsDir: File) {
                 if (pauseRequested) return
                 val onDisk = if (part.isFile) part.length() else 0L
                 if (totalBytes > 0L && onDisk < totalBytes) {
-                    // The server closed early: continue from what is on disk.
+                    // The server closed early: continue from what is on disk,
+                    // but never loop forever on a server that keeps truncating.
+                    retries++
+                    if (retries > MAX_RETRIES) {
+                        throw IOException("Download kept ending early; giving up after $MAX_RETRIES retries.")
+                    }
                     continue
                 }
                 if (!part.renameTo(destination)) {
@@ -244,5 +250,6 @@ class ResumableModelDownloader(private val modelsDir: File) {
         const val PROGRESS_INTERVAL_MS = 500L
         const val CONNECT_TIMEOUT_MS = 15_000
         const val READ_TIMEOUT_MS = 30_000
+        const val MAX_RETRIES = 3
     }
 }

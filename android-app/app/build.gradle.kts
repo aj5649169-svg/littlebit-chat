@@ -157,7 +157,10 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.mockito:mockito-core:5.14.2")
     implementation(project(":image-runtime"))
-    add("standardImplementation", "org.jsoup:jsoup:1.18.3")
+    // 1.23.2 is the first release patched for CVE-2026-75140 (XmlTreeBuilder
+    // namespace-map memory exhaustion) and includes the CVE-2026-71497 Cleaner
+    // fix from 1.23.1. The standard flavor only parses search-result HTML.
+    add("standardImplementation", "org.jsoup:jsoup:1.23.2")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")

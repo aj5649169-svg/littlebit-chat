@@ -105,7 +105,7 @@ class CharacterStore(context: Context) {
         if (bytes.isEmpty()) return CharacterJson.Result.Failure("That file is empty.")
         if (bytes.size > CharacterJson.MAX_DECODED_CHARS) {
             return CharacterJson.Result.Failure(
-                "Card is ${bytes.size / (1024 * 1024)} MB, above the 2 MB limit.",
+                "Card file is ${formatMegabytes(bytes.size)}, above the 2 MB limit.",
             )
         }
         val text = if (PngTextChunk.isPng(bytes)) {
@@ -118,6 +118,14 @@ class CharacterStore(context: Context) {
             String(bytes, Charsets.UTF_8)
         }
         if (text.isBlank()) return CharacterJson.Result.Failure("That file is empty.")
+        // A PNG's text chunk or a UTF-8 document can decode to far more
+        // characters than its byte size suggested; bound the decoded string
+        // before MiniJson builds the full object graph.
+        if (text.length > CharacterJson.MAX_DECODED_CHARS) {
+            return CharacterJson.Result.Failure(
+                "Card text is ${formatMegabytes(text.length.toLong())}, above the 2 MB limit.",
+            )
+        }
         // A partial parse is refused, so a truncated import can never overwrite a
         // stored card with missing fields.
         val parsed = runCatching { CharacterJson.parse(text) }
@@ -138,6 +146,9 @@ class CharacterStore(context: Context) {
     }
 
     private fun fileFor(id: String): String = sanitizeId(id) + ".json"
+
+    private fun formatMegabytes(size: Long): String =
+        String.format(java.util.Locale.US, "%.1f MB", size / (1024.0 * 1024.0))
 
     companion object {
         /** Id safe for a filename: non-alphanumerics collapse to `_`. */

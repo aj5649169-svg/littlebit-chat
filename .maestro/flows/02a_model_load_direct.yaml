@@ -1,0 +1,28 @@
+# 02a — Load a checksum-verified GGUF that was pushed straight into
+# files/models over ADB (emulator/`adb root` path — see run-local.sh).
+# "My Local Models" scans filesDir/models, so the model must already be
+# staged; this flow fails rather than skips if it is not listed.
+appId: ${APP_ID}
+---
+- launchApp:
+    appId: ${APP_ID}
+    clearState: false
+- assertVisible: "Load a GGUF model to start chatting privately on this device."
+- tapOn: "Open Model Hub"
+- assertVisible: "Model Hub"
+- scrollUntilVisible:
+    element:
+      text: "My Local Models"
+    direction: DOWN
+- assertVisible: ${MODEL_NAME}
+- tapOn:
+    text: "Load"
+    index: 0
+# LoadedModelCard appears once the engine holds the weights in memory.
+- extendedWaitUntil:
+    visible: "Active in memory"
+    timeout: 180000
+- assertVisible: "Unload"
+# Composer switches from the unloaded placeholder to the ready one.
+- assertVisible: "Message"
+- takeScreenshot: 02-model-loaded

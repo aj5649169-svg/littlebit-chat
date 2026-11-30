@@ -90,6 +90,7 @@ import com.littlebit.chat.ui.theme.CrispShapes
 import com.littlebit.chat.ui.theme.LocalReduceMotion
 import com.littlebit.chat.ui.theme.ObsidianAmber
 import java.io.File
+import com.littlebit.chat.util.catchingCancellation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -117,7 +118,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             val index = st.slot
-            runCatching { withContext(Dispatchers.IO) { inspectWeight(resolver, uri) } }
+            catchingCancellation { withContext(Dispatchers.IO) { inspectWeight(resolver, uri) } }
                 .onSuccess { weight ->
                     error = ""
                     val existing = withContext(Dispatchers.IO) {
@@ -139,7 +140,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
     }
     val photoPick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
-            runCatching { withContext(Dispatchers.IO) { photo(resolver, uri) } }
+            catchingCancellation { withContext(Dispatchers.IO) { photo(resolver, uri) } }
                 .onSuccess {
                     st.source = it
                     st.strokes.clear()
@@ -151,7 +152,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
     }
     val taesdPick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
-            runCatching {
+            catchingCancellation {
                 withContext(Dispatchers.IO) {
                     val name = resolver.query(
                         uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null, null,
@@ -178,7 +179,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
     val saveAs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
         val image = vm.studioResult
         if (uri != null && image != null) scope.launch {
-            runCatching {
+            catchingCancellation {
                 withContext(Dispatchers.IO) {
                     requireNotNull(resolver.openOutputStream(uri)).use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
                 }
@@ -220,7 +221,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                         staging = true
                         stageProgress = 0f
                         scope.launch {
-                            runCatching {
+                            catchingCancellation {
                                 withContext(Dispatchers.IO) {
                                     ImageModelStaging.stage(
                                         context = context,

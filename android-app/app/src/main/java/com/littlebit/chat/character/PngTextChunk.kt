@@ -40,7 +40,8 @@ object PngTextChunk {
             val length = readInt(bytes, at)
             val type = readInt(bytes, at + 4)
             val dataStart = at + 8
-            if (length < 0 || dataStart + length + 4 > bytes.size) return null
+            val end = chunkEnd(dataStart, length, bytes.size)
+            if (end < 0) return null
             val data = bytes.copyOfRange(dataStart, dataStart + length)
             if (type == TEXT) {
                 val separator = data.indexOf(0)
@@ -52,7 +53,7 @@ object PngTextChunk {
                 }
             }
             if (type == IEND) return null
-            at = dataStart + length + 4
+            at = end
         }
         return null
     }
@@ -66,7 +67,8 @@ object PngTextChunk {
             val length = readInt(bytes, at)
             val type = readInt(bytes, at + 4)
             val dataStart = at + 8
-            if (length < 0 || dataStart + length + 4 > bytes.size) break
+            val end = chunkEnd(dataStart, length, bytes.size)
+            if (end < 0) break
             if (type == TEXT) {
                 val data = bytes.copyOfRange(dataStart, dataStart + length)
                 val separator = data.indexOf(0)
@@ -77,7 +79,7 @@ object PngTextChunk {
                 }
             }
             if (type == IEND) break
-            at = dataStart + length + 4
+            at = end
         }
         return out
     }
@@ -98,8 +100,9 @@ object PngTextChunk {
             val length = readInt(bytes, at)
             val type = readInt(bytes, at + 4)
             val dataStart = at + 8
-            if (length < 0 || dataStart + length + 4 > bytes.size) break
-            val whole = bytes.copyOfRange(at, dataStart + length + 4)
+            val end = chunkEnd(dataStart, length, bytes.size)
+            if (end < 0) break
+            val whole = bytes.copyOfRange(at, end)
             if (type == TEXT) {
                 val data = bytes.copyOfRange(dataStart, dataStart + length)
                 val separator = data.indexOf(0)
@@ -110,7 +113,7 @@ object PngTextChunk {
                         chunks.add(chunk)
                         inserted = true
                     }
-                    at = dataStart + length + 4
+                    at = end
                     continue
                 }
             }
@@ -119,7 +122,7 @@ object PngTextChunk {
                 inserted = true
             }
             chunks.add(whole)
-            at = dataStart + length + 4
+            at = end
             if (type == IEND) break
         }
         if (!inserted) chunks.add(chunk)
@@ -162,6 +165,9 @@ object PngTextChunk {
     }
 
     private fun chunk(type: Int, data: ByteArray): ByteArray {
+        // Length + type + data + CRC must fit the Int header field and the
+        // backing array; the PNG format itself caps a chunk at 2^31-1 bytes.
+        require(data.size <= Int.MAX_VALUE - 12) { "Chunk too large" }
         val out = ByteArrayOutputStream(8 + data.size + 4)
         out.write(intBytes(data.size))
         out.write(intBytes(type))
@@ -186,10 +192,23 @@ object PngTextChunk {
             ((bytes[at + 2].toInt() and 0xFF) shl 8) or
             (bytes[at + 3].toInt() and 0xFF)
 
+    /**
+     * End offset of a chunk (data start + declared length + CRC), or -1 when
+     * the header would read past [size]. The sum is computed in Long: a corrupt
+     * header can declare `Int.MAX_VALUE`, and `dataStart + length + 4` would
+     * wrap to a negative Int and slip through a plain Int bounds check.
+     */
+    private fun chunkEnd(dataStart: Int, length: Int, size: Int): Int {
+        if (length < 0) return -1
+        val end = dataStart.toLong() + length.toLong() + 4L
+        return if (end <= size.toLong()) end.toInt() else -1
+    }
+
     private fun concat(parts: List<ByteArray>): ByteArray {
-        var size = 0
+        var size = 0L
         for (part in parts) size += part.size
-        val out = ByteArray(size)
+        require(size <= Int.MAX_VALUE.toLong()) { "Card image too large" }
+        val out = ByteArray(size.toInt())
         var at = 0
         for (part in parts) {
             part.copyInto(out, at)
