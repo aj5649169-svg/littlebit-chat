@@ -5,7 +5,7 @@ package com.littlebit.chat.engine
  *
  * Android only exposes a picked document through a `ParcelFileDescriptor`, and
  * a provider may not allow the file to be re-opened by path. Both llama.cpp
- * (patched) and stable-diffusion.cpp therefore accept `/proc/self/fd/<N>` and
+ * (patched) and the MNN image engine therefore accept `/proc/self/fd/<N>` and
  * duplicate the descriptor instead of calling `fopen()` on the path. The
  * descriptor has to stay open for as long as the engine uses the model.
  */

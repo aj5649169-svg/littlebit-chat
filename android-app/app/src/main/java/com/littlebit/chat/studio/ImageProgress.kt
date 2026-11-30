@@ -36,7 +36,7 @@ object ImageProgress {
     /** VAE tiling emits tile indices, never the sampler's requested steps. */
     const val MAX_VAE_TILES = 256
 
-    /** Shown once `new_sd_ctx` finished and the text encoder starts. */
+    /** Shown once `MNN module load` finished and the text encoder starts. */
     const val ENCODING_LABEL = "Encoding prompt…"
 
     /** Safe accessor for `SdNative.progress()`; tolerates short/absent arrays. */
@@ -73,7 +73,7 @@ object ImageProgress {
     }
 
     /**
-     * Steps actually executed by stable-diffusion.cpp for this request.
+     * Steps actually executed by the MNN image engine for this request.
      *
      * Text-to-image runs every requested step. An img2img/inpainting request
      * starts at `steps * strength`, so its sampler callback has a smaller
@@ -278,7 +278,7 @@ object ImageProgress {
             }
             // PHASE_LOADING.
             if (weightsFinished(current.step, current.total)) {
-                // new_sd_ctx finished loading the checkpoint.
+                // MNN module load finished loading the checkpoint.
                 weightsLoaded = true
                 maxFraction = maxOf(maxFraction, 0.32f)
                 return (stepLabel ?: ENCODING_LABEL) to maxFraction

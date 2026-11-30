@@ -116,9 +116,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * Image Studio's own single thread (IMG-00).
      *
      * The render used to run on [inference] and hold [engineMutex], so a
-     * stable-diffusion.cpp step that never returned also silenced Send, model
+     * the MNN image engine step that never returned also silenced Send, model
      * loads and unloads — the same "nothing happens" class of bug STAB-00
-     * removed. llama.cpp and stable-diffusion.cpp share no native state, so the
+     * removed. llama.cpp and the MNN image engine share no native state, so the
      * two engines run on separate threads. One render is in flight at a time
      * (`studioBusy` plus `studioStuck`), so the SD engine is never entered twice.
      */
@@ -417,8 +417,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * True while a cancelled render's native call has still not returned.
      *
      * IMG-00: after the bounded watchdog releases the UI the blocking native call
-     * may still be inside `sd_ctx`. A new render is refused while this is set so
-     * two stable-diffusion.cpp operations can never overlap; the flag clears when
+     * may still be inside `native image session`. A new render is refused while this is set so
+     * two the MNN image engine operations can never overlap; the flag clears when
      * the abandoned call finally exits.
      */
     var studioStuck by mutableStateOf(false)
@@ -478,7 +478,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Cancels an in-flight image generation. The native render is a blocking
-     * call, so cancellation is signalled through stable-diffusion.cpp's abort
+     * call, so cancellation is signalled through the MNN image engine's abort
      * flag (`SdNative.cancel()`) instead of coroutine cancellation.
      */
     fun cancelImage() {
@@ -488,7 +488,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         imageCancelRequestedAt = android.os.SystemClock.elapsedRealtime()
         Diagnostics.record(imageOperation, "CANCEL_REQUESTED", "label=${studioState.progress}")
         // The native call is blocking: this flag makes it return, and its exit
-        // path frees the cached `sd_ctx` and releases the shared engine lock.
+        // path frees the cached `native image session` and releases the shared engine lock.
         // `studioBusy` clears in renderImage's finally, so Model Hub is never
         // left looking at a chat that is still "busy".
         runCatching { com.littlebit.chat.studio.SdNative.cancel() }
@@ -510,7 +510,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             studioState.progressFraction = 0f
             studioBusy = false
             // The native call never answered: refuse a second render instead of
-            // overlapping two `sd_ctx` operations, and drop whatever it returns.
+            // overlapping two `native image session` operations, and drop whatever it returns.
             studioStuck = true
             imageRun++
             studioNote = "The image engine did not answer Cancel. Chat still works; " +
@@ -534,7 +534,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Cancels a running/stalled Image Studio render and frees the cached native
-     * `sd_ctx` before the chat engine needs the RAM.
+     * `native image session` before the chat engine needs the RAM.
      *
      * A native render is a blocking call that owns the shared engine lock, so
      * the join is bounded: once it returns, both the lock and its context are
@@ -568,7 +568,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Frees the cached stable-diffusion.cpp context immediately when no render
+     * Frees the cached the MNN image engine context immediately when no render
      * owns it, and signals cancel when one does. No staged file is touched.
      */
     private fun freeImageEngine() {
@@ -610,7 +610,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         studioState.profile = ""
         imageCancelRequestedAt = 0L
         imageCancelAckAt = 0L
-        // stable-diffusion.cpp and llama.cpp cannot share the device's RAM on a
+        // the MNN image engine and llama.cpp cannot share the device's RAM on a
         // phone, so the chat model is unloaded first. `settings.lastModelPath`
         // is deliberately left intact for a one-tap reload when Chat reopens.
         val ramNote = if (engine.isLoaded) "Freed chat model RAM — generating…" else null
@@ -1767,7 +1767,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         // Free the image engine first: the RAM estimate below must not count a
-        // cached `sd_ctx` that this load is about to replace.
+        // cached `native image session` that this load is about to replace.
         freeImageEngine()
         guardRam(file.length(), file.name) { startLocalLoad(file) }
     }

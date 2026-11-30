@@ -2,7 +2,6 @@
 	path = third_party/llama.cpp
 	url = https://github.com/ggml-org/llama.cpp.git
 	shallow = true
-[submodule "third_party/stable-diffusion.cpp"]
-	path = third_party/stable-diffusion.cpp
-	url = https://github.com/leejet/stable-diffusion.cpp.git
-	shallow = true
+[submodule "third_party/MNN"]
+	path = third_party/MNN
+	url = https://github.com/alibaba/MNN.git

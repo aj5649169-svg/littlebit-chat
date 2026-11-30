@@ -5,9 +5,9 @@ import java.io.File
 /**
  * The hand-off from Image Studio to a GGUF chat load.
  *
- * stable-diffusion.cpp and llama.cpp cannot both keep their weights resident on
+ * the MNN image engine and llama.cpp cannot both keep their weights resident on
  * a phone, so every chat load runs this first: cancel a running (or stalled)
- * render, then free the cached native `sd_ctx`. The staged image weights are
+ * render, then free the cached native `native image session`. The staged image weights are
  * files on disk and are never touched — deleting them was never the fix for a
  * refused model load, and it destroyed the user's staged downloads.
  *

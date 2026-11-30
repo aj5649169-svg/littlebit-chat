@@ -73,7 +73,7 @@ internal object SdNative {
         nativeCancel()
     }
 
-    /** Last native SD_LOG_ERROR message, or an empty string. */
+    /** Last native MNN error message, or an empty string. */
     fun lastError(): String {
         if (state != State.LOADED) return failure.orEmpty()
         return nativeLastError()
@@ -85,7 +85,7 @@ internal object SdNative {
         nativeUnload()
     }
 
-    /** True while a native render still owns an `sd_ctx`. */
+    /** True while a native render still owns an `native image session`. */
     fun rendering(): Boolean {
         if (state != State.LOADED) return false
         return nativeRendering()
@@ -109,6 +109,12 @@ internal object SdNative {
         return runCatching { nativeProfile() }.getOrDefault("unknown")
     }
 
+    /** Backend selection: "auto", "cpu" or "gpu". */
+    fun setBackend(value: String) {
+        ensureLoaded()
+        nativeSetBackend(value)
+    }
+
     fun render(
         files: Array<String>,
         prompt: String,
@@ -121,12 +127,11 @@ internal object SdNative {
         turbo: Boolean,
         photo: ByteArray?,
         mask: ByteArray?,
-        taesdPath: String?,
     ): ByteArray {
         ensureLoaded()
         return nativeRender(
             files, prompt, negative, width, height, steps, strength, seed, turbo,
-            photo, mask, taesdPath,
+            photo, mask,
         )
     }
 
@@ -140,6 +145,7 @@ internal object SdNative {
     private external fun nativeBackend(): String
     private external fun nativeBackendPlan(): String
     private external fun nativeProfile(): String
+    private external fun nativeSetBackend(value: String)
     private external fun nativeRender(
         files: Array<String>,
         prompt: String,
@@ -152,6 +158,5 @@ internal object SdNative {
         turbo: Boolean,
         photo: ByteArray?,
         mask: ByteArray?,
-        taesdPath: String?,
     ): ByteArray
 }
