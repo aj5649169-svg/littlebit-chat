@@ -175,6 +175,17 @@ jobs:
             android-app/app/build/reports/lint-results-*.txt
           if-no-files-found: error
 
+      # The job log is dominated by runner/action output, so the Gradle failure
+      # that precedes the missing reports is not readable from it. Publish the
+      # captured log on its own; it is a few KB.
+      - name: Upload lint Gradle log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lint-gradle-log
+          path: ${{ runner.temp }}/lint.log
+          if-no-files-found: ignore
+
       - name: Summarize lint failure
         if: failure()
         run: |

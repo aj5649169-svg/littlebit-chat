@@ -2703,7 +2703,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Throwable) {
                 // A refused or failed summary must never break the chat, but it
-                // must be visible.
+                // must be visible: the banner names the failure, the trace keeps
+                // the reason.
+                Diagnostics.record("chat", "COMPACTION_FAILED", EngineInitState.readable(e).take(160))
                 ui { chatError = COMPACTION_FAILED }
             } finally {
                 ui {
