@@ -56,7 +56,7 @@ jobs:
 
       - name: Run detekt
         run: |
-          set -euo pipefail
+          set -uo pipefail
           mkdir -p reports
           java -jar "$HOME/.cache/detekt/detekt-cli-1.23.8-all.jar" \
             --config config/detekt/detekt.yml \
@@ -64,7 +64,18 @@ jobs:
             --report "xml:reports/detekt.xml" \
             --report "html:reports/detekt.html" \
             --report "sarif:reports/detekt.sarif" \
-            --jvm-target 17
+            --jvm-target 17 > detekt.log 2>&1
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            python3 - detekt.log <<'PY'
+          import sys, urllib.parse
+          lines = [l for l in open(sys.argv[1], errors="replace").read().splitlines() if l.strip()]
+          for n, line in enumerate(lines[:10]):
+              print("::error title=detekt %d::" % (n + 1)
+                    + urllib.parse.quote(line.strip()[:350], safe=" ,.:;-_()[]{}<>='\"|&%#@!?*+$`/"))
+          PY
+          fi
+          exit "$status"
 
       - name: Upload detekt report
         if: always()
@@ -140,16 +151,16 @@ jobs:
             :app:lintStandardDebug > "$RUNNER_TEMP/lint.log" 2>&1
           status=$?
           if [ "$status" -ne 0 ]; then
-            # A single 4 KB annotation over the log tail is what kept the real
-            # error hidden behind pages of compiler warnings. Emit the lines
-            # around the last FAILURE block as annotations instead.
+            # A single oversized annotation is dropped, which is how the real
+            # error stayed hidden. Emit short per-line annotations instead.
             python3 - "$RUNNER_TEMP/lint.log" <<'PY'
           import sys, urllib.parse
-          lines = open(sys.argv[1], errors="replace").read().splitlines()
+          lines = [l for l in open(sys.argv[1], errors="replace").read().splitlines() if l.strip()]
           marks = [i for i, l in enumerate(lines) if l.startswith("FAILURE:")]
-          start = marks[-1] if marks else max(0, len(lines) - 40)
-          chunk = "\n".join(l.rstrip() for l in lines[start:start + 25])[:3900]
-          print("::error title=Lint failure::" + urllib.parse.quote(chunk, safe=" ,.:;-_()[]{}<>='\"|&%#@!?*+$`/"))
+          start = marks[-1] if marks else max(0, len(lines) - 12)
+          for n, line in enumerate(lines[start:start + 10]):
+              print("::error title=lint %d::" % (n + 1)
+                    + urllib.parse.quote(line.strip()[:350], safe=" ,.:;-_()[]{}<>='\"|&%#@!?*+$`/"))
           PY
           fi
           exit "$status"
