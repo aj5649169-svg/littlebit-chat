@@ -123,6 +123,14 @@ jobs:
           fi
           echo "SDK components installed."
 
+      # AGP configures the native CMake project of :image-runtime for the
+      # release variant as part of lint, so the host package the C++ build
+      # needs must be present here too, exactly as in build-android-apk.yml.
+      - name: Install native configure prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y spirv-headers
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
