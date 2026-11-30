@@ -10,10 +10,10 @@
 
 ---
 
-## Interface Showcase (`v1.4.0`)
+## Interface Showcase (`v2.0.0`)
 
 <p align="center">
-  <img src="docs/screenshots/v1.4.0-interface.png" alt="LittleBit Chat v1.4.0 Obsidian-Amber Interface" width="320" />
+  <img src="docs/screenshots/v2.0.0-interface.png" alt="LittleBit Chat v1.4.0 Obsidian-Amber Interface" width="320" />
 </p>
 
 <!-- Replace docs/screenshots/v1.4.0-interface.png with your v1.4.0 phone screenshot. -->
