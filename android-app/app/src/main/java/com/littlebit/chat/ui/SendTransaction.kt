@@ -19,6 +19,8 @@ enum class SendStage {
     WAITING_FOR_ENGINE,
     FORMATTING,
     GENERATING,
+    /** REG-01: the native call returned; commit/store work is still finishing. */
+    FINALIZING,
     COMPLETED,
     CANCELLED,
     FAILED;
@@ -35,6 +37,7 @@ enum class SendStage {
             WAITING_FOR_ENGINE -> "Waiting for the engine"
             FORMATTING -> "Assembling the prompt"
             GENERATING -> "Generating"
+            FINALIZING -> "Finalizing"
             COMPLETED -> "Completed"
             CANCELLED -> "Cancelled"
             FAILED -> "Failed"

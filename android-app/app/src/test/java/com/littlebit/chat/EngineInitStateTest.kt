@@ -34,18 +34,20 @@ class EngineInitStateTest {
     }
 
     @Test
-    fun `a wrapper without a cause names the library instead of a class`() {
+    fun `a wrapper without a cause is an initialization failure not a missing library`() {
         val message = EngineInitState.describe(ExceptionInInitializerError())
-        assertEquals("${EngineInitState.PREFIX}: ${EngineInitState.MISSING_LIBRARY}", message)
+        assertEquals("${EngineInitState.PREFIX}: ${EngineInitState.INITIALIZATION_FAILED}", message)
+        assertFalse(message.contains(EngineInitState.MISSING_LIBRARY))
     }
 
     @Test
-    fun `no class def found never leaks the class name`() {
+    fun `no class def found never leaks the class name or blames the library`() {
         val message = EngineInitState.describe(
             NoClassDefFoundError("Could not initialize class com.littlebit.chat.engine.LlamaJni"),
         )
-        assertEquals("${EngineInitState.PREFIX}: ${EngineInitState.MISSING_LIBRARY}", message)
+        assertEquals("${EngineInitState.PREFIX}: ${EngineInitState.INITIALIZATION_FAILED}", message)
         assertFalse(message.contains("LlamaJni"))
+        assertFalse(message.contains(EngineInitState.MISSING_LIBRARY))
     }
 
     @Test
@@ -94,7 +96,7 @@ class EngineInitStateTest {
     fun `readable keeps an ordinary message and explains an init wrapper`() {
         assertEquals("No model loaded", EngineInitState.readable(IllegalStateException("No model loaded")))
         assertEquals(
-            "${EngineInitState.PREFIX}: ${EngineInitState.MISSING_LIBRARY}",
+            "${EngineInitState.PREFIX}: ${EngineInitState.INITIALIZATION_FAILED}",
             EngineInitState.readable(ExceptionInInitializerError()),
         )
         // A message-less throwable still gets a line rather than a blank banner.

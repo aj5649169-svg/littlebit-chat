@@ -1,6 +1,7 @@
 package com.littlebit.chat
 
 import com.littlebit.chat.data.DiagnosticTrace
+import com.littlebit.chat.data.Diagnostics
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -63,6 +64,16 @@ class DiagnosticsTest {
         assertEquals(0, trace.size())
         val next = trace.add(0, 0, "chat-2", "tap")
         assertEquals(1L, next.sequence)
+    }
+
+    @Test
+    fun `failure labels carry the type and an app line but never the message`() {
+        val failure = IllegalStateException("prompt=secret /data/user/0/private")
+        val label = Diagnostics.describeFailure(failure)
+        assertTrue(label.startsWith("IllegalStateException"))
+        assertTrue(label.contains("DiagnosticsTest.kt"))
+        assertFalse(label.contains("secret"))
+        assertFalse(label.contains("/data/user"))
     }
 
     @Test

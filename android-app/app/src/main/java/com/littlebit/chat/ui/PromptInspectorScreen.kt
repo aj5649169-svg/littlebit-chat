@@ -309,7 +309,11 @@ private fun PromptLabPanel(vm: ChatViewModel) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 TonalPillButton(
-                    text = if (vm.labRunning) "Running…" else "Run A vs B",
+                    text = when {
+                        vm.labStage == "Cancelling…" -> "Cancelling…"
+                        vm.labRunning -> "Running ${vm.labStage.ifBlank { "A" }}…"
+                        else -> "Run A vs B"
+                    },
                     primary = true,
                     enabled = !vm.labRunning,
                     onClick = { vm.runPromptLab(prompt, presetA, presetB) },
@@ -322,6 +326,15 @@ private fun PromptLabPanel(vm: ChatViewModel) {
                     )
                 }
             }
+            // REG-04: refusals and failures belong to the lab, not to the chat
+            // banner, and name the owner that is actually in the way.
+            vm.labError?.let { error ->
+                Text(
+                    error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             if (vm.labRunning) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -329,7 +342,11 @@ private fun PromptLabPanel(vm: ChatViewModel) {
                 ) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     Text(
-                        "Running A, then B…",
+                        if (vm.labStage == "Cancelling…") {
+                            "Cancelling — waiting for the native call to return…"
+                        } else {
+                            "Running ${vm.labStage.ifBlank { "A" }}, then B…"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

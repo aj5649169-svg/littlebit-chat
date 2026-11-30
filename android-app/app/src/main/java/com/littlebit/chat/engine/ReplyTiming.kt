@@ -31,6 +31,16 @@ data class ReplyTiming(val promptTokens: Int, val promptMs: Double, val tokens: 
         return listOfNotNull(ttft, rate, ram).joinToString(" · ")
     }
 
+    /**
+     * Resident memory only, for the row under [caption].
+     *
+     * REG-03: the caption already prints TTFT and t/s, so repeating them in a
+     * second HUD row was the duplicated telemetry from the device screenshot.
+     * This keeps that row for the one value the caption cannot carry.
+     */
+    fun residentText(): String =
+        if (residentBytes > 0) String.format(Locale.ROOT, "%.1f GB RAM", residentBytes / 1_000_000_000.0) else ""
+
     fun caption(mode: String): String {
         // TTFT sits next to the rate so a slow first token is visible without
         // opening the telemetry sheet. Hidden when the engine reported no TTFT.

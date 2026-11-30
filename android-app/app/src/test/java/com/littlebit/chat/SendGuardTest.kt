@@ -83,6 +83,7 @@ class SendGuardTest {
             SendGuard.Gate.IMAGE_STUDIO to loadedDraft().copy(studioBusy = true),
             SendGuard.Gate.LOADING to loadedDraft().copy(loading = true),
             SendGuard.Gate.RAM_DIALOG to loadedDraft().copy(ramDialog = true),
+            SendGuard.Gate.PROMPT_LAB to loadedDraft().copy(promptLab = true),
         )
         for ((gate, snapshot) in busy) {
             val decision = SendGuard.decide(snapshot)
@@ -131,6 +132,7 @@ class SendGuardTest {
             SendGuard.benchmarkBlocker(hasModel = true, hasPath = true, studioBusy = true),
             SendGuard.benchmarkBlocker(hasModel = true, hasPath = true, loading = true),
             SendGuard.benchmarkBlocker(hasModel = true, hasPath = true, ramDialog = true),
+            SendGuard.benchmarkBlocker(hasModel = true, hasPath = true, promptLab = true),
         )
         blockers.forEach { assertTrue(it.orEmpty().isNotBlank()) }
     }

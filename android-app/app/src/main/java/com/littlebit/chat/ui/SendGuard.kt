@@ -29,6 +29,9 @@ object SendGuard {
         SUMMARIZING,
         BENCHMARKING,
         IMAGE_STUDIO,
+
+        /** REG-04: an A/B run owns the shared native engine. */
+        PROMPT_LAB,
     }
 
     /**
@@ -49,6 +52,8 @@ object SendGuard {
         val studioBusy: Boolean = false,
         val loading: Boolean = false,
         val ramDialog: Boolean = false,
+        /** REG-04: the Prompt Lab holds the engine until its native call returns. */
+        val promptLab: Boolean = false,
     )
 
     data class Decision(val gate: Gate, val message: String? = null) {
@@ -83,6 +88,12 @@ object SendGuard {
             return Decision(
                 Gate.IMAGE_STUDIO,
                 "Image Studio is still rendering. Cancel or finish it there, then send.",
+            )
+        }
+        if (snapshot.promptLab) {
+            return Decision(
+                Gate.PROMPT_LAB,
+                "The Prompt Lab is running. Cancel it there, then send.",
             )
         }
         if (snapshot.loading) {
@@ -124,6 +135,7 @@ object SendGuard {
         studioBusy: Boolean = false,
         loading: Boolean = false,
         ramDialog: Boolean = false,
+        promptLab: Boolean = false,
     ): String? = when {
         !hasModel -> "Load a model before running a benchmark."
         !hasPath -> "This model has no reusable file path. Reload it from Model Hub, then benchmark."
@@ -131,6 +143,7 @@ object SendGuard {
         summarizing -> "Older turns are folding into memory. Cancel it from the summary row, then benchmark."
         benchmarking -> "A benchmark is already running."
         studioBusy -> "Image Studio is still rendering. Finish or cancel it, then benchmark."
+        promptLab -> "The Prompt Lab is running. Cancel it there, then benchmark."
         loading -> "A model is still loading. Wait for it to finish, then benchmark."
         ramDialog -> "The RAM warning is open. Choose how to load the model, then benchmark."
         else -> null

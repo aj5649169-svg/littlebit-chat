@@ -1646,7 +1646,9 @@ private fun Telemetry(vm: ChatViewModel, timing: ReplyTiming, backend: String) {
         text = timing.caption(vm.settings.captionMode),
         onClick = { details = true },
     )
-    val hud = timing.hudText()
+    // REG-03: the caption above already carries TTFT and t/s. This row only
+    // adds resident memory, so speed and TTFT are never printed twice.
+    val hud = timing.residentText()
     if (hud.isNotEmpty()) {
         Text(
             text = hud,

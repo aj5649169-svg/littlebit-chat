@@ -22,6 +22,16 @@ object EngineInitState {
     /** Fallback when the failure carries no message of its own. */
     const val MISSING_LIBRARY = "libllama_jni.so could not be loaded on this device."
 
+    /**
+     * REG-06: a Kotlin/`init` failure is not a missing `.so`.
+     *
+     * `ExceptionInInitializerError` and `NoClassDefFoundError` also wrap a
+     * failed `System.loadLibrary`, but only after [unwrap] followed the cause.
+     * When there is no cause left, the initializer itself failed and the banner
+     * must not send the user looking for a native library that is present.
+     */
+    const val INITIALIZATION_FAILED = "the native bridge failed to initialize."
+
     private const val SECURITY = "This build is not allowed to load the native engine."
     private const val MEMORY = "Not enough memory to start the native engine."
     private const val MAX_REASON = 180
@@ -58,10 +68,14 @@ object EngineInitState {
         val root = unwrap(error)
         val detail = root.message?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_REASON)
         val reason = when (root) {
-            // The wrapper's own message names a class; the missing library is
-            // what the user can act on.
-            is ExceptionInInitializerError, is NoClassDefFoundError -> MISSING_LIBRARY
-            is LinkageError -> detail ?: MISSING_LIBRARY
+            // A genuine loader failure keeps the dlopen text, which names the
+            // library and the reason the linker refused it.
+            is UnsatisfiedLinkError -> detail ?: MISSING_LIBRARY
+            // The wrapper's own message names a class and its cause is gone:
+            // the Kotlin side failed to construct the bridge. This is not
+            // evidence that the .so is missing.
+            is ExceptionInInitializerError, is NoClassDefFoundError -> INITIALIZATION_FAILED
+            is LinkageError -> detail ?: INITIALIZATION_FAILED
             is SecurityException -> detail ?: SECURITY
             is OutOfMemoryError -> MEMORY
             else -> detail ?: root.javaClass.name.substringAfterLast('.')

@@ -112,7 +112,13 @@ object ImageProgress {
     fun weightsFinished(step: Int, total: Int): Boolean = total > 0 && step >= total
 
     fun samplingLabel(step: Int, total: Int, requested: Int): String {
-        val denom = if (requested > 0) requested else total
+        // REG-05: the native callback's total is the authoritative number of
+        // steps it is running. An img2img/inpainting run reports its own
+        // floor(steps * strength), which can differ from our estimate by one;
+        // a 2-step 0.75-strength request really samples 2 steps while the
+        // estimate says 1. Prefer the callback and keep `requested` only as a
+        // fallback for an empty denominator.
+        val denom = if (total in 1..MAX_SAMPLING_STEPS) total else requested
         if (denom <= 0) return "Sampling…"
         return "Step ${step.coerceIn(1, denom)} / $denom"
     }
@@ -259,7 +265,10 @@ object ImageProgress {
                     return (stepLabel ?: ENCODING_LABEL) to maxFraction
                 }
                 weightsLoaded = true
-                val denom = (if (current.requested > 0) current.requested else current.total).coerceAtLeast(1)
+                // Same authority as samplingLabel(): the callback denominator,
+                // not our estimate, drives both the text and the bar.
+                val denom = (if (current.total in 1..MAX_SAMPLING_STEPS) current.total else current.requested)
+                    .coerceAtLeast(1)
                 val step = current.step.coerceIn(1, denom)
                 maxFraction = maxOf(maxFraction, 0.35f + (step.toFloat() / denom) * 0.55f)
                 val text = retryPrefix(current.attempt) +

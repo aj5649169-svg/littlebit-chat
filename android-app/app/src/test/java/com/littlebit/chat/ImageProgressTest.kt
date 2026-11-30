@@ -77,8 +77,30 @@ class ImageProgressTest {
         // says sampling started.
         val effective = ImageProgress.effectiveSteps(10, hasInitImage = true, strength = .75f)
         assertEquals(7, effective)
-        assertEquals("Step 3 / 7", ImageProgress.label(ImageProgress.PHASE_SAMPLING, 3, 8, effective))
-        assertEquals("Step 1 / 7", ImageProgress.label(ImageProgress.PHASE_SAMPLING, 1, 8, effective))
+        // The native callback's denominator (8) is authoritative; the estimate
+        // (7) is only a fallback, so the label must not disagree with native.
+        assertEquals("Step 3 / 8", ImageProgress.label(ImageProgress.PHASE_SAMPLING, 3, 8, effective))
+        assertEquals("Step 1 / 8", ImageProgress.label(ImageProgress.PHASE_SAMPLING, 1, 8, effective))
+    }
+
+    /**
+     * REG-05 device evidence: 2 requested steps at 0.75 strength, where the
+     * estimate is 1 but the native sampler reports a denominator of 2. The UI
+     * used to show "Step 1 / 1" while the native counters said 1/2.
+     */
+    @Test fun `a half strength two step run shows the native denominator`() {
+        val effective = ImageProgress.effectiveSteps(2, hasInitImage = true, strength = .75f)
+        assertEquals(1, effective)
+        assertEquals("Step 1 / 2", ImageProgress.label(ImageProgress.PHASE_SAMPLING, 1, 2, effective))
+        // Step zero is the running first step, not a completed one; the label
+        // stays one-based while diagnostics skip step 0.
+        assertEquals("Step 1 / 2", ImageProgress.samplingLabel(0, 2, effective))
+        val tracker = ImageProgress.Tracker()
+        tracker.reset()
+        assertEquals(
+            "Step 1 / 2",
+            tracker.label(ImageProgress.Snapshot(ImageProgress.PHASE_SAMPLING, 1, 2, effective)),
+        )
     }
 
     @Test fun `a retry is labelled separately from the first attempt`() {
@@ -106,17 +128,17 @@ class ImageProgressTest {
             tracker.label(ImageProgress.Snapshot(ImageProgress.PHASE_LOADING, 686, 686, 7)),
         )
         assertEquals(
-            "Step 1 / 7",
+            "Step 1 / 8",
             tracker.label(ImageProgress.Snapshot(ImageProgress.PHASE_SAMPLING, 1, 8, 7)),
         )
         // A lazy tensor load mid-sampling used to reset the label to
         // "Loading weights… 100%" and leave the Studio stuck there.
         assertEquals(
-            "Step 1 / 7",
+            "Step 1 / 8",
             tracker.label(ImageProgress.Snapshot(ImageProgress.PHASE_LOADING, 686, 686, 7)),
         )
         assertEquals(
-            "Step 2 / 7",
+            "Step 2 / 8",
             tracker.label(ImageProgress.Snapshot(ImageProgress.PHASE_SAMPLING, 2, 8, 7)),
         )
         assertEquals(

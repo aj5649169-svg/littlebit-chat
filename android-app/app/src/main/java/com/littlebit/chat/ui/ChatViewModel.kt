@@ -436,6 +436,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      */
     private var summarizing by mutableStateOf(false)
 
+    /**
+     * REG-04: true while a Prompt Lab A/B run owns the native engine.
+     *
+     * Declared above `init` on purpose: [busy] reads it, and `busy` is read by
+     * `createChat()` during construction. A delegate declared below `init`
+     * would not exist yet at that point.
+     */
+    var labRunning by mutableStateOf(false)
+        private set
+
     /** True while a fold runs; read by the chat screen's compaction row (CTX-04). */
     val isSummarizing: Boolean get() = summarizing
 
@@ -505,7 +515,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * and releases the image engine instead of refusing to start.
      */
     private val busyForLlmLoad: Boolean
-        get() = summarizing || isGenerating || benchmarking || loadProgress >= 0f || ramWarning != null
+        get() = summarizing || isGenerating || benchmarking || labRunning ||
+            loadProgress >= 0f || ramWarning != null
 
     /**
      * Cancels a running/stalled Image Studio render and frees the cached native
@@ -662,9 +673,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         Diagnostics.record(operation, "SAMPLING_STARTED", "attempt=${snapshot.attempt}")
                         Diagnostics.record(operation, "MODEL_LOAD_COMPLETED", "attempt=${snapshot.attempt}")
                     }
-                    if (snapshot.step != lastStep && snapshot.phase == ImageProgress.PHASE_SAMPLING) {
+                    // REG-05: native step 0 means "no step has finished yet".
+                    // It is not a completed sampler step; record the authoritative
+                    // denominator so running and completed are distinguishable.
+                    if (snapshot.step > 0 && snapshot.step != lastStep &&
+                        snapshot.phase == ImageProgress.PHASE_SAMPLING
+                    ) {
                         lastStep = snapshot.step
-                        Diagnostics.record(operation, "STEP_COMPLETED", "step=${snapshot.step}/${snapshot.total}")
+                        Diagnostics.record(
+                            operation,
+                            "STEP_COMPLETED",
+                            "step=${snapshot.step}/${snapshot.total} requested=${snapshot.requested}",
+                        )
                     }
                     if (snapshot.phase != lastPhase) {
                         if (lastPhase != -1) {
@@ -755,7 +775,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     val reason = nativeError.ifBlank {
                         e.message?.takeIf { it.isNotBlank() } ?: "Image generation failed."
                     }
-                    Diagnostics.record(operation, "FAILED", "run=$run $reason")
+                    // REG-06: the user-facing reason may name a model path;
+                    // the trace only records the failure type and app frame.
+                    Diagnostics.record(operation, "FAILED", "run=$run ${Diagnostics.describeFailure(e)}")
                     if (imageRun == run) ui { studioError = reason }
                 }
             } finally {
@@ -810,7 +832,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     var ramWarning by mutableStateOf<RamWarning?>(null)
         private set
-    val busy get() = studioBusy || summarizing || isGenerating || benchmarking || loadProgress >= 0f || ramWarning != null
+    val busy get() = studioBusy || summarizing || isGenerating || benchmarking || labRunning ||
+        loadProgress >= 0f || ramWarning != null
     private var cacheSession: String? = null
     private var cacheSystem: String? = null
     private var cacheContextSignature: String? = null
@@ -1974,10 +1997,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         studioBusy = studioBusy,
         loading = loadProgress >= 0f,
         ramDialog = ramWarning != null,
+        promptLab = labRunning,
     )
 
     /** STAB-00-E: named owners of the single native llama context. */
-    private enum class EngineOwner { NONE, CHAT, PREWARM, BENCHMARK, COMPACTION, PROMPT_LAB, MODEL_LOAD }
+    private enum class EngineOwner {
+        NONE, CHAT, PREWARM, BENCHMARK, COMPACTION, PROMPT_LAB, MODEL_LOAD,
+        /** REG-01: the deferred KV sidecar writer. */
+        KV_SAVE,
+    }
 
     /** Claims the engine; call while holding [engineMutex]. */
     private fun claimEngine(owner: EngineOwner): Long {
@@ -2069,6 +2097,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         searchOnce = false
         sendAcceptedAtMs = android.os.SystemClock.elapsedRealtime()
         Diagnostics.record("chat", "SEND_ACCEPTED", "tx=${tx.id} chars=${text.length} replace=$replaceFrom")
+        activeTurnId = tx.id
+        // REG-01: a deferred KV sidecar write must never make this turn wait.
+        cancelKvCacheSave("send")
         // 1. Commit and persist the accepted turn *before* any fallible work.
         if (replaceFrom != null) {
             while (currentMessages.size > replaceFrom) currentMessages.removeAt(currentMessages.lastIndex)
@@ -2219,6 +2250,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (t: CancellationException) {
                 sendCoordinator.conclude(tx.id, SendStage.CANCELLED)
+                Diagnostics.record("chat", "SEND_CANCELLED", "tx=${tx.id}")
                 failSend(
                     "Cancelled",
                     "The reply was cancelled. The message is kept — tap Retry to generate a reply.",
@@ -2227,6 +2259,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 throw t
             } catch (t: Throwable) {
                 sendCoordinator.conclude(tx.id, SendStage.FAILED)
+                Diagnostics.record("chat", "SEND_FAILED", "tx=${tx.id} ${Diagnostics.describeFailure(t)}")
                 failSend(
                     "Preparation",
                     "${EngineInitState.readable(t)} The message is kept — tap Retry.",
@@ -2293,15 +2326,28 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var stopRequested = false
     @Volatile private var sendAcceptedAtMs = 0L
 
+    /** REG-02: true only while a blocking native generate call is on the stack. */
+    @Volatile private var nativeCallActive = false
+    @Volatile private var nativeReturnedAtMs = 0L
+
+    /** The accepted Send whose turn is still on the inference path. */
+    @Volatile private var activeTurnId = 0L
+
+    /** REG-01: deferred, opt-in KV sidecar write. Never on the reply path. */
+    private var kvSaveJob: Job? = null
+
     fun stopGeneration() {
+        val active = sendCoordinator.active()
+        val stage = active?.stage
+        val tx = active?.id ?: activeTurnId
         // STAB-00-B/D: a rapid second tap on the Send button must not cancel the
         // turn it just accepted. Stop is armed once preparation has had a
-        // moment, or as soon as the reply is actually generating.
-        val stage = sendCoordinator.active()?.stage
+        // moment, or as soon as the reply is actually generating/finalizing.
         if (stage != null && !stage.terminal && stage != SendStage.GENERATING &&
+            stage != SendStage.FINALIZING &&
             android.os.SystemClock.elapsedRealtime() - sendAcceptedAtMs < STOP_ARM_DELAY_MS
         ) {
-            Diagnostics.record("chat", "STOP_IGNORED", "stage=$stage double-tap guard")
+            Diagnostics.record("chat", "STOP_IGNORED", "tx=$tx stage=$stage double-tap guard")
             return
         }
         stopRequested = true
@@ -2312,7 +2358,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             engine.stop()
         }
         cloudJob?.cancel()
-        Diagnostics.record("chat", "STOP_REQUESTED", "owner=$activeOwner")
+        Diagnostics.record(
+            "chat",
+            "STOP_REQUESTED",
+            "tx=$tx stage=${stage ?: SendStage.IDLE} owner=$activeOwner native=$nativeCallActive",
+        )
+        // REG-02: a Stop that arrives after the native call returned is not a
+        // native cancellation. Record that accurately instead of reporting a
+        // slow stop; only the safe finalization path remains.
+        if (!nativeCallActive && stage == SendStage.FINALIZING) {
+            val finalizingMs = nativeReturnedAtMs.takeIf { it > 0L }
+                ?.let { android.os.SystemClock.elapsedRealtime() - it } ?: -1L
+            Diagnostics.record("chat", "STOP_AFTER_NATIVE", "tx=$tx finalizingMs=$finalizingMs")
+        }
     }
 
     fun removeMessage(index: Int) {
@@ -2593,10 +2651,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var labRunB by mutableStateOf<LabRun?>(null)
         private set
-    var labRunning by mutableStateOf(false)
+
+    /** REG-04: the lab's own error channel. Ordinary chat errors stay separate. */
+    var labError by mutableStateOf<String?>(null)
         private set
 
-    private var labJob: Job? = null
+    /** "A", "B" or "Cancelling…" while the run owns the engine. */
+    var labStage by mutableStateOf("")
+        private set
+
+    /** Set by Cancel; cleared when the native call has actually returned. */
+    @Volatile private var labCancelRequested = false
 
     /**
      * Runs [prompt] twice — sampler [presetA], then [presetB] — on the loaded
@@ -2608,38 +2673,65 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun runPromptLab(prompt: String, presetA: SamplerPreset, presetB: SamplerPreset) {
         if (labRunning) {
-            chatError = "A Prompt Lab run is already going. Cancel it first."
+            labError = "A Prompt Lab run is already going. Cancel it first."
             return
         }
         val text = prompt.trim()
         if (!isLoaded) {
-            chatError = "Load a model to run the Prompt Lab."
+            labError = "Load a model to run the Prompt Lab."
             return
         }
         if (text.isEmpty()) {
-            chatError = "Type a test prompt first."
+            labError = "Type a test prompt first."
             return
         }
-        if (busy || isGenerating || summarizing || benchmarking || studioBusy) {
-            chatError = "Finish the current task before running the Prompt Lab."
+        // REG-04: name the owner that is actually in the way, in the lab's own
+        // banner. The engine is never shared with another native operation.
+        val blocker = when {
+            isGenerating -> "A reply is still streaming. Tap Stop, then run the lab."
+            summarizing -> "Older turns are folding into memory. Cancel it, then run the lab."
+            benchmarking -> "A benchmark is running. Wait for it to finish, then run the lab."
+            studioBusy -> "Image Studio is still rendering. Finish or cancel it, then run the lab."
+            loadProgress >= 0f -> "A model is still loading. Wait for it to finish, then run the lab."
+            ramWarning != null -> "The RAM warning is open. Choose how to load the model, then run the lab."
+            else -> null
+        }
+        if (blocker != null) {
+            labError = blocker
             return
         }
+        // A valid run clears whatever the previous refusal said.
+        labError = null
+        labStage = "A"
         labRunning = true
         labRunA = null
         labRunB = null
-        stopRequested = false
-        labJob = viewModelScope.launch(inference) {
+        labCancelRequested = false
+        val operation = Diagnostics.startOperation("lab")
+        viewModelScope.launch(inference) {
             try {
                 engineMutex.withLock {
                     val owner = claimEngine(EngineOwner.PROMPT_LAB)
                     try {
-                    cancelPrewarm()
+                    cancelPrewarmAndWait()
+                    // The chat's KV state must not bias either side, and the
+                    // lab's state must never be reused by the chat afterwards.
+                    invalidateDraft()
+                    cacheSystem = null
                     val formatted = engine.formatChat(
                         settings.systemPrompt,
                         listOf("user" to text),
                         thinking = settings.thinkingBudget != "Off",
                     )
-                    suspend fun measure(preset: SamplerPreset): LabRun {
+                    suspend fun measure(preset: SamplerPreset, side: String): LabRun {
+                        // Same prompt and same empty cache for both sides: the
+                        // comparison must be about the sampler preset only.
+                        engine.reset()
+                        Diagnostics.record(
+                            operation,
+                            "LAB_RUN_STARTED",
+                            "side=$side preset=${preset.id}",
+                        )
                         val params = SamplingParams(
                             sampler = preset.config,
                             maxTokens = minOf(settings.maxTokens, LAB_MAX_TOKENS),
@@ -2654,6 +2746,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         val metrics = engine.metrics()
                         val body = builder.toString().trim()
+                        Diagnostics.record(
+                            operation,
+                            "LAB_RUN_FINISHED",
+                            "side=$side status=${result.status} tokens=${result.tokens}",
+                        )
                         return if (result.status >= 0) {
                             LabRun(preset.label, body, metrics[0], result.tokensPerSec, result.tokens)
                         } else {
@@ -2662,39 +2759,55 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 output = body,
                                 ttftMs = metrics[0],
                                 tokens = result.tokens,
-                                error = result.error ?: "Generation stopped.",
+                                error = when {
+                                    result.isStopped -> "Cancelled."
+                                    else -> result.error ?: "Generation stopped."
+                                },
                             )
                         }
                     }
-                    val first = measure(presetA)
+                    val first = measure(presetA, "A")
                     uiNow { labRunA = first }
-                    if (stopRequested) return@withLock
-                    val second = measure(presetB)
+                    if (labCancelRequested) return@withLock
+                    uiNow { labStage = "B" }
+                    val second = measure(presetB, "B")
                     uiNow { labRunB = second }
                     } finally {
+                        // The context now holds lab tokens, never the chat's.
+                        invalidateDraft()
+                        cacheSystem = null
                         releaseEngine(owner)
                     }
                 }
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                ui { chatError = "Prompt Lab failed: ${EngineInitState.readable(e)}" }
+                Diagnostics.record(operation, "LAB_FAILED", Diagnostics.describeFailure(e))
+                ui { labError = "Prompt Lab failed: ${EngineInitState.readable(e)}" }
             } finally {
                 ui {
                     labRunning = false
-                    labJob = null
+                    labStage = ""
+                    labCancelRequested = false
                 }
             }
         }
     }
 
-    /** Stops the A/B run; the native generate returns through [LlamaEngine.stop]. */
+    /**
+     * REG-04: asks the lab's own native call to stop without dropping ownership.
+     *
+     * The job, the engine mutex and the [EngineOwner.PROMPT_LAB] claim are kept
+     * until `engine.generate` returns; only then does the run's finally clear
+     * `labRunning`. A new run therefore cannot overlap the call being cancelled.
+     */
     fun cancelPromptLab() {
-        if (!labRunning) return
-        stopRequested = true
-        runCatching { engine.stop() }
-        labJob?.cancel()
-        labJob = null
-        labRunning = false
+        if (!labRunning || labCancelRequested) return
+        labCancelRequested = true
+        labStage = "Cancelling…"
+        Diagnostics.record("chat", "LAB_CANCEL_REQUESTED", "")
+        if (activeOwner == EngineOwner.PROMPT_LAB || activeOwner == EngineOwner.NONE) {
+            runCatching { engine.stop() }
+        }
     }
 
     /** Context usage as a whole percentage; 0 when the window is unknown. */
@@ -2733,6 +2846,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
         /** Prompt Lab answers are deliberately short so A/B stays quick. */
         const val LAB_MAX_TOKENS = 160
+
+        /** REG-01: a new Send cancels the deferred sidecar before it starts. */
+        const val KV_SAVE_IDLE_DELAY_MS = 1_500L
 
         const val NO_MODEL_FOR_SUMMARY = ChatSummary.NO_MODEL_MESSAGE
         const val COMPACTION_FAILED = "Context compaction failed — older turns were preserved."
@@ -2794,6 +2910,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     private fun endTurn() {
+        val turn = activeTurnId
+        if (turn != 0L && sendAcceptedAtMs > 0L) {
+            Diagnostics.record(
+                "chat",
+                "TURN_COMPLETED",
+                "tx=$turn ms=${android.os.SystemClock.elapsedRealtime() - sendAcceptedAtMs}",
+            )
+        }
+        activeTurnId = 0L
         finishForeground()
         ui {
             regeneratingMessageId = null
@@ -3105,7 +3230,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 publishStream(snapshot)
                 ui { isPrefilling = false }
             }
-            if (pieces == 0) Diagnostics.record("chat", "FIRST_TOKEN", "tx=$transactionId")
+            if (pieces == 0) {
+                Diagnostics.record("chat", "FIRST_TOKEN", "tx=$transactionId")
+                // REG-03: the accepted user bubble stops saying "Sending…" as
+                // soon as real assistant output is visible. The rest of the
+                // turn is finalization, not sending.
+                ui { pendingSendMessageId = null }
+            }
             pieces++
             if (pieces == 1 || pieces % 8 == 0) {
                 updateMetrics()
@@ -3134,10 +3265,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // removed only after the native call returns (success or clean error).
         val guardArmed = (modelInfo?.gpuLayers ?: 0) > 0
         if (guardArmed) VulkanCrashGuard.arm(getApplication<Application>().filesDir, "generate:${modelName ?: "model"}")
+        val nativeEnteredAt = android.os.SystemClock.elapsedRealtime()
+        nativeCallActive = true
         Diagnostics.record(
             "chat",
             "NATIVE_GENERATE_ENTER",
-            "tx=$transactionId warm=$warm draft=${draft != null} limit=$limit",
+            "tx=$transactionId warm=$warm draft=${draft != null} limit=$limit " +
+                "backend=$activeBackendLabel owner=$activeOwner",
         )
         val result = try { when {
             draft == null -> {
@@ -3185,11 +3319,39 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
         } } catch (t: Throwable) {
             if (t is CancellationException) throw t
+            Diagnostics.record("chat", "NATIVE_FAILED", "tx=$transactionId ${Diagnostics.describeFailure(t)}")
             GenerateResult(-1, pieces, 0.0, output.toString(), EngineInitState.readable(t))
         } finally {
             if (guardArmed) VulkanCrashGuard.clear(getApplication<Application>().filesDir)
+            nativeCallActive = false
+        }
+        val nativeReturnedAt = android.os.SystemClock.elapsedRealtime()
+        nativeReturnedAtMs = nativeReturnedAt
+        // REG-01/02: this is the actual end of the blocking JNI call. The old
+        // GENERATION_RETURNED was logged after commit, store sync and the KV
+        // save, so it could not prove where a 25 s turn really went.
+        Diagnostics.record(
+            "chat",
+            "NATIVE_RETURNED",
+            "tx=$transactionId status=${result.status} tokens=${result.tokens} " +
+                "ms=${nativeReturnedAt - nativeEnteredAt} stop=$stopRequested",
+        )
+        if (stopRequested) {
+            Diagnostics.record(
+                "chat",
+                if (result.isStopped) "STOP_ACKNOWLEDGED" else "STOP_AFTER_NATIVE",
+                "tx=$transactionId status=${result.status}",
+            )
+        }
+        if (result.status >= 0) {
+            transactionId?.let { sendCoordinator.advance(it, SendStage.FINALIZING) }
         }
         saveJob?.join()
+        Diagnostics.record(
+            "chat",
+            "DRAFT_FLUSH_JOINED",
+            "tx=$transactionId ms=${android.os.SystemClock.elapsedRealtime() - nativeReturnedAt}",
+        )
         if (engine.isLoaded) updateMetrics()
         val finalText = output.toString()
         coalescer.reset(finalText)
@@ -3278,12 +3440,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             coalescer.reset()
             publishStream("")
         }
+        val committedAt = android.os.SystemClock.elapsedRealtime()
+        Diagnostics.record("chat", "MESSAGE_COMMITTED", "tx=$transactionId ms=${committedAt - nativeReturnedAt}")
         syncActiveToStore()
-        if (targetMessageId == null) saveKvCacheAfterTurn()
+        Diagnostics.record(
+            "chat",
+            "STORE_SYNCED",
+            "tx=$transactionId ms=${android.os.SystemClock.elapsedRealtime() - committedAt}",
+        )
+        // REG-01: the opt-in KV sidecar is the longest post-generation step
+        // (llama_state_save_file walks the whole context). It runs after the
+        // reply is durable, never on the composer's critical path.
+        if (targetMessageId == null) scheduleKvCacheSave(targetSessionId)
         Diagnostics.record(
             "chat",
             "GENERATION_RETURNED",
-            "tx=$transactionId status=${result.status} tokens=${result.tokens} stopped=${result.isStopped}",
+            "tx=$transactionId status=${result.status} tokens=${result.tokens} stopped=${result.isStopped} " +
+                "ms=${android.os.SystemClock.elapsedRealtime() - nativeReturnedAt}",
         )
         result
     }
@@ -3362,6 +3535,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             studioBusy = studioBusy,
             loading = loadProgress >= 0f,
             ramDialog = ramWarning != null,
+            promptLab = labRunning,
         )
         if (blocked != null || path == null) {
             chatError = blocked ?: "This model has no reusable file path. Reload it from Model Hub, then benchmark."
@@ -4047,28 +4221,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Opt-in persistence after a completed turn. Failures are silent cache misses. */
-    private suspend fun saveKvCacheAfterTurn() {
+    private fun saveKvCacheAfterTurn(sessionId: String) {
         if (!settings.saveKvCache || !engine.isLoaded) return
-        val session = currentSession ?: return
         if (stopRequested) return
         val dir = kvCacheDir
         if (!dir.exists() && !dir.mkdirs()) return
         val tokens = runCatching {
-            engine.saveKvCache(KvCacheStore.tempFile(dir, session.id).absolutePath)
+            engine.saveKvCache(KvCacheStore.tempFile(dir, sessionId).absolutePath)
         }.getOrDefault(-1)
         if (tokens < KvCacheStore.MIN_SAVE_TOKENS) {
             // Too small to be worth the write: a 1K-token prefill is cheaper than
             // serialising and validating a cache file.
-            KvCacheStore.tempFile(dir, session.id).delete()
+            KvCacheStore.tempFile(dir, sessionId).delete()
             return
         }
         val tag = assembleForTurn(
             userText = "",
-            prior = store.allMessages(session.id),
+            prior = store.allMessages(sessionId),
             includeCurrentUserInLore = false,
         ).promptHash
         val meta = KvCacheMeta(
-            chatId = session.id,
+            chatId = sessionId,
             modelFingerprint = modelFingerprint(),
             nCtx = capacity,
             kvCacheType = kvCacheType(),
@@ -4079,10 +4252,68 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             promptHash = tag,
             savedAt = System.currentTimeMillis(),
         )
-        KvCacheStore.commit(dir, session.id, meta)
-        KvCacheStore.prune(dir, session.id)
+        KvCacheStore.commit(dir, sessionId, meta)
+        KvCacheStore.prune(dir, sessionId)
         val bytes = KvCacheStore.sizeBytes(dir)
         ui { kvCacheBytes = bytes }
+    }
+
+    /**
+     * REG-01: writes the sidecar only after the engine went idle.
+     *
+     * The reply is already committed and the composer is READY when this is
+     * scheduled. A new Send cancels the job before it touches the context, and
+     * the job re-checks the send coordinator under [engineMutex], so a turn
+     * that queued first is never delayed by a sidecar that started later. If the
+     * user sends while the native write is already running, that Send waits on
+     * the engine like any other named owner — the composer is not frozen and the
+     * wait is visible as WAITING_FOR_ENGINE.
+     */
+    private fun scheduleKvCacheSave(sessionId: String?) {
+        if (sessionId == null || !settings.saveKvCache || !engine.isLoaded) return
+        cancelKvCacheSave("reschedule")
+        kvSaveJob = viewModelScope.launch(inference) {
+            delay(KV_SAVE_IDLE_DELAY_MS)
+            if (stopRequested || sendCoordinator.active() != null) {
+                Diagnostics.record("chat", "KV_SAVE_SKIPPED", "reason=turn-active")
+                return@launch
+            }
+            engineMutex.withLock {
+                if (stopRequested || sendCoordinator.active() != null || isGenerating ||
+                    summarizing || benchmarking || studioBusy || !engine.isLoaded
+                ) {
+                    Diagnostics.record("chat", "KV_SAVE_SKIPPED", "reason=engine-owned")
+                    return@withLock
+                }
+                val owner = claimEngine(EngineOwner.KV_SAVE)
+                val started = android.os.SystemClock.elapsedRealtime()
+                try {
+                    Diagnostics.record("chat", "KV_SAVE_STARTED", "session=${sessionId.take(8)}")
+                    saveKvCacheAfterTurn(sessionId)
+                    Diagnostics.record(
+                        "chat",
+                        "KV_SAVE_DONE",
+                        "ms=${android.os.SystemClock.elapsedRealtime() - started}",
+                    )
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    Diagnostics.record("chat", "KV_SAVE_FAILED", Diagnostics.describeFailure(t))
+                } finally {
+                    releaseEngine(owner)
+                }
+            }
+        }
+    }
+
+    /**
+     * Drops a deferred sidecar write. Cancelling before the mutex is taken is
+     * free; cancelling during the native write lets it finish safely.
+     */
+    private fun cancelKvCacheSave(reason: String) {
+        val job = kvSaveJob ?: return
+        kvSaveJob = null
+        job.cancel()
+        Diagnostics.record("chat", "KV_SAVE_CANCELLED", "reason=$reason")
     }
 
     // ------------------------------------------------------------------ cloud

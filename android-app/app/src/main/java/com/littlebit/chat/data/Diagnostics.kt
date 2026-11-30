@@ -82,6 +82,32 @@ object Diagnostics {
         }
     }
 
+    /**
+     * REG-06: a content-free failure label for the trace.
+     *
+     * Diagnostics may name *what* failed, never the prompt, reply, image path
+     * or an arbitrary exception message (a JNI error can carry a private
+     * path). This keeps the throwable type chain plus the first frame that
+     * belongs to this app, which is enough to locate the failing phase.
+     */
+    fun describeFailure(error: Throwable): String {
+        val chain = ArrayList<Throwable>(4)
+        var cursor: Throwable? = error
+        while (cursor != null && chain.size < 4) {
+            // A val keeps the smart cast valid: the loop variable is captured
+            // by the cycle check below and must not be read as nullable.
+            val current = cursor
+            if (chain.any { it === current }) break
+            chain.add(current)
+            cursor = current.cause
+        }
+        val types = chain.joinToString("<-") { it.javaClass.simpleName }
+        val frame = chain.asSequence()
+            .flatMap { it.stackTrace.asSequence() }
+            .firstOrNull { it.className.startsWith("com.littlebit.chat") }
+        return if (frame == null) types else "$types at ${frame.fileName ?: "?"}:${frame.lineNumber}"
+    }
+
     /** Recent trace, newest last, for the Settings page. */
     fun recent(limit: Int = 200): String = trace.format(trace.snapshot().takeLast(limit.coerceAtLeast(1)))
 
