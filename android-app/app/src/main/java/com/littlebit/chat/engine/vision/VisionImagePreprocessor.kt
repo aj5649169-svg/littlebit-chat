@@ -84,6 +84,45 @@ object VisionImagePreprocessor {
         else -> false
     }
 
+    /** True when the displayed image has its width and height swapped by the orientation. */
+    fun swapsAxes(orientation: Int): Boolean = when (orientation) {
+        ExifInterface.ORIENTATION_TRANSPOSE,
+        ExifInterface.ORIENTATION_ROTATE_90,
+        ExifInterface.ORIENTATION_TRANSVERSE,
+        ExifInterface.ORIENTATION_ROTATE_270,
+        -> true
+        else -> false
+    }
+
+    /**
+     * The full display transform for all eight EXIF orientations.
+     *
+     * `Bitmap.createBitmap` with a matrix crops to the transformed bounding box,
+     * so the scale/flip combinations below need no manual translation. Flips are
+     * applied *after* the rotation (`postScale`), which mirrors in the displayed
+     * frame: that is what distinguishes TRANSPOSE (main diagonal) from TRANSVERSE
+     * (anti-diagonal).
+     */
+    private fun orientationMatrix(orientation: Int): Matrix {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.setScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.setRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.setRotate(-90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+        }
+        return matrix
+    }
+
     fun readOrientation(file: File): Int = runCatching {
         ExifInterface(file.absolutePath).getAttributeInt(
             ExifInterface.TAG_ORIENTATION,
@@ -117,19 +156,18 @@ object VisionImagePreprocessor {
 
     /** Rotates, optionally mirrors, and scales to the long-edge cap. */
     fun applyOrientation(bitmap: Bitmap, orientation: Int, maxEdge: Int = DEFAULT_MAX_EDGE): Bitmap {
-        val rotation = rotationDegrees(orientation)
-        val (targetWidth, targetHeight) = fitWithin(bitmap.width, bitmap.height, maxEdge)
-        if (rotation == 0 && !isMirrored(orientation) &&
-            targetWidth == bitmap.width && targetHeight == bitmap.height
-        ) {
+        // The cap applies to the image as displayed, so the orientation is
+        // resolved first and the aspect ratio is fitted afterwards. Scaling
+        // before a 90°/270° rotation used to squeeze portrait photos back into
+        // their unrotated aspect ratio.
+        val swap = swapsAxes(orientation)
+        val orientedWidth = if (swap) bitmap.height else bitmap.width
+        val orientedHeight = if (swap) bitmap.width else bitmap.height
+        val (targetWidth, targetHeight) = fitWithin(orientedWidth, orientedHeight, maxEdge)
+        val matrix = orientationMatrix(orientation)
+        if (matrix.isIdentity && targetWidth == bitmap.width && targetHeight == bitmap.height) {
             return bitmap
         }
-        val matrix = Matrix()
-        if (isMirrored(orientation)) {
-            matrix.postScale(-1f, 1f)
-            matrix.postTranslate(bitmap.width.toFloat(), 0f)
-        }
-        if (rotation != 0) matrix.postRotate(rotation.toFloat())
         val result = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
         if (result !== bitmap) bitmap.recycle()
         if (result.width != targetWidth || result.height != targetHeight) {

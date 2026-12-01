@@ -68,6 +68,36 @@ class VisionImagePreprocessorTest {
     }
 
     @Test
+    fun `right-angle orientations swap the axes before the cap`() {
+        // A landscape photo shown through a 90-degree orientation is portrait on
+        // screen; the 896 cap must therefore apply to the displayed height.
+        val source = 4000 to 3000
+        for (orientation in listOf(
+            ExifInterface.ORIENTATION_TRANSPOSE,
+            ExifInterface.ORIENTATION_ROTATE_90,
+            ExifInterface.ORIENTATION_TRANSVERSE,
+            ExifInterface.ORIENTATION_ROTATE_270,
+        )) {
+            assertTrue(VisionImagePreprocessor.swapsAxes(orientation))
+            val (w, h) = if (VisionImagePreprocessor.swapsAxes(orientation)) {
+                source.second to source.first
+            } else {
+                source
+            }
+            assertEquals(672 to 896, VisionImagePreprocessor.fitWithin(w, h, 896))
+        }
+        for (orientation in listOf(
+            ExifInterface.ORIENTATION_NORMAL,
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL,
+            ExifInterface.ORIENTATION_ROTATE_180,
+            ExifInterface.ORIENTATION_FLIP_VERTICAL,
+        )) {
+            assertFalse(VisionImagePreprocessor.swapsAxes(orientation))
+            assertEquals(896 to 672, VisionImagePreprocessor.fitWithin(source.first, source.second, 896))
+        }
+    }
+
+    @Test
     fun `prepared image exposes the exact rgb24 buffer libmtmd expects`() {
         val image = PreparedImage(ByteArray(4 * 3 * 3), width = 4, height = 3)
         assertEquals(12, image.pixelCount)

@@ -248,6 +248,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Opens one stored chat, replacing the currently loaded message list. */
     fun openSessionById(id: String) {
         val session = store.sessions.firstOrNull { it.id == id } ?: return
+        if (currentSession?.id != id) clearStagedImage()
         activate(session)
     }
 
@@ -969,10 +970,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearImage() {
+        clearStagedImage()
+        cancelPrewarm()
+    }
+
+    /**
+     * VIS-08: a staged image belongs to the conversation it was picked for, so
+     * leaving that conversation drops it (and its temp file) before the next
+     * send can attach it to another chat's history.
+     */
+    private fun clearStagedImage() {
         imageRequest++
         imageAttachment?.let { AttachmentStore.delete(getApplication<Application>(), it.name) }
         imageAttachment = null
-        cancelPrewarm()
     }
 
     /**
@@ -1446,6 +1456,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             input = ""
             return
         }
+        clearStagedImage()
         cancelPrewarm()
         syncActiveToStore()
         activate(store.newDraftSession())
@@ -1459,6 +1470,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val storedSlice = store.messagesThrough(source.id, sourceOrdinal)
         val slice = storedSlice.ifEmpty { ChatExport.forkSlice(currentMessages.toList(), index) }
         if (slice.isEmpty()) return
+        clearStagedImage()
         cancelPrewarm()
         val branch = store.newDraftSession()
         branch.title = ChatExport.forkTitle(source.title)
@@ -1471,6 +1483,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun switchChat(id: String) {
         if (busy) return
         if (currentSession?.id == id) return
+        clearStagedImage()
         cancelPrewarm()
         syncActiveToStore()
         store.sessions.firstOrNull { it.id == id }?.let(::activate)
@@ -1516,6 +1529,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteChat(id: String) {
         if (busy) return
+        clearStagedImage()
         cancelPrewarm()
         val deletingCurrent = currentSession?.id == id
         val outcome = com.littlebit.chat.data.DraftChatPolicy.afterDelete(
@@ -2821,6 +2835,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /**
+     * VIS-03: regenerate and continue replay the same turn, so they must hand
+     * the engine the image that turn was grounded in - the user's own
+     * attachment, or the newest earlier one the text turn would re-attach.
+     */
+    private fun visionFor(user: ChatMessage, prior: List<ChatMessage>): String? {
+        if (!engine.isLoaded || !engine.supportsVision()) return null
+        return user.imagePath ?: prior.lastOrNull { it.role == "user" && it.imagePath != null }?.imagePath
+    }
+
     private fun regenerateAssistant(
         userIndex: Int,
         targetSessionId: String?,
@@ -2857,6 +2881,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 targetSessionId = targetSessionId,
                                 targetMessageId = targetMessageId,
                                 appendContinuation = false,
+                                visionImage = visionFor(user, prior),
                             )
                         } finally {
                             releaseEngine(owner)
@@ -3297,6 +3322,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             targetSessionId = targetSessionId,
                             targetMessageId = targetMessageId,
                             appendContinuation = true,
+                            visionImage = visionFor(user, prior),
                         )
                     } finally {
                         releaseEngine(owner)
@@ -4084,41 +4110,48 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     ui { speculative = null; preWarming = false }
                     return@withLock
                 }
-                Diagnostics.record("prewarm", "PREWARM_STARTED", "chars=${text.length}")
-                // The cancel may have landed before this coroutine got the
-                // thread; llama_jni clears its stop flag at generation entry.
-                ensureActive()
-                // 2 threads keeps the keyboard smooth and the phone cool.
-                engine.setThreads(2)
-                try {
-                    val prompt = formatPrompt(text)
-                    draft.formatted = prompt
-                    draft.promptHash = cachePromptHash.orEmpty()
-                    val limit = minOf(384, settings.maxTokens)
-                    val res = engine.generate(prompt, draft.sampling.copy(maxTokens = limit)) { piece ->
-                        draft.buffer.append(piece)
-                        draft.tokens++
+                withOwnedLease(
+                    lease = owner,
+                    before = {
+                        // 2 threads keeps the keyboard smooth and the phone cool.
+                        engine.setThreads(2)
+                    },
+                    cleanup = {
+                        engine.setThreads(settings.threads)
+                        releaseEngine(owner)
+                    },
+                ) {
+                    // The cancel may have landed before this coroutine got the
+                    // thread; llama_jni clears its stop flag at generation entry.
+                    ensureActive()
+                    Diagnostics.record("prewarm", "PREWARM_STARTED", "chars=${text.length}")
+                    try {
+                        val prompt = formatPrompt(text)
+                        draft.formatted = prompt
+                        draft.promptHash = cachePromptHash.orEmpty()
+                        val limit = minOf(384, settings.maxTokens)
+                        val res = engine.generate(prompt, draft.sampling.copy(maxTokens = limit)) { piece ->
+                            draft.buffer.append(piece)
+                            draft.tokens++
+                        }
+                        draft.result = res
+                        draft.tokens = res.tokens
+                        draft.isComplete = res.status == 0 && (res.tokens < limit || limit == settings.maxTokens)
+                        if (res.status < 0) draft.tokens = 0
+                        Diagnostics.record(
+                            "prewarm",
+                            if (res.status == 0) "PREWARM_COMPLETED" else "PREWARM_STOPPED",
+                            "status=${res.status}",
+                        )
+                    } catch (t: CancellationException) {
+                        throw t
+                    } catch (t: Throwable) {
+                        // Speculative work is never fatal, but a failure must leave
+                        // a trace instead of being swallowed.
+                        draft.buffer.setLength(0)
+                        draft.tokens = 0
+                        Diagnostics.record("prewarm", "PREWARM_FAILED", EngineInitState.readable(t).take(160))
                     }
-                    draft.result = res
-                    draft.tokens = res.tokens
-                    draft.isComplete = res.status == 0 && (res.tokens < limit || limit == settings.maxTokens)
-                    if (res.status < 0) draft.tokens = 0
-                    Diagnostics.record(
-                        "prewarm",
-                        if (res.status == 0) "PREWARM_COMPLETED" else "PREWARM_STOPPED",
-                        "status=${res.status}",
-                    )
-                } catch (t: CancellationException) {
-                    throw t
-                } catch (t: Throwable) {
-                    // Speculative work is never fatal, but a failure must leave
-                    // a trace instead of being swallowed.
-                    draft.buffer.setLength(0)
-                    draft.tokens = 0
-                    Diagnostics.record("prewarm", "PREWARM_FAILED", EngineInitState.readable(t).take(160))
-                } finally {
-                    engine.setThreads(settings.threads)
-                    releaseEngine(owner)
                 }
             }
             // Compose state is Main-confined; this coroutine runs on inference.

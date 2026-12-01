@@ -351,9 +351,19 @@ class OfflineTtsController(context: Context) {
             if (active.advance()) speakCurrent(tts, session) else finish()
         }
 
-        override fun onError(utteranceId: String?) = onMain { fail(NO_VOICE) }
+        override fun onError(utteranceId: String?) = onMain { failIfCurrent(utteranceId) }
 
-        override fun onError(utteranceId: String?, errorCode: Int) = onMain { fail(NO_VOICE) }
+        override fun onError(utteranceId: String?, errorCode: Int) = onMain { failIfCurrent(utteranceId) }
+    }
+
+    /**
+     * An error from a stopped or replaced reply must not take down the reply
+     * that replaced it: the platform service reports failures late, and the
+     * listener is shared across sessions.
+     */
+    private fun failIfCurrent(utteranceId: String?) {
+        if (utteranceId?.startsWith("s$session:") != true) return
+        fail(NO_VOICE)
     }
 
     private fun onFocusEvent(event: AudioFocusGate.Event) = onMain {
