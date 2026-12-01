@@ -322,7 +322,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         asrController?.dismissMessage()
     }
 
-    fun startDictation() = asr.start()
+    fun startDictation() {
+        // The microphone must not pick up a reply the app is reading aloud.
+        ttsController?.stop()
+        asr.start()
+    }
 
     fun stopDictation() = asr.stop()
 
@@ -759,6 +763,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             var imageLease: EngineCoordinator.Lease? = null
             try {
                 cancelPrewarmAndWait()
+                quietSpeechForEngineWork()
                 withContext(inference) {
                     engineMutex.withLock {
                         val owner = claimEngine(EngineOwner.MODEL_LOAD)
@@ -2024,6 +2029,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } else null
             var loadedCapacity = 0
             val vulkanLoad = gpuLayers > 0
+            quietSpeechForEngineWork()
             if (vulkanLoad) VulkanCrashGuard.arm(getApplication<Application>().filesDir, "load:$name")
             val info = try {
                 kotlinx.coroutines.withContext(inference) {
@@ -4462,6 +4468,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // -------------------------------------------------------------------- TTS
     fun speak(messageId: String, text: String) {
+        // One voice path at a time: speaking cancels an open microphone.
+        if (asrController?.listening?.value == true) asrController?.cancel()
         tts.speak(messageId, text)
     }
 
@@ -4471,6 +4479,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissTtsMessage() {
         ttsController?.dismissMessage()
+    }
+
+    /**
+     * Yields speech before another engine takes the device.
+     *
+     * Platform TTS and dictation hold no native memory, so they take no
+     * [EngineCoordinator] lease; what they do hold is the speaker and the
+     * microphone. Releasing those before a model load or an image generation
+     * keeps the audio paths from talking over the work, and makes the
+     * "no lease, no overlap" rule explicit rather than implicit.
+     */
+    private fun quietSpeechForEngineWork() {
+        ttsController?.stop()
+        asrController?.cancel()
     }
 
     // --------------------------------------------------------------- KV cache

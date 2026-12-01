@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <dirent.h>
 #include <fstream>
@@ -159,13 +160,47 @@ int inputDimension(MX::Module* module, const std::string& name, int dim, int fal
     return shape[dim] > 0 ? shape[dim] : fallback;
 }
 
+// Element count of a tensor shape, or 0 when any dimension is unusable.
+int64_t tensorElements(const std::vector<int>& shape) {
+    int64_t total = 1;
+    for (int dim : shape) {
+        if (dim <= 0) return 0;
+        total *= dim;
+    }
+    return total;
+}
+
+// A host vector is copied into a fresh tensor, so its element count must match
+// the declared shape exactly: a mismatch would copy past the tensor's storage.
+void requireElements(size_t actual, const std::vector<int>& shape) {
+    const int64_t expected = tensorElements(shape);
+    if (expected <= 0 || actual != static_cast<size_t>(expected)) {
+        throw std::runtime_error("MNN input data does not match the requested tensor shape.");
+    }
+}
+
 VARP floatInput(const std::vector<float>& values, const std::vector<int>& shape) {
+    requireElements(values.size(), shape);
     VARP input = _Input(shape, NCHW, halide_type_of<float>());
-    std::memcpy(input->writeMap<float>(), values.data(), values.size() * sizeof(float));
+    // writeMap returns null when MNN could not allocate the host tensor; the
+    // old code memcpy'd straight into that null pointer.
+    float* data = input->writeMap<float>();
+    if (!data) throw std::runtime_error("MNN could not allocate an input tensor.");
+    std::memcpy(data, values.data(), values.size() * sizeof(float));
+    return input;
+}
+
+VARP intInput(const std::vector<int32_t>& values, const std::vector<int>& shape) {
+    requireElements(values.size(), shape);
+    VARP input = _Input(shape, NCHW, halide_type_of<int>());
+    int* data = input->writeMap<int>();
+    if (!data) throw std::runtime_error("MNN could not allocate an integer input tensor.");
+    std::memcpy(data, values.data(), values.size() * sizeof(int32_t));
     return input;
 }
 
 VARP constFloat(const std::vector<float>& values, const std::vector<int>& shape) {
+    requireElements(values.size(), shape);
     return _Const(values.data(), shape, NCHW, halide_type_of<float>());
 }
 
@@ -306,9 +341,7 @@ bool MnnEngine::generate(
                 } else {
                     ids = first;
                 }
-                VARP input = _Input({batch, kTextLen}, NCHW, halide_type_of<int>());
-                std::memcpy(input->writeMap<int>(), ids.data(), ids.size() * sizeof(int32_t));
-                auto outputs = prepared.run({input});
+                auto outputs = prepared.run({intInput(ids, {batch, kTextLen})});
                 if (outputs.empty() || outputs[0].get() == nullptr) throw std::runtime_error("MNN text encoder returned no output.");
                 std::vector<int> shape;
                 std::vector<float> values = readNchw(outputs[0], &shape);
@@ -469,21 +502,22 @@ bool MnnEngine::generate(
             VARP condEmbedding = embeddingFor(true);
             VARP uncondEmbedding = embeddingFor(false);
 
+            // The UNet timestep is a one-element int tensor per call; MNN may
+            // fail to allocate it under memory pressure, so never write through
+            // the raw writeMap pointer unchecked.
+            auto timestepInput = [&](int timestep) {
+                return intInput({timestep}, {1});
+            };
             auto predict = [&](const std::vector<float>& values, int timestep) {
                 std::vector<VARP> outputs;
                 if (unetBatch == 2) {
-                    VARP sample = buildSample(values);
-                    VARP ts = _Input({1}, NCHW, halide_type_of<int>());
-                    ts->writeMap<int>()[0] = timestep;
-                    outputs = prepared.run({sample, ts, condEmbedding});
+                    outputs = prepared.run(
+                        {buildSample(values), timestepInput(timestep), condEmbedding});
                 } else {
-                    VARP sample = buildSample(values);
-                    VARP ts = _Input({1}, NCHW, halide_type_of<int>());
-                    ts->writeMap<int>()[0] = timestep;
-                    auto uncond = prepared.run({sample, ts, uncondEmbedding});
-                    VARP ts2 = _Input({1}, NCHW, halide_type_of<int>());
-                    ts2->writeMap<int>()[0] = timestep;
-                    auto cond = prepared.run({buildSample(values), ts2, condEmbedding});
+                    auto uncond = prepared.run(
+                        {buildSample(values), timestepInput(timestep), uncondEmbedding});
+                    auto cond = prepared.run(
+                        {buildSample(values), timestepInput(timestep), condEmbedding});
                     if (uncond.empty() || cond.empty()) throw std::runtime_error("MNN UNet returned no output.");
                     VARP difference = _Subtract(cond[0], uncond[0]);
                     outputs = {_Add(uncond[0], _Multiply(_Const(cfg), difference))};
@@ -584,6 +618,12 @@ bool MnnEngine::generate(
                 sample = next;
                 std::vector<int> shape;
                 latent = readNchw(sample, &shape);
+                // Validate before the next iteration feeds this latent back into
+                // floatInput: a mismatched shape would otherwise copy the host
+                // vector past the tensor it was allocated for.
+                if (shape != std::vector<int>({1, 4, latentH, latentW})) {
+                    throw std::runtime_error("MNN returned an unexpected latent shape during sampling.");
+                }
                 // Report only after this step's inference and latent read complete.
                 if (progress) progress(kPhaseSampling, i + 1, effective);
             }

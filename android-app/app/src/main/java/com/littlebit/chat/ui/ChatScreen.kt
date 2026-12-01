@@ -716,13 +716,14 @@ private fun MessageRow(
 private fun UserAttachedImage(name: String) {
     val context = LocalContext.current
     val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, name) {
-        value = withContext(Dispatchers.IO) {
+        val decoded = withContext(Dispatchers.IO) {
             com.littlebit.chat.data.AttachmentStore.file(context, name)?.let { stored ->
                 runCatching {
                     com.littlebit.chat.engine.vision.VisionImagePreprocessor.decode(stored, 640)
                 }.getOrNull()
             }
         }
+        value = decoded
     }
     val image = bitmap ?: return
     Image(
