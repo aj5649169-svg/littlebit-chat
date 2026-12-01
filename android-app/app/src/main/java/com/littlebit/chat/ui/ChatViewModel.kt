@@ -1979,6 +1979,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (vulkanLoad) VulkanCrashGuard.clear(getApplication<Application>().filesDir)
             }
             cacheSession = null
+            attachProjector(source)
             if (gpuLayers > 0 && info.gpuLayers == 0) {
                 ui { chatError = "Vulkan unavailable for this load. Using CPU · KleidiAI." }
             }
@@ -2045,6 +2046,63 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             engine.unload()
         } finally {
             closeDescriptors()
+        }
+    }
+
+    /**
+     * Loads the mmproj projector the user imported for [modelKey], if any.
+     *
+     * A missing or mismatched projector never blocks a text model: the failure
+     * is surfaced once and the app continues without vision until the user
+     * imports a projector that matches this GGUF.
+     */
+    private suspend fun attachProjector(modelKey: String) {
+        val configured = settings.projectorFor(modelKey) ?: return
+        val projector = java.io.File(configured)
+        if (!projector.isFile) {
+            // The models directory can be cleared by the OS; drop the stale link
+            // instead of failing every load with the same error.
+            settings.setProjectorFor(modelKey, null)
+            ui { chatError = "The vision projector for this model is missing. Import it again in Model Hub." }
+            return
+        }
+        runCatching {
+            kotlinx.coroutines.withContext(inference) {
+                engineMutex.withLock { engine.loadProjector(projector.absolutePath) }
+            }
+        }.onFailure { failure ->
+            ui { chatError = "Vision unavailable: ${failure.message ?: "the mmproj projector could not be loaded."}" }
+        }
+    }
+
+    /**
+     * Registers an imported mmproj GGUF against [modelKey] and loads it now when
+     * that model is the active one, so vision works without a reload.
+     */
+    /** The projector registered for [modelKey], or null when it has none. */
+    fun projectorForModel(modelKey: String): String? = settings.projectorFor(modelKey)
+
+    /** Forgets the projector registered for [modelKey]; vision stops on next load. */
+    fun registerProjectorRemoval(modelKey: String) {
+        settings.setProjectorFor(modelKey, null)
+    }
+
+    /** Surfaces a non-fatal problem in the same place every other error goes. */
+    fun reportError(message: String) {
+        ui { chatError = message }
+    }
+
+    fun registerProjector(modelKey: String, projectorPath: String) {
+        settings.setProjectorFor(modelKey, projectorPath)
+        if (activeModelPath != modelKey) return
+        viewModelScope.launch(inference) {
+            engineMutex.withLock {
+                runCatching { engine.loadProjector(projectorPath) }
+                    .onSuccess { ui { chatError = null } }
+                    .onFailure { failure ->
+                        ui { chatError = "Vision unavailable: ${failure.message ?: "the projector could not be loaded."}" }
+                    }
+            }
         }
     }
 

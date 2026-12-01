@@ -3,7 +3,9 @@ name: Build Android APK
 on:
   workflow_dispatch:
   pull_request:
-    branches: [main]
+    # feat/v3.0.0-complete is the base of the stacked v3.0.1 review branch, so
+    # PR #32 gets an APK on every push without a manual workflow dispatch.
+    branches: [main, feat/v3.0.0-complete]
     types: [opened, synchronize, reopened, labeled, unlabeled]
     paths:
       - 'android-app/**'

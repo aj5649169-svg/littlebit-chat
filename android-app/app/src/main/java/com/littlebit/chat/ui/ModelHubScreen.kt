@@ -70,6 +70,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material.icons.filled.Add
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -616,6 +619,32 @@ private fun LocalModelCard(
     onDelete: () -> Unit,
 ) {
     var menuOpen by remember(file.absolutePath) { mutableStateOf(false) }
+    val context = LocalContext.current
+    // mmproj projector pairs 1:1 with this model file; importing copies it into
+    // app-private storage and loads it as soon as this model is active.
+    var projector by remember(file.absolutePath) {
+        mutableStateOf(vm.projectorForModel(file.absolutePath))
+    }
+    val scope = rememberCoroutineScope()
+    var importingProjector by remember(file.absolutePath) { mutableStateOf(false) }
+    val pickProjector = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        importingProjector = true
+        scope.launch {
+            val imported = runCatching {
+                withContext(Dispatchers.IO) {
+                    com.littlebit.chat.data.ModelFiles.copyModelToAppStorage(context, uri).absolutePath
+                }
+            }
+            importingProjector = false
+            imported.onSuccess { path ->
+                vm.registerProjector(file.absolutePath, path)
+                projector = path
+            }.onFailure { vm.reportError("Projector import failed: ${it.message}") }
+        }
+    }
     Card(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shape = CrispShapes.card,
@@ -630,6 +659,15 @@ private fun LocalModelCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Text(
+                        when {
+                            importingProjector -> "Importing vision projector…"
+                            projector != null -> "Vision · mmproj imported"
+                            else -> "Text only · no projector"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 TonalPillButton(text = "Load", primary = true, enabled = enabled, onClick = onLoad)
                 Box {
@@ -637,6 +675,23 @@ private fun LocalModelCard(
                         Icon(Icons.Default.MoreVert, contentDescription = "Model actions")
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (projector == null) "Import vision projector" else "Replace vision projector") },
+                            leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                            enabled = !importingProjector,
+                            onClick = { menuOpen = false; pickProjector.launch(arrayOf("*/*")) },
+                        )
+                        if (projector != null) {
+                            DropdownMenuItem(
+                                text = { Text("Remove vision projector") },
+                                enabled = !importingProjector,
+                                onClick = {
+                                    menuOpen = false
+                                    vm.registerProjectorRemoval(file.absolutePath)
+                                    projector = null
+                                },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Delete copy") },
                             leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
