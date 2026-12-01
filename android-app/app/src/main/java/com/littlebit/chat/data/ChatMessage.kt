@@ -7,7 +7,7 @@ import java.util.UUID
  * One alternative reply for a swiped assistant turn.
  *
  * A message with no swipes stores its text in [ChatMessage.content] and keeps
- * [variants] empty, so every pre-swipe export, import and database row stays
+ * `variants` empty, so every pre-swipe export, import and database row stays
  * byte-identical. The first swipe renames the existing reply to variant 0 and
  * appends the new one, which keeps `activeVariant` mapping stable across
  * reloads.

@@ -166,6 +166,11 @@ of a later one.
 | `5f5dcbb` | [46632279107](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46632279107) | `build` (job 142589633065) | **success** — completed 11:08:33Z, two annotations (action-version deprecation) |
 | `5f5dcbb` | [46632279259](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46632279259) | `Detekt (Kotlin)` (job 142589634028) | **success** — completed 11:01:12Z, one deprecation annotation |
 | `5f5dcbb` | [46632279259](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46632279259) | `Android Lint (Offline + Standard)` (job 142589634600) | **cancelled** at 11:09:12Z — not a source failure: the job's own annotation is `Canceling since a higher priority waiting request for static-analysis-refs/pull/32/merge exists` (branch `concurrency`). Detekt in the same run is green; lint is re-judged on the next push |
+| `b4d66be` | [46634854349](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46634854349) | `Detekt (Kotlin)` (job 142598674333) | **success** — completed 11:17:08Z, one `Node.js 20 is deprecated` annotation |
+| `b4d66be` | [46634854349](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46634854349) | `Android Lint (Offline + Standard)` (job 142598673827) | **success** — completed 11:27:19Z, two action-version deprecation annotations only. This is the re-judged lint the `5f5dcbb` cancellation deferred to |
+| `b4d66be` | [46634854377](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46634854377) | `qodana` (job 142598543700) | **success** — completed 11:23:44Z; check run 142602237897 reads `0 new problems found by Qodana for JVM` with 0 annotations. The report artifact still lists the 30 pre-existing findings handled in §14 |
+| `b4d66be` | [46634854352](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46634854352) | `build` (job 142598543312, attempt 1) | **failure** — step 14 died at 11:21:32Z inside `ggml-cpu` `FetchContent`: `kleidiai-v1.32.0-src.tar.gz` returned `HTTP/2 618` from `release-assets.githubusercontent.com`. The same CDN flake that hit job 142561911786 on `b02c477`; no source change was made |
+| `b4d66be` | [46634854352](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46634854352) | `build` (job 142604385487, attempt 2) | **success** — re-ran the failed job unchanged; completed 11:34:57Z, step 14 at 11:34:36Z, `Verify JNI exports` success, debug APK uploaded |
 
 The `5f5dcbb` batch is the P0 + P2 repair set: the test fixture, TTS model identity, deferred
 native close, fail-closed voice selection, process-wide ASR session ids with instance matching,
@@ -201,3 +206,129 @@ transported by `datatransport` are removed in `src/offline/AndroidManifest.xml`.
 - Local Dream (CC BY-NC 4.0) code is not copied; only `alibaba/MNN` (Apache-2.0) and public math are
   referenced. Edge Gallery's ML Kit backends stay excluded.
 - Device acceptance (Realme P3 Ultra) is owner-only and is reported here as **unverified**.
+
+## 13. P1 — native MNN source-level completion
+
+`third_party/MNN` was initialised read-only at the pinned submodule commit
+`7e3c6fb5225d3ccf22807ee641332669df34650d` (MNN 3.6.2, the commit the CI step
+"Checkout pinned inference engines" fetches). That made the upstream sources
+available for line-by-line comparison instead of guesswork. No file under
+`third_party/` was modified and the submodule pointer is unchanged.
+
+### 13.1 The executor scope was never entered (fixed)
+
+MNN executes Express graphs lazily by default: `Executor::lazyEval` is `true`
+(`include/MNN/expr/Executor.hpp:53`) and is only cleared by `makeRuntime()`
+under `if (auto executor = ExecutorScope::Current())`. `sd_jni.cpp` renders on a
+JNI thread that never entered a scope, so `Current()` returned null, the
+`lazyEval = false` was skipped, and every sampler op stayed retained in the
+graph until the next `readMap` — unbounded growth across 15–40 steps on a device
+already holding a 512×512 UNet. Upstream's own diffusion pipeline clears it
+unconditionally (`transformers/diffusion/engine/src/stable_diffusion.cpp:65-67`).
+`MnnEngine::generate` now enters `MX::ExecutorScope` over
+`MX::Executor::getGlobalExecutor()` before the runtime is created, so the scope
+outlives every module it is used with.
+
+### 13.2 Batch-one CLIP bounds (fixed)
+
+`embeddingFor()` slices the embedding buffer at `begin()+per` and
+`begin()+2*per`, where `per = kTextLen * hidden`. The size check
+`embeddings.size() == 2*kTextLen*hidden` lived inside the `batch == 2` branch
+only, so a batch-one encoder whose two passes disagreed on `hidden` left the
+buffer short and the second slice walked past its end. Both branches are now
+validated, and the two batch-one passes must report the same hidden size.
+
+### 13.3 UNet output (fixed)
+
+The noise prediction is now validated as `{unetBatch, 4, latentH, latentW}` —
+four channels even for a nine-channel inpainting UNet — before it is combined
+elementwise with the sampled latent. This replaces the narrower batch-two-only
+`dim[0] == 2` check, which had left the single-batch path unchecked.
+
+### 13.4 Prepared-module / resize sequencing (verified, unchanged)
+
+`PreparedModule::run` is equivalent to upstream `forwardWithResizeCache`
+(`stable_diffusion.cpp:164-186`): `Session_Resize_Check` → one `onForward` →
+`Session_Resize_Fix` → mark prepared, then the real forward. It was not changed,
+because changing it would diverge from the vendor contract.
+
+### 13.5 Scheduler (verified, unchanged)
+
+Both halves were compared term for term: `scaledLinearAlphas()` against
+`PNDMScheduler` (`scheduler.cpp:26-31`); the timestep grid
+`1 + (iterNum-1-i)*step` (`stable_diffusion.cpp:331-335`) against `timesteps[i]`;
+and `pndmStep` against `step_plms` (`stable_diffusion.cpp:196-235`), including
+the `index != 1` push rule, the `ets >= 4` eviction, the 3/16/5, 23/16/5 and
+55/59/37/9 coefficient sets, and the final `(alpha_prev - alpha)/denom`
+coefficient. No divergence was found.
+
+### 13.6 Stage diagnostics (added)
+
+Every failure now names the phase it came from (`runtime`, `text encoder`,
+`vae encoder`, `sampler`, `vae decoder`); messages that already name their
+module are left untouched. A device report therefore says which module broke.
+
+### 13.7 Still unverified
+
+No physical device was available, the SIGSEGV is not reproduced, and no symbol
+file exists for the crashed Build ID `0ef244b59c4c93633c8cb1d2e4ac7339f14e539d`.
+CI proves this batch compiles and links; it does **not** prove runtime
+crash-freedom.
+
+## 14. P3 — Qodana, resolved against the authenticated report
+
+The `b4d66be` report artifact (`qodana-report`, id 15481044193, 3,771,671 bytes)
+was downloaded through the GitHub integration and read from
+`report/results/result-allProblems.json`. It lists **30** problems — the two
+KDoc links repaired in `390e759` are already absent, which confirms that fix
+landed. Disposition:
+
+| Count | Finding | Disposition |
+|---|---|---|
+| 12 | Long overload to Duration conversion | **fixed** — `delay`/`withTimeoutOrNull` take `Duration` in `ChatScreen.kt`, `ChatViewModel.kt`, `ModelApproval.kt`, `SettingsScreen.kt` |
+| 8 | Unstable API Usage (`externalNativeBuild`, `cmake`, `repositoriesMode`, `FAIL_ON_PROJECT_REPOS`) | **not defects** — these are the supported AGP/Gradle DSL entry points; no inspection, baseline or threshold was disabled |
+| 5 | Unresolved KDoc link (`id`, `variants`, `PromptBudgetTest`, `current_node`, `onToken`) | **fixed** — each names a JSON key, a test class or an interface member, so it is a code span now |
+| 1 | Constant conditions, `SillyTavernJsonl.kt:107` | **fixed** — the `parsed in 0 until swipes.size` branch could only return 0, which `else -> 0` already did |
+| 1 | Redundant call on not-null type, `ChatScreen.kt:487` | **false positive** — `summaryText` is `vm.currentSession?.summaryText`, i.e. `String?`; `.orEmpty()` is required |
+| 1 | `StringBuilder.append(CharArray, offset, len)` | **fixed** — `appendRange` |
+| 1 | Unnecessary non-capturing group, `components.kt:571` | **fixed** — the outer capture already scopes the alternation |
+| 1 | Android Resources Validation (Critical), `@xml/network_security_config` | **false positive** — the file exists at `android-app/app/src/standard/res/xml/network_security_config.xml`; Qodana's model does not merge the `standard` flavour's `res/` |
+
+20 of the 30 are fixed in this batch; the other 10 are documented above with the
+evidence for why they are not code defects.
+
+### 14.1 Android SDK message
+
+`Please, specify sdk 'Android API 35, extension level 13 Platform' for module
+'android-app.app.main'` is present in `log/idea.log` at
+`2026-12-01 11:20:49,764` as an **INFO/STDERR** diagnostic emitted while
+"Preparing for the Project analysis stage". It is not a resolution failure:
+`report/results/projectStructure/SDKs.json` binds that exact SDK to
+`/opt/android-sdk/platforms/android-35/android.jar` and
+`platforms/android-35/data/res`; the indexing diagnostics for the same scan
+report `android.jar` 14,108 classes and `res` 10,979 files with zero errors; and
+30 findings were raised inside `android-app` sources. No project change is
+warranted.
+
+## 15. P4 — CI completion
+
+`b4d66be` is green on all four workflows this repository defines: `build`
+(attempt 2, job 142604385487), `Detekt (Kotlin)` (job 142598674333),
+`Android Lint (Offline + Standard)` (job 142598673827) and `Qodana` (job
+142598543700). Run ids and completion times are the rows in §11, each read from
+the job object rather than inferred from a run summary.
+
+**CodeQL.** This repository has no CodeQL workflow. `.github/workflows/` holds
+exactly `build-android-apk.yml`, `maestro-regression.yml`,
+`qodana_code_quality.yml` and `static-analysis.yml`, and a search of `.github/`
+for `codeql` returns nothing. There is no CodeQL run on this branch to complete,
+and none is claimed green.
+
+**Optimized release.** `.github/workflows/build-android-apk.yml:41` computes
+`FULL_BUILD` as `event_name != 'pull_request' || labels contains 'full-build'`,
+so every PR run so far skipped step 13 ("Build optimized release APK (full
+build)") and step 18 ("Verify offline and standard release APKs (16 KiB ELF
+pages)"). The workflow lists `labeled` in its `pull_request` trigger types, so
+the `full-build` label on PR #32 starts that path for the current head without
+touching the workflow file. The verdict is recorded in §16 when the run ends;
+until then this release path is **not** reported as verified.

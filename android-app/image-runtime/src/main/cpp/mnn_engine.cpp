@@ -292,6 +292,9 @@ bool MnnEngine::generate(
     const CancelFn& cancelled,
     std::string* backend,
     std::string* error) {
+    // Names the phase a failure came from, so a device-side report says which
+    // module broke instead of only quoting a generic MNN message.
+    std::string stage = "load";
     try {
         const Bundle bundle = resolve(dir);
         const std::string problem = missing(bundle);
@@ -318,10 +321,22 @@ bool MnnEngine::generate(
         if (turbo) steps = std::clamp(steps, 1, 8);
         const float cfg = turbo ? 1.5f : 7.5f;
 
+        // MNN evaluates Expr graphs lazily unless an executor scope is active on
+        // the calling thread. Without one, ExecutorScope::Current() in
+        // makeRuntime() returns null, the `lazyEval = false` there is skipped,
+        // and every sampler op stays retained in the graph until the next
+        // readMap — the stall/OOM path upstream's diffusion pipeline avoids by
+        // entering a scope for the whole run.
+        const auto executor = MX::Executor::getGlobalExecutor();
+        if (!executor) throw std::runtime_error("MNN could not create an executor.");
+        MX::ExecutorScope executorScope(executor);
+        stage = "runtime";
+
         auto runtime = makeRuntime(request.useGpu, threads, dir + "/.mnncache", backend);
         if (!runtime) throw std::runtime_error("MNN could not create a runtime.");
 
         // ---- Text encoder -------------------------------------------------
+        stage = "text encoder";
         const std::vector<int32_t> negativeIds = tokenizer.encode(request.negative, kTextLen);
         const std::vector<int32_t> promptIds = tokenizer.encode(request.prompt, kTextLen);
         std::vector<float> embeddings;
@@ -355,19 +370,32 @@ bool MnnEngine::generate(
             };
             if (batch == 2) {
                 encodeBatch(negativeIds, promptIds);
-                if (embeddings.size() != static_cast<size_t>(2 * kTextLen * hidden)) {
-                    throw std::runtime_error("MNN text encoder output does not match the CLIP contract.");
-                }
             } else {
+                // Batch one runs the encoder twice. Both passes must agree on the
+                // hidden size, or the unconditional/conditional slices built
+                // below are taken from a mismatched layout.
                 encodeBatch(negativeIds, {});
+                const int negativeHidden = hidden;
                 encodeBatch(promptIds, {});
+                if (negativeHidden != hidden) {
+                    throw std::runtime_error(
+                        "MNN text encoder returned inconsistent embedding sizes.");
+                }
             }
             if (hidden <= 0) throw std::runtime_error("MNN text encoder returned an empty embedding.");
+            // Both branches must leave exactly two CLIP rows: `embeddingFor`
+            // slices with begin()+per and begin()+2*per, so a short buffer would
+            // read past its end. The batch-two branch validated only inside its
+            // own `if`, which left the single-batch path unchecked.
+            if (embeddings.size() != static_cast<size_t>(2) * kTextLen * hidden) {
+                throw std::runtime_error("MNN text encoder output does not match the CLIP contract.");
+            }
             ensureNotCancelled(cancelled);
         }
         if (progress) progress(kPhaseLoading, 1, 1);
 
         // ---- Optional VAE encoder (img2img / inpainting) ------------------
+        stage = "vae encoder";
         std::vector<float> initLatent;
         std::vector<float> maskedLatent;
         const bool hasPhoto = request.photo.size() == static_cast<size_t>(request.width) * request.height * 3;
@@ -431,6 +459,7 @@ bool MnnEngine::generate(
             timesteps[i] = 1 + (steps - 1 - (steps - effective + i)) * stride;
         }
 
+        stage = "sampler";
         int unetBatch = 1;
         int unetChannels = kUnetInputChannels;
         std::vector<float> latent;
@@ -526,14 +555,21 @@ bool MnnEngine::generate(
                 // Pipeline modules may return NC4HW4; channel/batch splits and
                 // the sampler expect a plain NCHW tensor.
                 VARP converted = _Convert(outputs[0], NCHW);
+                // The noise prediction always has four channels, including for a
+                // nine-channel inpainting UNet. Validate it before it is combined
+                // elementwise with the sampled latent: a mismatched shape is
+                // broadcast or rejected deep inside MNN, far from this frame.
+                {
+                    const MX::Variable::Info* info = converted->getInfo();
+                    const std::vector<int> expected = {unetBatch, kUnetInputChannels, latentH, latentW};
+                    if (!info || info->dim != expected) {
+                        throw std::runtime_error("MNN UNet output does not match the sampled latent shape.");
+                    }
+                }
                 if (unetBatch == 2) {
                     // _Split returns an empty vector (null data pointer) when the
                     // output does not match the CFG batch; indexing it then
                     // dereferences null. Validate before touching any element.
-                    const MX::Variable::Info* outInfo = converted->getInfo();
-                    if (!outInfo || outInfo->dim.empty() || outInfo->dim[0] != 2) {
-                        throw std::runtime_error("MNN UNet output batch does not match the CFG batch of 2.");
-                    }
                     auto split = _Split(converted, {1, 1}, 0);
                     if (split.size() != 2 || !split[0].get() || !split[1].get()) {
                         throw std::runtime_error("MNN could not split the UNet CFG output.");
@@ -634,6 +670,7 @@ bool MnnEngine::generate(
         }
 
         // ---- VAE decoder --------------------------------------------------
+        stage = "vae decoder";
         if (progress) progress(kPhaseVae, 0, 1);
         {
             ModuleHandle decoder = loadModule(
@@ -669,7 +706,14 @@ bool MnnEngine::generate(
         if (error) *error = "Cancelled";
         return false;
     } catch (const std::exception& exception) {
-        if (error) *error = exception.what();
+        if (error) {
+            const std::string message = exception.what();
+            // Messages that already name their module stay as they are; the rest
+            // gain the phase they failed in.
+            const bool labelled = message.rfind("MNN ", 0) == 0 || message.rfind("Image ", 0) == 0 ||
+                                  message.rfind("This MNN", 0) == 0;
+            *error = labelled || stage.empty() ? message : stage + ": " + message;
+        }
         return false;
     } catch (...) {
         if (error) *error = "MNN image generation failed unexpectedly.";

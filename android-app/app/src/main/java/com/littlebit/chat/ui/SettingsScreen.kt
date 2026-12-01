@@ -69,6 +69,7 @@ import com.littlebit.chat.engine.SamplerConfig
 import com.littlebit.chat.engine.speech.SpeechModelStore
 import com.littlebit.chat.ui.theme.LocalReduceMotion
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -113,7 +114,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
             val ram = queryRam(context)
             totalRam = ram.total
             availRam = ram.avail
-            delay(2000)
+            delay(2000.milliseconds)
         }
     }
 
@@ -280,7 +281,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                                 while (out.length < limit) {
                                     val n = reader.read(buf, 0, minOf(buf.size, limit - out.length))
                                     if (n < 0) break
-                                    out.append(buf, 0, n)
+                                    out.appendRange(buf, 0, n)
                                 }
                                 out.toString()
                             }

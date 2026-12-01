@@ -61,6 +61,7 @@ import com.littlebit.chat.net.CloudPreset
 import com.littlebit.chat.net.CloudRequest
 import com.littlebit.chat.web.SearchPrompts
 import com.littlebit.chat.web.SearchQueryBuilder
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.asCoroutineDispatcher
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -511,7 +512,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // the engine mutex, so a retry queues behind it instead of overlapping.
         cancelWatchdog?.cancel()
         cancelWatchdog = viewModelScope.launch {
-            delay(CANCEL_RELEASE_TIMEOUT_MS)
+            delay(CANCEL_RELEASE_TIMEOUT_MS.milliseconds)
             if (!studioBusy) return@launch
             Diagnostics.record(
                 imageOperation,
@@ -562,7 +563,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { com.littlebit.chat.studio.SdNative.cancel() }
             }
             job.cancel()
-            val released = withTimeoutOrNull(STUDIO_RELEASE_TIMEOUT_MS) { job.join() } != null
+            val released = withTimeoutOrNull(STUDIO_RELEASE_TIMEOUT_MS.milliseconds) { job.join() } != null
             if (!released) {
                 // The native call still owns the context. Never free it and never
                 // start a second heavy allocation beside it.
@@ -758,7 +759,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             "reopen Image Studio after the stuck step exits."
                         return@launch
                     }
-                    delay(250)
+                    delay(250.milliseconds)
                 }
             }
             val clearRamNote = notice == null && ramNote != null
@@ -1132,8 +1133,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         backgroundJob?.cancel()
         if (settings.unloadPolicy == "Off") return
         backgroundJob = viewModelScope.launch {
-            if (settings.unloadPolicy == "After 1 min") delay(60000)
-            while (busy) delay(500)
+            if (settings.unloadPolicy == "After 1 min") delay(60000.milliseconds)
+            while (busy) delay(500.milliseconds)
             if (isLoaded) unloadModel(reason = "Model unloaded while in background to save RAM")
         }
     }
@@ -1614,7 +1615,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val minutes = idleUnloadMinutes()
         if (minutes <= 0 || !engine.isLoaded) return
         idleJob = viewModelScope.launch {
-            delay(minutes * 60_000L)
+            delay((minutes * 60_000L).milliseconds)
             if (!engine.isLoaded) return@launch
             if (busy || isGenerating || benchmarking || studioBusy) return@launch
             if (ttsController?.speakingId?.value != null) return@launch
@@ -4177,7 +4178,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         ) return
         if (text.isEmpty() || !ThinkBlocks.isSentenceComplete(text)) return
         val debounce = viewModelScope.launch {
-            delay(1800) // debounce: user paused typing
+            delay(1800.milliseconds) // debounce: user paused typing
             if (input.trim() != text) return@launch
             if (!engine.isLoaded || isGenerating || speculative != null) return@launch
             startPrewarm(text)
@@ -4287,7 +4288,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             engine.stop()
         }
         job.cancel()
-        val acknowledged = withTimeoutOrNull(PREWARM_ACK_TIMEOUT_MS) { job.join() } != null
+        val acknowledged = withTimeoutOrNull(PREWARM_ACK_TIMEOUT_MS.milliseconds) { job.join() } != null
         Diagnostics.record(
             "chat",
             if (acknowledged) "PREWARM_CANCEL_ACKNOWLEDGED" else "PREWARM_CANCEL_TIMEOUT",

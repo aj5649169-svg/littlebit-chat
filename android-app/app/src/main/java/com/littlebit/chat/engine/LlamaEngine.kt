@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
  *
  * Threading: [loadModel] and [generate] block the calling thread. Call them
  * from a background dispatcher (e.g. Dispatchers.Default); tokens stream back
- * through [onToken] on that same background thread. Only one of
+ * through `onToken` on that same background thread. Only one of
  * [generate]/[continueGenerate] may run at a time — the ViewModel guards
  * engine access with a Mutex.
  */

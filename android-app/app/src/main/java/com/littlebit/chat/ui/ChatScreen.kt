@@ -145,6 +145,7 @@ import com.littlebit.chat.engine.ThinkBlocks
 import com.littlebit.chat.engine.TokenEstimator
 import com.littlebit.chat.ui.theme.LocalReduceMotion
 import com.littlebit.chat.ui.theme.MonoTelemetry
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1515,7 +1516,7 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
                         if (vm.input.isBlank()) {
                             estimatedTokens = 0
                         } else {
-                            delay(120)
+                            delay(120.milliseconds)
                             estimatedTokens = TokenEstimator.estimate(vm.input)
                         }
                     }
@@ -1923,7 +1924,7 @@ private fun ThermalNotice() {
         while (true) {
             val signal = ThermalGuard.read(context)
             level = ThermalGuard.classify(signal.thermalStatus, signal.headroom)
-            delay(15_000)
+            delay(15_000.milliseconds)
         }
     }
     LaunchedEffect(level) { if (level == ThermalGuard.Level.NONE) dismissed = false }

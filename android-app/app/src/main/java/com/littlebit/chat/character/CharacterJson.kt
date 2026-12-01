@@ -26,7 +26,7 @@ object CharacterJson {
     }
 
     /**
-     * Parses a card document. [id] is assigned when the document does not carry
+     * Parses a card document. The card `id` is assigned when the document does not carry
      * one inside `extensions`, so an imported card keeps a stable identity.
      */
     fun parse(json: String, fallbackId: String? = null): Result {

@@ -568,7 +568,7 @@ private fun PillOption(
     }
 }
 
-private val quantSuffixRegex = Regex("(?i)[-_]((?:I?Q[0-9][A-Z0-9_]*|TQ[12]_0|MXFP4|NVFP4|F16|BF16|F32))$")
+private val quantSuffixRegex = Regex("(?i)[-_](I?Q[0-9][A-Z0-9_]*|TQ[12]_0|MXFP4|NVFP4|F16|BF16|F32)$")
 
 internal fun modelQuantLabel(filename: String): String? {
     val stem = filename.removeSuffix(".gguf")

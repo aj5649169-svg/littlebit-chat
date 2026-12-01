@@ -102,11 +102,9 @@ object SillyTavernJsonl {
      */
     private fun swipeIndexOf(rawSwipeId: Any?, swipes: List<String>): Int {
         val parsed = (rawSwipeId as? Number)?.toInt() ?: swipes.size
-        return when {
-            parsed in 1..swipes.size -> parsed - 1
-            parsed in 0 until swipes.size -> parsed
-            else -> 0
-        }
+        // Only 0 can fall outside 1..size and still be a valid 0-based index, and
+        // that case returns 0 below, so the separate 0-based branch was dead.
+        return if (parsed in 1..swipes.size) parsed - 1 else 0
     }
 
     private fun titleFor(header: Map<*, *>?, messages: List<ChatMessage>): String {

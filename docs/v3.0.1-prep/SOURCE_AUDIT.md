@@ -234,3 +234,39 @@ from the source, not from a device run.
 - **Forks own their images.** `AttachmentStore.copyToChat` returning null (missing source or failed
   copy) now drops `imagePath` in `ChatViewModel.fork` instead of keeping the *source chat's* path, so
   deleting the original can no longer blank or rewrite the fork.
+
+## 8. MNN engine contracts checked against upstream 3.6.2
+
+`third_party/MNN` was checked out read-only at the pinned commit
+`7e3c6fb5225d3ccf22807ee641332669df34650d`. Files read in full or in the cited ranges:
+`include/MNN/expr/Module.hpp` (1-140), `include/MNN/expr/Executor.hpp` (40-90),
+`include/MNN/expr/ExecutorScope.hpp` (1-40), `include/MNN/Interpreter.hpp` (140-170),
+`express/module/Module.cpp` (57-90, 200-260, 356-396, 521-534),
+`express/module/StaticModule.cpp` (897-915),
+`transformers/diffusion/engine/src/scheduler.cpp` (whole file, 37 lines),
+`scheduler.hpp` (whole file), `stable_diffusion.cpp` (1-384).
+Local files read in full: `mnn_engine.cpp` (680 lines), `mnn_engine.h`, `mnn_tokenizer.h`,
+`mnn_tokenizer.cpp` (`encode`, `load`, merges parser), `sd_jni.cpp` (372 lines).
+
+| Contract | Upstream | Local | Verdict |
+|---|---|---|---|
+| Beta schedule | `linspace(sqrt(0.00085), sqrt(0.012), 1000)`, `1-b²`, cumulative product | `scaledLinearAlphas()` | identical |
+| Timestep grid | `1 + (iterNum-1-i)*(1000/iterNum)` | same expression | identical |
+| PLMS update | `step_plms` push rule, `ets>=4` eviction, 3/16/5, 23/16/5, 55/59/37/9, `(α_prev-α)/denom` | `pndmStep` | identical |
+| Resize sequencing | `Session_Resize_Check` → `onForward` → `Session_Resize_Fix` → prepared | `PreparedModule::run` | identical |
+| Executor laziness | `exe->lazyEval = false` for the whole run | was skipped when `Current()` was null | **diverged, fixed** |
+| CLIP embedding rows | upstream always encodes batch 2 into a fixed `{2,77}` input | one-pass fallback sliced without a size check | **fixed** |
+| UNet output shape | upstream indexes `splitvar[1]` without validation | validated only for batch 2 | **widened to both** |
+
+Two further observations that were deliberately **not** changed, because they are
+upstream behaviour and not defects:
+
+- `_Const`-based scalar arithmetic and `_Split` on the CFG batch are exactly what
+  upstream does; the local guards around them only check shapes, they do not
+  restructure the graph.
+- `Module::Config::shapeMutable = false` matches upstream's diffusion config, so
+  the resize calls are belt-and-braces rather than a dynamic-shape requirement.
+
+Ranges **not** read: `express/module/DynamicModule.cpp`, the OpenCL backend,
+`transformers/llm/**`, and the converter. They are outside the Stable Diffusion
+1.5 inference path this engine uses.
