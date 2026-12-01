@@ -24,6 +24,17 @@ class PreviousExitTest {
     }
 
     @Test
+    fun `only crash class exits are shown to the user`() {
+        assertTrue(PreviousExit.isFatal(record(reason = 4)))
+        assertTrue(PreviousExit.isFatal(record(reason = 5)))
+        assertTrue(PreviousExit.isFatal(record(reason = 6)))
+        // A swipe-away, a low-memory kill and a package update are normal ends.
+        assertFalse(PreviousExit.isFatal(record(reason = 10)))
+        assertFalse(PreviousExit.isFatal(record(reason = 3)))
+        assertFalse(PreviousExit.isFatal(record(reason = 16)))
+    }
+
+    @Test
     fun `format is one line with reason, library detail, memory and age`() {
         val line = PreviousExit.format(
             record(reason = 5, description = "libsd_jni.so", importance = 100, pssKb = 1_863_680, timestamp = 1_000),

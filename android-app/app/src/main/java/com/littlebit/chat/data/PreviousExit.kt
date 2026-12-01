@@ -63,6 +63,13 @@ object PreviousExit {
     fun isNativeCrash(record: Record): Boolean = record.reasonCode == REASON_CRASH_NATIVE
 
     /**
+     * Deaths the user should hear about. A swipe-away or a package update is a
+     * normal end; a crash, a native crash or an ANR is not, and the previous
+     * process could not say so itself.
+     */
+    fun isFatal(record: Record): Boolean = record.reasonCode in FATAL_REASONS
+
+    /**
      * One line for the diagnostics trace and the exit log, e.g.
      * `reason=CRASH_NATIVE code=5 importance=100 detail=libsd_jni.so pssMb=1820 age=3m`.
      */
@@ -93,12 +100,18 @@ object PreviousExit {
      * no record (first launch after install, Android 10, or a permission
      * refusal) — never throws.
      */
-    fun recover(context: Context): String? {
+    fun recover(context: Context): String? = recoverAll(context)?.line
+
+    /** [recover] plus the record it was built from, so a caller can classify it. */
+    fun recoverAll(context: Context): Recovery? {
         val record = readPrevious(context) ?: return null
         val line = format(record, processStartWallMs())
         persist(context.filesDir, line)
-        return line
+        return Recovery(line, record)
     }
+
+    /** The formatted line with the record behind it. */
+    data class Recovery(val line: String, val record: Record)
 
     private fun readPrevious(context: Context): Record? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
@@ -145,4 +158,7 @@ object PreviousExit {
 
     /** Matches `ApplicationExitInfo.REASON_CRASH_NATIVE`. */
     private const val REASON_CRASH_NATIVE = 5
+
+    /** `REASON_CRASH` (4), `REASON_CRASH_NATIVE` (5), `REASON_ANR` (6). */
+    private val FATAL_REASONS = setOf(4, 5, 6)
 }

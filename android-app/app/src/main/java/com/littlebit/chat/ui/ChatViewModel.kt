@@ -1208,8 +1208,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // Android 11+ records why the previous process died even when a native
         // SIGSEGV skipped every Kotlin handler. Keeping the line on disk means
         // the crash survives the next 256 trace events and lands in exports.
-        PreviousExit.recover(getApplication())?.let { line ->
+        PreviousExit.recoverAll(getApplication())?.let { (line, record) ->
             Diagnostics.record("process-exit", "PREVIOUS_EXIT", line)
+            // Crashes are the one previous exit the user has to be told about:
+            // the process that died could not show anything.
+            if (PreviousExit.isFatal(record)) {
+                chatError = "The previous session ended unexpectedly (${PreviousExit.reasonLabel(record.reasonCode)}). " +
+                    "Diagnostics were saved; export them from Settings if it happens again."
+            }
         }
         VulkanCrashGuard.consume(getApplication<Application>().filesDir)?.let {
             forceCpuAfterVulkanCrash = true
