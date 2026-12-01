@@ -1,0 +1,167 @@
+# Reference Source Audit — v3.0.1-prep
+
+Scope: every non-trivial mechanism added on `feat/v3.0.1-prep` (GGUF vision, offline
+speech, MNN Stable Diffusion rendering, diagnostics) was compared against the actual
+upstream source that ships the same mechanism. Nothing in this file is quoted from
+memory or from a generated summary: each entry names the exact path and line range
+that was opened in this workspace or in the extracted reference archive.
+
+Reference trees used:
+
+| Tree | Version / commit | Location |
+| --- | --- | --- |
+| llama.cpp (pinned submodule) | `6aee50801d091f78b3baacd505f5e95d8e8f6838` | `third_party/llama.cpp` |
+| MNN reference checkout | `7e3c6fb5225d3ccf22807ee641332669df34650d` (3.6.2) | `_sources/mnn.zip` → local reference copy |
+| Edge Gallery | `1.0.23` | `_sources/gallery-1.0.23.zip` |
+| Local Dream | `2.8.1` | `_sources/local-dream-2.8.1.zip` |
+| Antigravity research notes | delivered handoff docs | `_sources/drive/03_VISION.md`, `04_TTS.md`, `10_RISKS.md`, `_sources/handoff/`, `_sources/hp/` |
+
+`_sources/` is reference material and is deliberately untracked.
+
+## 1. GGUF vision (libmtmd)
+
+Upstream, pinned `tools/mtmd`:
+
+- `third_party/llama.cpp/tools/mtmd/mtmd.h:78-83` — `struct mtmd_input_text { text, text_len, add_special, parse_special }`.
+- `mtmd.h:138` — `mtmd_default_marker()`.
+- `mtmd.h:144-148` — `mtmd_init_from_file(mmproj, text_model, ctx_params)`; returns `nullptr` on failure.
+- `mtmd.h:322-340` — `mtmd_tokenize(ctx, output, text, bitmaps, n_bitmaps)` contract: number of bitmaps must equal the number of markers; **return 0 success, 1 bitmap/marker count mismatch, 2 media preprocessing error**.
+- `mtmd.h:409` — the text model passed to `mtmd_init_from_file()` is required at eval time.
+- `mtmd-helper.h:154` — `mtmd_helper_get_n_pos()`; `mtmd-helper.h:166-174` — `mtmd_helper_eval_chunks(ctx, ctx_llama, chunks, n_past, seq_id, logits_last, &new_n_past)`.
+- `mtmd.cpp:1838-1841` and `1881` — the count-mismatch path that yields return code `1`; `mtmd.cpp:1934`, `1955`, `2079` — preprocessing failure paths that yield `2`.
+
+Our call sites, verified line by line against those signatures:
+
+- `android-app/app/src/main/cpp/llama_jni.cpp:12-13` — includes `<mtmd.h>` and `<mtmd-helper.h>`.
+- `llama_jni.cpp:1654` — `mtmd_init_from_file(path, e->model, params)`.
+- `llama_jni.cpp:1757` — `mtmd_bitmap_init(width, height, rgb.data())`.
+- `llama_jni.cpp:1765` — `mtmd_input_text{prompt.c_str(), prompt.size(), false, true}` (special tokens are already applied by the chat template, so `add_special=false`; `parse_special=true` so the media marker is recognised).
+- `llama_jni.cpp:1774` — `mtmd_tokenize(e->mtmd, chunks.get(), &text, bitmaps, 1)`; return code mapped exactly as the header documents (1 → marker/bitmap mismatch, 2 → preprocess failure).
+- `llama_jni.cpp:1825` — `mtmd_helper_eval_chunks(...)` with `n_past = 0`, `seq_id = 0`.
+
+Decision recorded: vision is `libmtmd` from the pinned llama.cpp, not LiteRT-LM. The
+projection file is loaded by `mtmd_init_from_file` itself, so no separate projector
+parser is needed.
+
+## 2. MNN Stable Diffusion graph
+
+Upstream MNN (`transformers/diffusion/engine/src/stable_diffusion.cpp`):
+
+- `load()` at `:42`; latent input `mLatentVar = _Input({1, 4, 64, 64}, NCHW, float)` at `:84`; `mLatentVar->writeMap<int8_t>()` at `:87` forces the input allocation; `mSampleVar = _Concat({mLatentVar, mLatentVar}, 0)` at `:90` builds the 2-batch CFG sample.
+- `forwardWithResizeCache(index, inputs)` at `:162`; the three graph stages are invoked at `:137` (text encoder), `:145` (UNet), `:153` (VAE decoder).
+- Denoise loop: latent upload `memcpy(mLatentVar->writeMap<int8_t>(), ...)` at `:260`; `_Concat({plms, plms}, 0)` at `:278`; UNet call at `:279`; `_Split(noise_pred, {2}, 0)` at `:284` (CFG split); `step_plms` at `:290`, defined at `:197`.
+- VAE: `latent * _Const(1 / 0.18215)` at `:304`, `_Relu6(image * 0.5 + 0.5, 0, 1)` at `:311`.
+- `express/NeuralNetWorkOp.cpp:553-574` — `_Split(value, size_splits, axis)`: output count is derived from `size_splits`, so a CFG split of the 2-batch output must be exactly `{2}`.
+
+Local Dream 2.8.1 (`app/src/main/cpp/src/PipelineSd15Cpu.hpp`) was read as the
+"known-good Android integration" of the same graphs: `beginDenoise()` at `:116-186`
+binds the `sample`, `timestep` and encoder inputs on a freshly created interpreter and
+session, and the VAE statistics pass at `:100-113` copies host tensors with explicit
+`latent_count * sizeof(float)` memcpys. That is the shape/count discipline our JNI
+mirrors.
+
+Our renderer (`android-app/image-runtime/src/main/cpp/mnn_engine.cpp`):
+
+- `:164-181` — `tensorElements(shape)` and `requireElements(actual, shape)`; every
+  input write now refuses a count that does not match the declared shape instead of
+  writing past the tensor (the `writeMap` helper at `:183-190`).
+- `:193-205` — `intInput()` / `timestepInput()` build 1-D inputs through the same
+  checked path; the UNet timestep is `int32`, matching upstream's
+  `mTimestepVar = _Input({1}, NCHW, halide_type_of<int>())` at stable_diffusion.cpp:86.
+- `:307-308` — latent dimensions are derived as `width / 8`, `height / 8`.
+- `:402-403` — the VAE encoder output must be exactly `{1, 4, latentH, latentW}`.
+- `:417`, `:436-461` — noise and latent buffers are sized from the same
+  `4 * latentH * latentW` element count before any `memcpy`.
+
+## 3. SIGSEGV investigation
+
+Crash evidence (owner logcat):
+
+- `SIGSEGV code 1 (SEGV_MAPERR) fault addr 0x0` in `libsd_jni.so`
+- Build ID `0ef244b59c4c93633c8cb1d2e4ac7339f14e539d`, thread `LittleBit image`
+- `Java_com_littlebit_chat_studio_SdNative_nativeRender+1500`
+- Repro: `taobao-mnn/stable-diffusion-v1-5-mnn-opencl`, 512×512, 15 steps, Realme P3
+  Ultra, crash reported at Step 1/15.
+
+What the audit establishes:
+
+1. The fault address is `0x0`, i.e. a null dereference, not a wild pointer.
+2. At the reported step the graph is in the UNet stage — the `_Concat({latent, latent}, 0)`
+   → UNet → `_Split(noise_pred, {2}, 0)` path above.
+3. Our input maps are now element-count-checked (`tensorElements`/`requireElements`),
+   and the previously added null guard in the engine entry point is defensive: it
+   converts a null handle into a Kotlin-visible error instead of a crash.
+
+What cannot be established without more evidence:
+
+- The exact frame beyond `nativeRender+1500`: the symbol archive from the
+  `native-symbols` workflow covers builds from commit `df3ccc2` onward, and the crash
+  predates it. `llvm-symbolizer`/`addr2line` against Build ID
+  `0ef244b59c4c93633c8cb1d2e4ac7339f14e539d` has no matching symbol file, so the
+  offset cannot be attributed to a source line.
+
+Therefore the null-guard commit (`90a9660`) and the element-count checks in this
+branch are recorded as **defensive corrections, not a confirmed root-cause fix**. The
+hypothesis that best fits the evidence (null GPU/OpenCL buffer handed to the UNet
+session on an Adreno device) remains a hypothesis until a symbolicated build reproduces
+it.
+
+## 4. Offline speech
+
+Edge Gallery `Android/src/app/src/main/java/com/google/ai/edge/gallery/ui/common/tts/TtsPlaybackController.kt`:
+
+- `:123-129` — `internal interface AudioFocusController { fun requestFocus(onFocusLost: () -> Unit) }`
+- `:131-134` — `NoOpAudioFocusController` for environments without audio.
+- `:137-161` — `AndroidAudioFocusController`: builds an `AudioFocusRequest` with
+  `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` at `:146`, and maps
+  `AUDIOFOCUS_LOSS` / `AUDIOFOCUS_LOSS_TRANSIENT` to `onFocusLost()` at `:155-156`.
+- `:308`, `:324`, `:340` — controller injected into the playback controller; `:906`,
+  `:1068` — `requestFocus(onFocusLost = ::pause)` before playback.
+
+Our layer (`android-app/app/src/main/java/com/littlebit/chat/engine/speech/`):
+
+- `AudioFocusGate.kt:1-91` — same pattern with explicit `Event { PAUSE, DUCK, RESUME, STOP }`,
+  a `request((Event) -> Unit): Boolean` that is idempotent, and an `abandon()` that
+  always unregisters the noisy receiver and abandons the request. Beyond Edge Gallery
+  it handles `AUDIOFOCUS_GAIN` as an explicit `RESUME` and the
+  `ACTION_AUDIO_BECOMING_NOISY` broadcast as a `PAUSE`.
+- `SpeechQueue.kt:1-67` — clause state machine (`IDLE/SPEAKING/PAUSED/FINISHED`);
+  `pause()` holds the index so `resume()` restarts the current clause instead of
+  skipping it; `advance()` is only legal while `SPEAKING`.
+- `SpeechText.kt` — sentence/comma clause splitter with a per-clause length cap.
+- `OfflineTtsController.kt` — speaks one clause at a time, tags utterance ids with the
+  session so a `done` from a stopped reply cannot advance its replacement, marshals all
+  engine and listener calls to the main looper, and abandons audio focus on
+  stop/finish/failure.
+
+Deliberate deviation from Edge Gallery: `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK` is
+ignored rather than ducked. `android.speech.tts.TextToSpeech` has no mid-utterance
+volume ramp, and re-speaking the clause to lower it would repeat words.
+
+Antigravity's `_sources/drive/04_TTS.md` was the research input for this design; the
+shipped path stays the **platform** `TextToSpeech` engine. `TtsBackend`, `PcmPlayer`
+and `SpeechModelStore` stay unreferenced until a real neural backend exists — no
+platform voice is labelled neural.
+
+Note: `_sources/drive/10_RISKS.md` was searched for the SIGSEGV evidence and does not
+contain it; the crash facts above come only from the owner's logcat.
+
+## 5. Diagnostics
+
+- `engine/InFlightMarker.kt` — writes a marker (kind + timestamp, no message text)
+  before a native/image operation and clears it on clean completion.
+- `data/PreviousExit.kt` — reads `ActivityInfo`-style `ApplicationExitInfo` on API 30+
+  and reports `REASON_CRASH_NATIVE` with the Build ID and timestamp.
+- `ui/ChatViewModel.kt` — arms the marker before model loads / image renders and
+  surfaces `PREVIOUS_EXIT` once per launch.
+- `engine/VulkanCrashGuard` delegates to the same marker so there is one breadcrumb
+  format.
+
+## 6. Gaps
+
+- `third_party/MNN` is not initialised in this workspace; the MNN references above
+  were read from an extracted reference copy of the same pinned commit.
+- No symbol file exists for the crashed Build ID, so the SIGSEGV offset is not
+  attributed to a source line (Section 3).
+- Physical-device acceptance (real audio focus transitions, Realme P3 Ultra image
+  render) is owner-only and is not claimed here.

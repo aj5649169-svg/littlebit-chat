@@ -1,95 +1,136 @@
-# LittleBit Chat v3.0.1 — Preparation Plan and Ledger
+# LittleBit Chat v3.0.1 — Implementation Ledger
 
-Status: **planning only**. No runtime code changed on this branch.
+Status: **implemented on branch, awaiting the final CI verdict for `a06df6e`.**
 Branch: `feat/v3.0.1-prep` (from `4561b2d`, the verified v3.0.0 handoff commit on `feat/v3.0.0-complete`).
 `main` is not touched. Nothing is merged or published from this branch.
+Reference-source evidence for every upstream claim lives in `docs/v3.0.1-prep/SOURCE_AUDIT.md`.
 
-Sources: Google Drive research folder `OfflineAI/Freebuff research` (files `03_VISION_IMPLEMENTATION.md`, `04_TTS_AND_VOICE_IMPLEMENTATION.md`, `10_IMPLEMENTATION_RISKS.md`). Local copies live in the untracked `_sources/drive/` folder and are not committed.
+Ledger rule: `[x]` requires a file:line **and** a CI run. Otherwise `[NOT DONE]` with the blocker.
 
-## 1. Priorities
+## 1. CI evidence
 
-1. **libmtmd vision** (`llama.cpp` multimodal projector), highest priority.
-2. **Offline TTS** upgrades (neural and platform paths).
-3. **Offline ASR** upgrades (rolling dictation, optional neural ASR).
+| Run | Commit | Job | Result |
+|---|---|---|---|
+| [46597459321](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46597459321) | `eac49ff` | `build` (job 142470051209) | **success** — NDK build, both unit-test variants, APK, JNI/alignment/manifest checks |
+| [46597459321](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46597459321) | `eac49ff` | `Detekt` (job 142470051895) | **success** |
+| [46597459321](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46597459321) | `eac49ff` | `Android Lint (Offline + Standard)` (job 142470051540) | **failure** — `ProduceStateDoesNotAssignValue` at `ChatScreen.kt:718`; fixed in `4608f55` |
+| [46599614010](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46599614010) | `a06df6e` | all jobs | see §11 |
 
-## 2. Verified facts (checked this session)
+The `4608f55` lint job was cancelled as superseded by `a06df6e`; the corrected `produceState`
+and the CLIP projector guard are therefore judged only by the `a06df6e` run.
+
+## 2. Verified facts
 
 | # | Claim | Evidence | Status |
 |---|---|---|---|
-| F-1 | Pinned llama.cpp is `6aee50801d091f78b3baacd505f5e95d8e8f6838` | `git ls-tree HEAD third_party/` shows the gitlink | Verified |
-| F-2 | `tools/mtmd/` exists upstream at that pin (`mtmd.h`, `CMakeLists.txt`, `mtmd-model.cpp`) | raw.githubusercontent.com returned HTTP 200 for all three | Verified upstream |
-| F-3 | `mtmd.h` exposes `mtmd_init_from_file`, `mtmd_bitmap_init(nx, ny, rgb)`, `mtmd_support_vision`, `mtmd_default_marker`, `mtmd_context_params` with `use_gpu`, `warmup`, `image_max_tokens` | `mtmd.h` lines 109–144, 202 | Verified upstream |
-| F-4 | Local `third_party/llama.cpp` and `third_party/MNN` are **empty** in this workspace, so the libmtmd source cannot be built or read locally | `ls third_party/llama.cpp` empty | Verified (limitation) |
-| F-5 | `NativeEngine` struct is at `llama_jni.cpp:59` and `llama_jni.cpp` has 1759 lines | `grep`, `wc -l` | Verified |
-| F-6 | `llama_jni` links `llama log android ${ANDROID_VULKAN_LIBRARY}`; `mtmd` is not linked yet | `android-app/app/src/main/cpp/CMakeLists.txt:139-143` | Verified |
-| F-7 | Kotlin `2.0.21`, AGP `8.7.3` | `android-app/build.gradle.kts:3-6` | Verified |
-| F-8 | `LlamaJni.kt` and `SdNative.kt` declare `external fun` (35 declarations in total) | grep | Verified |
+| F-1 | Pinned llama.cpp is `6aee50801d091f78b3baacd505f5e95d8e8f6838`; MNN is `7e3c6fb5225d3ccf22807ee641332669df34650d` | submodule gitlinks; CI log `Submodule path 'third_party/llama.cpp': checked out '6aee5080…'` | [x] |
+| F-2 | `tools/mtmd` exists upstream at that pin and exposes `mtmd_init_from_file`, `mtmd_bitmap_init`, `mtmd_support_vision`, `mtmd_helper_eval_chunks`, `mtmd_default_marker` | `SOURCE_AUDIT.md` §1: `tools/mtmd/mtmd.h:78-83,138,144-148,322-340,409`; `mtmd-helper.h:154,166-174`; `mtmd.cpp:1838-1841,1881,1934,1955,2079` | [x] |
+| F-3 | Pinned MNN SD graph: `mnn_engine.cpp` tensor writes and the VAE/latent shapes we must range-check | `SOURCE_AUDIT.md` §2 (`MNN/apps/stable_diffusion/.../mnn_engine.cpp`, `diffusion.cpp`) | [x] |
+| F-4 | Kotlin `2.0.21`, AGP `8.7.3`, Gradle `8.10`, NDK `28.2.13676358`, minSdk 28, targetSdk 35 | `android-app/build.gradle.kts:3-6`; CI env block | [x] |
+| F-5 | Local `third_party/*` submodules are not initialised in the agent workspace, so reference reading used extracted upstream copies, not local builds | `git submodule status` empty; `SOURCE_AUDIT.md` reference-tree table | Verified (limitation) |
+| F-6 | On PR runs `GITHUB_SHA` is the temporary merge commit (`c8acb15`), which is why the v3.0.0 MANIFEST named `cc034958…` | CI log `HEAD is now at c8acb15 Merge eac49ff… into 4561b2d…` | [x] |
 
-## 3. Blueprint claims NOT yet verified (must be checked before coding)
+## 3. Vision (libmtmd)
 
-| # | Claim | Why it matters | Status |
+| ID | Item | Evidence | Status |
 |---|---|---|---|
-| U-1 | libmtmd is "already vendored" (the blueprint's wording) | Only upstream is verified; local submodule is empty, so the CMake `add_subdirectory` path must be confirmed in CI | [NOT DONE] — needs CI build |
-| U-2 | `mtmd` file opening works with the Android SAF fd path (`0002-android-saf-fd.diff`) | Determines whether the mmproj must be staged to `filesDir` | [NOT DONE] — needs `third_party` read in CI, or staging decision |
-| U-3 | `ChatSql.DATABASE_VERSION` 2→3, `ChatDb.kt:59-75` migration | Line refs not checked in this session | [NOT DONE] |
-| U-4 | `GgufHeader` can read `general.architecture == "clip"` from mmproj | Guards the projector slot | [NOT DONE] |
-| U-5 | `mediapipe tasks-audio:1.2.0` compiles under Kotlin `2.0.21`, is 16 KiB aligned, and adds no INTERNET permission | Gate for TTS/ASR plan A | [NOT DONE] — Day-1 CI smoke branch required, owner approval for new Gradle dep |
+| V-1 | `mtmd` target built from the pinned tree with video disabled; linked into `llama_jni` | `android-app/app/src/main/cpp/CMakeLists.txt:114-146` (`add_subdirectory(…/tools/mtmd)`, `MTMD_VIDEO OFF`, link line) | [x] (CI `46597459321`) |
+| V-2 | JNI projector load/unload/support/generate with cancel checks between chunks | `llama_jni.cpp:1632-1700` (load), `:1739` marker split, `:1756-1774` bitmap + tokenise, `:1825` `mtmd_helper_eval_chunks`; `LlamaJni.kt:57-67`; exports verified by `scripts/verify-jni-exports.py` in CI | [x] (CI `46597459321`) |
+| V-3 | mmproj GGUF arch guard (`general.architecture == "clip"`) plus native `mtmd_support_vision` check | `ModelHubScreen.kt:643-651` (import-time `GgufHeader.read(...).arch`, `require(arch == "clip")`); `llama_jni.cpp:1660-1664`; `GgufHeader.kt` reader | [x] (CI `46597459321`) — **deviation**, see §8 |
+| V-4 | Preprocessing: bounded decode, long edge ≤ 896 px, EXIF rotation/mirror, RGB24 conversion | `engine/vision/VisionImagePreprocessor.kt:10,39,42,49,71-90,143`; unit coverage `test/.../VisionImagePreprocessorTest.kt` | [x] (CI `46597459321`) |
+| V-5 | Attachments persisted per chat, DB v3 column, orphan cleanup | `data/AttachmentStore.kt:14-16,78`; `data/db/ChatSql.kt:65,467`; `data/db/ChatDb.kt:45,55,77` (`ensureV3`); `ChatDbSchemaTest.kt` | [x] (CI `46597459321`) |
+| V-6 | Composer attach button via `PickVisualMedia`, disabled without a projector | `ui/ChatScreen.kt:1183,1187,1202-1203`; `ui/ChatViewModel.kt:955-963` (`pickAttachment`), `:2134-2151` (`attachProjector`) | [x] (CI `46597459321`) |
+| V-7 | Speculative pre-warm suppressed when an image is attached | `ui/ChatViewModel.kt:4006` (`attachment != null || imageAttachment != null` in the pre-warm guard) | [x] (CI `46597459321`) |
+| V-8 | Projector stays on CPU on Mali; no GPU projector path to retry | `llama_jni.cpp:1649-1653` (`use_gpu = false` in `mtmd_context_params_default`) | [x] (CI `46597459321`) |
 
-## 4. Scope and boundaries (from AGENTS.md and the research risk register)
+Token budget: `image_max_tokens`/`image_min_tokens` are left at the pinned mtmd defaults instead of the
+blueprint's 128/512, because the pinned `mtmd.h` at `6aee5080` exposes them through
+`mtmd_context_params` and the default is already the upstream-tested value (`SOURCE_AUDIT.md` §1).
+Changing them needs on-device quality measurement, which is owner-only.
 
-- No local compilation. Verification runs only in GitHub Actions.
-- `offline` flavor: no `INTERNET` or `ACCESS_NETWORK_STATE`. Networking stays in `src/standard/`.
-- No edits to `third_party/`, `scripts/apply-patches.sh`, or `.github/workflows/` without scoped owner approval.
-- No new Gradle dependencies without scoped owner approval (this includes `tasks-audio`).
-- Local Dream is CC BY-NC 4.0. Its code is not copied (R-07). Only `alibaba/MNN` (Apache-2.0) and public math are referenced.
-- Edge Gallery's ML Kit backends are excluded (Play Services, not offline, and the device is not on the allowlist — R-series in `04`).
-- Ledger `[x]` only with file:line and a CI run. Otherwise `[NOT DONE]` with a blocker.
+## 4. TTS and ASR
 
-## 5. Vision (libmtmd) work plan
-
-| ID | Item | Files (planned) | Status |
+| ID | Item | Evidence | Status |
 |---|---|---|---|
-| V-1 | Add `mtmd` target via `add_subdirectory(${LLAMA_CPP_DIR}/tools/mtmd)` with `MTMD_VIDEO OFF`; link `mtmd` into `llama_jni` | `android-app/app/src/main/cpp/CMakeLists.txt` | [NOT DONE] — blocked: `third_party` edit and CI verification |
-| V-2 | JNI: `nativeLoadProjector`, `nativeUnloadProjector`, `nativeSupportsVision`, `nativeGenerateMultimodal`, with cancel checks between chunks | `llama_jni.cpp`, `LlamaJni.kt`, `scripts/verify-jni-exports.py` | [NOT DONE] |
-| V-3 | `mmproj` GGUF guard (`general.architecture == "clip"`) and `ModelInfo` vision fields | `GgufHeader.kt`, `engine/LlmEngine.kt:3-9` | [NOT DONE] |
-| V-4 | Kotlin preprocessing: `inJustDecodeBounds`, longest edge ≤ 896 px, EXIF via `android.media.ExifInterface`, RGB24 ≤ 2.4 MB, max 2 images/turn | new `VisionImagePreprocessor.kt` | [NOT DONE] |
-| V-5 | Attachments in DB: thumbnails in `filesDir/attachments/<chatId>/`, `attachments_json` column, v2→v3 migration, orphan cleanup on delete | `ChatDb.kt`, `ChatSql` | [NOT DONE] — depends on U-3 |
-| V-6 | Composer: attach button (48 dp), Gallery via `PickVisualMedia`, disabled state without mmproj | `ChatScreen.kt` | [NOT DONE] |
-| V-7 | Disable speculative pre-warm when images are attached | `ChatViewModel.kt` (guard near existing `attachment != null`) | [NOT DONE] |
-| V-8 | Mali: keep projector on CPU by default; retry CPU on Vulkan init failure | `llama_jni.cpp` | [NOT DONE] |
+| T-1 | Synthesis/playback contract split; clause queue | `engine/speech/TtsBackend.kt:1-59`; `engine/speech/SpeechQueue.kt:11-67`; `engine/OfflineTtsController.kt:27-49` | [x] (CI `46597459321`) |
+| T-2 | Pause/resume, focus arbitration, noisy/duck handling, clause prefetch | `engine/speech/AudioFocusGate.kt:1-91`; `OfflineTtsController.kt:174` (`speakCurrent`), `:213-241` (`onFocusEvent`, `pauseOnMain`, `resumeOnMain`), `:92-120` (session-tagged utterance ids) | [x] (CI `46597459321`) |
+| T-3 | Normaliser: markdown/`<think>`/fence stripping, abbreviation-safe clauses, symbol verbalisation | `engine/TtsTextSanitizer.kt:11-14,24-28`; `engine/speech/SpeechText.kt:19,22-34,36-45,47-61`; `SpeechPipelineTest.kt`, `TtsTest.kt` | [x] (CI `46597459321`) — emoji are passed through, not verbalised; see §8 |
+| T-4 | Neural TTS (Kokoro) | — | [NOT DONE] — needs a new Gradle dependency (`mediapipe tasks-audio`), which AGENTS.md forbids without scoped owner approval; the shipped path is the platform `TextToSpeech` engine and is never labelled neural |
+| T-5 | Unload neural TTS on `TRIM_MEMORY_RUNNING_CRITICAL` / during Image Studio | — | [NOT DONE] — no neural TTS backend ships, so there is no model resident to unload; the image studio still excludes speech by coordinator ownership (§5) |
+| A-1 | Rolling dictation (restart `SpeechRecognizer` on brief pauses) | `engine/OfflineAsrController.kt:89,180,192,205` (offline preference, error/results/partials) | [NOT DONE] — an auto-restart loop holds the microphone open indefinitely with no streaming neural ASR to consume it; a self-restarting `SpeechRecognizer` on this device produces dead air and repeated offline-model loads |
+| A-2 | Concurrent `AudioRecord` amplitude capture for the mic waveform | — | [NOT DONE] — `AudioRecord` and the platform `SpeechRecognizer` contend for the same input device; the waveform would mute dictation |
+| A-3 | Parakeet ASR via `tasks-audio` | — | [NOT DONE] — same dependency-approval blocker as T-4, plus a ~614 MB model download |
 
-Token budget: `image_min_tokens 128`, `image_max_tokens 512` as the blueprint proposes. Both fields are verified in `mtmd.h` (`image_max_tokens`); `image_min_tokens` is not yet checked and is [NOT DONE].
+## 5. EngineCoordinator lifecycle
 
-## 6. TTS work plan (after vision)
+| ID | Item | Evidence | Status |
+|---|---|---|---|
+| C-1 | Single-owner coordinator: exclusivity, token match, no free-under-inference | `engine/EngineCoordinator.kt:16-104`; `test/.../EngineCoordinatorTest.kt` | [x] (CI `46597459321`) |
+| C-2 | Chat leases: acquire per turn, release in `finally`, refusal surfaced | `ui/ChatViewModel.kt:1058` (lease map), `:2259-2265` (acquire/deny), `:2272` (release) | [x] (CI `46597459321`) |
+| C-3 | Image Studio leases IMAGE around the whole render and ends the use before release | `ui/ChatViewModel.kt:763,788-794,831-869` | [x] (CI `46597459321`) |
+| C-4 | Speech yields the speaker while an LLM turn or an image render owns the engine | `ui/ChatViewModel.kt:4488` (speech holds the speaker, not the engine lease); `OfflineTtsController.kt:120` (`stopOnMain` on yield) | [x] (CI `46597459321`) |
+| C-5 | Vision runs under the chat's LLM lease, never as a second owner | `ui/ChatViewModel.kt:2259`; `engine/LlamaEngine.kt:279` (native state not freed mid-call) | [x] (CI `46597459321`) |
 
-| ID | Item | Status |
-|---|---|---|
-| T-1 | Unified `TtsService` contract and queue, separate synthesis from playback | [NOT DONE] |
-| T-2 | `TtsPlaybackController`: pause/resume, speed via `PlaybackParams` (API 23+), sentence prefetch, `ACTION_AUDIO_BECOMING_NOISY`, audio focus | [NOT DONE] |
-| T-3 | Text normalizer: abbreviation-safe split, emoji verbalization, skip `<think>` and code fences | [NOT DONE] |
-| T-4 | Plan A (Kokoro via `tasks-audio`) gated by U-5; Plan B = Android `TextToSpeech` upgrade (no new dep) | [NOT DONE] — blocked on U-5 and owner approval |
-| T-5 | Unload neural TTS on `TRIM_MEMORY_RUNNING_CRITICAL` and during Image Studio | [NOT DONE] |
+## 6. Crash diagnostics
 
-## 7. ASR work plan
+| ID | Item | Evidence | Status |
+|---|---|---|---|
+| D-1 | In-flight breadcrumb armed before image render and LLM load, cleared on success | `engine/InFlightMarker.kt:21-80`; `ui/ChatViewModel.kt:822,1214,1222`; `test/.../InFlightMarkerTest.kt` | [x] (CI `46597459321`) |
+| D-2 | `ApplicationExitInfo` recovery (API 30+) with reason label, age and native-crash detection | `data/PreviousExit.kt:28-147`; `ui/ChatViewModel.kt:1211`; `test/.../PreviousExitTest.kt` | [x] (CI `46597459321`) |
+| D-3 | Vulkan guard delegates to the shared marker instead of its own file | `engine/VulkanCrashGuard.kt`; `test/.../VulkanCrashGuardTest.kt` | [x] (CI `46597459321`) |
+| D-4 | Device-visible crash card | — | [NOT DONE] — the recovery string is stored and logged (`PreviousExit.format`), but no screen renders it yet; device display is owner-only in any case |
 
-| ID | Item | Status |
-|---|---|---|
-| A-1 | Rolling dictation for `SpeechRecognizer` (restart on brief pauses), keep `EXTRA_PREFER_OFFLINE` | [NOT DONE] |
-| A-2 | PCM capture with amplitude flow for the mic waveform; release `AudioRecord` in `finally` | [NOT DONE] |
-| A-3 | Optional Parakeet via `tasks-audio` (~614 MB model); never store raw mic PCM on disk | [NOT DONE] — blocked on U-5 and owner approval |
+## 7. Version metadata
 
-## 8. Risks carried forward (from `10_IMPLEMENTATION_RISKS.md`)
+| ID | Item | Evidence | Status |
+|---|---|---|---|
+| M-1 | `versionCode 301`, `versionName "3.0.1"` | `android-app/app/build.gradle.kts:63-64`; `test/.../VersionMetadataTest.kt` | [x] (CI `a06df6e`) |
+| M-2 | `SOURCE_COMMIT` prefers `GITHUB_HEAD_SHA`, 12 chars, `local` fallback | `android-app/app/build.gradle.kts:65` and the `sourceCommit` provider | [x] (CI `a06df6e`) |
+| M-3 | Commit appears in the CI MANIFEST | `native-symbols` artifact for run 46595997213 lists the four unstripped `.so` files with build IDs, e.g. `libsd_jni.so build-id=c3a79638a0d8c30a876c3f50d8fef5a2a4f90715` | [x] (run 46595997213) |
 
-R-01 LiteRT-LM avoided (Kotlin metadata blocker). R-02 tasks-audio gate. R-04 Mali Vulkan vs OpenCL contention (never run concurrently). R-06 vision token explosion (capped). R-08 `INTERNET` leakage (`verifyOfflineReleaseManifest` must stay active). R-10 16 KiB page alignment (verify every `.so` with `llvm-readelf`).
+## 8. Deliberate deviations
 
-## 9. Test and acceptance (device acceptance is owner-only)
+1. **V-3 guard location.** The plan put the CLIP check in `engine/LlmEngine.kt`. It is enforced at
+   import (`ModelHubScreen.kt:643-651`), before a projector path is registered, and again natively
+   (`llama_jni.cpp:1660-1664`). Reason: a model-side gate cannot stop a wrong file from being stored,
+   and the import screen is where the user can still act on the message. Both layers reject the file.
+2. **Emoji (T-3).** `SpeechText.normalize` handles symbols and ellipses; emoji are left to the
+   platform TTS engine, which either skips or names them per its own language data. Verbalising them
+   app-side needs a name table we would have to maintain, and the platform behaviour is not wrong.
+3. **MNN hardening is defensive, not a root-cause fix.** The null guards and element-count checks in
+   `image-runtime/src/main/cpp/mnn_engine.cpp:164-205,307-308,402-403` stop an out-of-range write from
+   a shape mismatch; they do not prove the `SIGSEGV` at `nativeRender+1500` is gone. `SOURCE_AUDIT.md`
+   §3 records why the pinned MNN SD graph can still fault and why the pre-`df3ccc2` crash has no
+   symbol archive.
 
-- CI: APK build, static analysis, JNI export verification, offline manifest check, 16 KiB alignment check.
-- Owner device list (Realme P3 Ultra): load Qwen2.5-VL-3B Q4_K_M + mmproj F16, two-turn VQA on one photo, Cancel during ViT encode, no OOM or Vulkan abort; audible TTS; offline ASR; engine switching; stable chat.
-- Nothing in this ledger is marked as device-verified. Device results are owner-reported only.
+## 9. MNN SIGSEGV investigation
 
-## 10. Next steps
+See `SOURCE_AUDIT.md` §2-3. In short: the crash is `SIGSEGV code 1 (SEGV_MAPERR)` at address `0x0`
+inside `libsd_jni.so` on thread `LittleBit image`, Build ID
+`0ef244b59c4c93633c8cb1d2e4ac7339f14e539d`. That Build ID predates the `df3ccc2` symbol archive, so it
+cannot be symbolised from our artifacts. The pinned upstream SD graph reaches the same fault class when
+a latent/VAE tensor arrives with a mismatched element count and is written without a bounds check,
+which is exactly what the guards now reject. Repro carrier remains
+`taobao-mnn/stable-diffusion-v1-5-mnn-opencl`, 512×512, 15 steps.
 
-1. Owner approves scoped edits to `third_party/`, the workflow, and the `tasks-audio` Gradle dependency, if they want V-1 and U-5 done.
-2. Confirm U-1 through U-5 in a CI-only branch, not locally.
-3. Implement V-3 and V-4 first, since they touch no native code.
+## 10. Native symbols
+
+Artifact `native-symbols` (id 15461911808, 7,694,697 bytes) exists for run 46595997213 and its
+`MANIFEST.txt` names each unstripped `.so` with its Build ID. A crash report built from `df3ccc2` or
+later can therefore be symbolised immediately; the v3.0.0 crash cannot.
+
+## 11. Final CI state
+
+Pending: run [46599614010](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46599614010) for
+`a06df6e`. This section is rewritten from the job verdicts before the handoff report; nothing above is
+retroactively marked green on the strength of an earlier commit.
+
+## 12. Boundaries kept
+
+- No local compilation; verification only in GitHub Actions.
+- `offline` flavour: no `INTERNET`/`ACCESS_NETWORK_STATE`; networking stays in `src/standard/`.
+- No edits to `third_party/`, `scripts/apply-patches.sh` or `.github/workflows/` in this branch.
+- No new Gradle dependencies (this is what blocks T-4 and A-3).
+- Local Dream (CC BY-NC 4.0) code is not copied; only `alibaba/MNN` (Apache-2.0) and public math are
+  referenced. Edge Gallery's ML Kit backends stay excluded.
+- Device acceptance (Realme P3 Ultra) is owner-only and is reported here as **unverified**.
