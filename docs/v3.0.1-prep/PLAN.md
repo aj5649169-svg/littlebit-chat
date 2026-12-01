@@ -1,6 +1,6 @@
 # LittleBit Chat v3.0.1 — Implementation Ledger
 
-Status: **implemented on branch, awaiting the final CI verdict for `a06df6e`.**
+Status: **implemented on branch; CI verdict per commit in §1 and §11.**
 Branch: `feat/v3.0.1-prep` (from `4561b2d`, the verified v3.0.0 handoff commit on `feat/v3.0.0-complete`).
 `main` is not touched. Nothing is merged or published from this branch.
 Reference-source evidence for every upstream claim lives in `docs/v3.0.1-prep/SOURCE_AUDIT.md`.
@@ -14,7 +14,7 @@ Ledger rule: `[x]` requires a file:line **and** a CI run. Otherwise `[NOT DONE]`
 | [46597459321](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46597459321) | `eac49ff` | `build` (job 142470051209) | **success** — NDK build, both unit-test variants, APK, JNI/alignment/manifest checks |
 | [46597459321](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46597459321) | `eac49ff` | `Detekt` (job 142470051895) | **success** |
 | [46597459321](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46597459321) | `eac49ff` | `Android Lint (Offline + Standard)` (job 142470051540) | **failure** — `ProduceStateDoesNotAssignValue` at `ChatScreen.kt:718`; fixed in `4608f55` |
-| [46599614010](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46599614010) | `a06df6e` | all jobs | see §11 |
+| [46599614010](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46599614010) | `a06df6e` | all jobs | superseded — later commits changed the same files; the evidence of record is the per-commit table in §11 |
 
 The `4608f55` lint job was cancelled as superseded by `a06df6e`; the corrected `produceState`
 and the CLIP projector guard are therefore judged only by the `a06df6e` run.
@@ -139,9 +139,29 @@ later can therefore be symbolised immediately; the v3.0.0 crash cannot.
 
 ## 11. Final CI state
 
-Pending: run [46599614010](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46599614010) for
-`a06df6e`. This section is rewritten from the job verdicts before the handoff report; nothing above is
-retroactively marked green on the strength of an earlier commit.
+Verdicts below are read from the job objects, not inferred from a green summary line. Commits between
+`a06df6e` and `b02c477` were pushed in batches under one PR run each; the run for the commit being
+judged is the evidence of record, and no earlier commit is retroactively called green on the strength
+of a later one.
+
+| Commit | Run | Workflow / job | Verdict |
+|---|---|---|---|
+| `b02c477` | [46624319678](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46624319678) | `build` (job 142563946002) | **success** — NDK build, both unit-test variants (598 tests), APK, JNI/alignment/manifest checks. Two annotations, both `Node.js 20 is deprecated` / `setup-java v4 is deprecated` warnings |
+| `b02c477` | [46624319810](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46624319810) | `Qodana` | **success** |
+| `b02c477` | [46624319801](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46624319801) | `Android Lint (Offline + Standard)` (job 142562038322) | **success** |
+| `b02c477` | [46624319801](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46624319801) | `Detekt (Kotlin)` (job 142562038934) | **failure** — exit 2, one issue: `AttachmentStore.kt:128:18 SwallowedException` |
+| `7493df1` | pending | all workflows | detekt fix; verdict recorded here once the run completes |
+
+The first `b02c477` build attempt is not a source failure: job 142561911786 died at 10:15:57Z in CMake
+`FetchContent` because `kleidiai-v1.32.0-src.tar.gz` came back as `HTTP/2 618` from
+`release-assets.githubusercontent.com`. The failed job was re-run unchanged (job 142563946002, started
+10:16:30Z, success 10:25:15Z). No code was changed to get past it.
+
+The detekt issue is a real finding, not a rule to silence: `AttachmentStore.copyToChat` caught
+`IOException` under a name it never used. The fallback is deliberate — a forked chat whose copy fails
+keeps the source name instead of losing the image — so the binding is now `ignored` and the reason is
+in the code. `Diagnostics.kt:78` already uses that convention, and `config/detekt/detekt.yml` keeps the
+rule active with `maxIssues: 0`.
 
 ## 12. Boundaries kept
 
