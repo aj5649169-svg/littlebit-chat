@@ -131,6 +131,14 @@ a latent/VAE tensor arrives with a mismatched element count and is written witho
 which is exactly what the guards now reject. Repro carrier remains
 `taobao-mnn/stable-diffusion-v1-5-mnn-opencl`, 512×512, 15 steps.
 
+The JNI boundary is validated and was re-read for this batch: `nativeRender` rejects non-multiple-of-64
+or out-of-range sizes, requires a staged bundle that `bundle_error()` accepts, clamps `strength`/`steps`
+and proves `output.size() == width*height*3` before handing the buffer to `NewByteArray`
+(`image-runtime/src/main/cpp/sd_jni.cpp:271-360`). Every failure path sets `last_error` and throws
+`IllegalStateException`; a null result is impossible. What remains unproven is the MNN-internal path
+(UNet output tensors, prepared-module first forward, scheduler): there is still no symbol archive for
+the crashed Build ID and no device to reproduce on, so the original SIGSEGV is **not** claimed fixed.
+
 ## 10. Native symbols
 
 Artifact `native-symbols` (id 15461911808, 7,694,697 bytes) exists for run 46595997213 and its

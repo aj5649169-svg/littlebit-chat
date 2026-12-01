@@ -11,6 +11,26 @@ data class TtsVoice(
     val neural: Boolean,
 )
 
+/**
+ * Picks the voice a neural backend actually synthesises with.
+ *
+ * The requested id may be a stale setting, or the bundle may not contain the
+ * default voice at all; synthesising with an id the model does not have fails
+ * the whole clause, so an unknown request falls back to [preferred] and then to
+ * the first installed voice. An empty catalogue (the backend cannot enumerate)
+ * passes the request through unchanged.
+ */
+internal fun resolveVoiceId(
+    available: List<TtsVoice>,
+    requested: String?,
+    preferred: String,
+): String? {
+    if (available.isEmpty()) return requested
+    val match = requested?.let { id -> available.firstOrNull { it.id == id } }
+    val fallback = available.firstOrNull { it.id == preferred } ?: available.first()
+    return (match ?: fallback).id
+}
+
 data class TtsConfig(
     val voiceId: String? = null,
     val locale: String? = null,

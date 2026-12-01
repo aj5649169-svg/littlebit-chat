@@ -145,6 +145,13 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
 
     override fun voices(): List<TtsVoice> = cachedVoices
 
+    /**
+     * Maps a requested voice onto one the loaded bundle actually contains, so a
+     * stale setting or a bundle without `af_heart` cannot make synthesis fail.
+     */
+    private fun resolveVoice(requested: String?): String? =
+        resolveVoiceId(cachedVoices, requested, SpeechModelStore.TTS_DEFAULT_VOICE)
+
     override suspend fun speak(text: String, config: TtsConfig): Boolean {
         if (closing) return false
         synchronized(lifecycle) { inFlight += 1 }
@@ -158,7 +165,8 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
                         tts.synthesizeAsync(
                             text,
                             SynthesisOptions(
-                                voiceId = config.voiceId ?: SpeechModelStore.TTS_DEFAULT_VOICE,
+                                voiceId = resolveVoice(config.voiceId)
+                                    ?: SpeechModelStore.TTS_DEFAULT_VOICE,
                                 locale = config.locale,
                             ),
                         )
