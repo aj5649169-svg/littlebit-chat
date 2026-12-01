@@ -163,6 +163,15 @@ of a later one.
 | `7493df1` / `eef5e7f` | [46626723856](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46626723856) | `Android Lint (Offline + Standard)` (job 142570291154) | **success** — completed 10:34:13Z |
 | `7493df1` / `eef5e7f` | [46626723841](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46626723841) | `Qodana` | **success** — workflow completed 10:34:22Z |
 | `04cb91c` | [46628350164](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46628350164) | `build` (job 142575955703) | **failure** — `SpeechModelStoreTest.kt:28` `Unresolved reference 'setLength'`: `java.io.File` has no such method. The fixture now uses `RandomAccessFile(file, "rw").use { it.setLength(TTS_BYTES - 1) }`; assertions unchanged |
+| `5f5dcbb` | [46632279107](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46632279107) | `build` (job 142589633065) | **success** — completed 11:08:33Z, two annotations (action-version deprecation) |
+| `5f5dcbb` | [46632279259](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46632279259) | `Detekt (Kotlin)` (job 142589634028) | **success** — completed 11:01:12Z, one deprecation annotation |
+| `5f5dcbb` | [46632279259](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46632279259) | `Android Lint (Offline + Standard)` (job 142589634600) | **cancelled** at 11:09:12Z — not a source failure: the job's own annotation is `Canceling since a higher priority waiting request for static-analysis-refs/pull/32/merge exists` (branch `concurrency`). Detekt in the same run is green; lint is re-judged on the next push |
+
+The `5f5dcbb` batch is the P0 + P2 repair set: the test fixture, TTS model identity, deferred
+native close, fail-closed voice selection, process-wide ASR session ids with instance matching,
+awaited speech release, and fork attachments that never point across chats. Its build success means
+the new `SpeechModelStoreTest` compiled and the suite ran; the test count is reported by the Gradle
+step, not inferred from the green summary.
 
 The first `b02c477` build attempt is not a source failure: job 142561911786 died at 10:15:57Z in CMake
 `FetchContent` because `kleidiai-v1.32.0-src.tar.gz` came back as `HTTP/2 618` from

@@ -202,3 +202,35 @@ contain it; the crash facts above come only from the owner's logcat.
   attributed to a source line (Section 3).
 - Physical-device acceptance (real audio focus transitions, Realme P3 Ultra image
   render) is owner-only and is not claimed here.
+
+## 7. Speech lifecycle contracts (v3.0.1 repair batch)
+
+These are the rules the code now enforces, with the file that enforces them. They were written
+from the source, not from a device run.
+
+- **Model identity beats "ready".** `MediaPipeTtsBackend.isReady()` compares
+  `SpeechModelStore.ttsStamp(context)` with the stamp the engine was opened from, so importing a
+  different Kokoro bundle — or deleting the installed one — makes the resident engine stale instead
+  of silently reused. `prepare()` closes the stale engine *before* deciding whether the replacement
+  is usable, so a bad import cannot leave several hundred megabytes resident.
+- **No abandoned native close.** `release()` waits 3 s for an in-flight clause; when that times out
+  it sets `deferredClose` and the last `speak()` to return performs `closeEngine()` + `player.release()`.
+  `closing` is already true, so no new clause can enter while it closes. Earlier code logged and
+  returned, leaking the task for the process lifetime.
+- **Voice selection fails closed.** With a non-empty `tts.voices` list, the platform path now requires
+  an installed, non-network voice for the current language; if none matches, or the assignment does
+  not stick, it reports `NO_OFFLINE_VOICE` and refuses to speak. An engine that does not enumerate
+  voices keeps the old behaviour (the language check is then the only signal).
+- **Neural voices come from the bundle.** `resolveVoiceId()` prefers the requested id, then the
+  bundle default (`af_heart`), then the first installed voice, so a bundle without the hardcoded id
+  still speaks instead of failing every clause. Four unit tests in `TtsTest.kt` cover it.
+- **ASR session ids are process-wide.** `MediaPipeAsrEngine` allocates ids from one `AtomicLong`, and
+  `OfflineAsrController.stale()` additionally compares the engine instance, because a replacement
+  engine restarts its own counter at 1 and a late callback would otherwise match the new session.
+- **Handoff is awaited.** `OfflineTtsController.releaseModel()` / `OfflineAsrController.releaseModel()`
+  are `suspend`; `MediaPipeAsrEngine.release()` joins its worker (2 s bound) and returns whether the
+  transcriber is closed. `ChatViewModel.quietSpeechForEngineWork()` awaits both before a GGUF load or
+  an image render, and low-memory trim does the same before `unloadModel`.
+- **Forks own their images.** `AttachmentStore.copyToChat` returning null (missing source or failed
+  copy) now drops `imagePath` in `ChatViewModel.fork` instead of keeping the *source chat's* path, so
+  deleting the original can no longer blank or rewrite the fork.
