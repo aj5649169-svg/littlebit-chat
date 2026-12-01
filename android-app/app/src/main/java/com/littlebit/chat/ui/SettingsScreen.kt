@@ -1369,7 +1369,10 @@ private fun SpeechModelsPanel(context: Context) {
         importing = kind
         status = null
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val result = SpeechModelStore.import(appContext, kind, uri)
+            val main = android.os.Handler(android.os.Looper.getMainLooper())
+            val result = SpeechModelStore.import(appContext, kind, uri) { fraction ->
+                main.post { status = "Importing… ${(fraction * 100).toInt()}%" }
+            }
             withContext(kotlinx.coroutines.Dispatchers.Main) {
                 importing = null
                 status = result.fold(

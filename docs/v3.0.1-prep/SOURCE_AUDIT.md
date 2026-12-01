@@ -148,10 +148,31 @@ Deliberate deviation from Edge Gallery: `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK` is
 ignored rather than ducked. `android.speech.tts.TextToSpeech` has no mid-utterance
 volume ramp, and re-speaking the clause to lower it would repeat words.
 
-Antigravity's `_sources/drive/04_TTS.md` was the research input for this design; the
-shipped path stays the **platform** `TextToSpeech` engine. `TtsBackend`, `PcmPlayer`
-and `SpeechModelStore` stay unreferenced until a real neural backend exists — no
-platform voice is labelled neural.
+Antigravity's `_sources/drive/04_TTS.md` was the research input for this design.
+
+Neural backends (added under the owner's scoped §4 approval for
+`com.google.mediapipe:tasks-audio:1.2.0`):
+
+- `engine/speech/MediaPipeSpeech.kt` — one factory for both tasks; cache dirs
+  `mediapipe_tts_cache` / `mediapipe_asr_cache`; `ASR_SAMPLE_RATE_HZ = 16000`,
+  `ASR_CHUNK_SAMPLES = 1600` (100 ms). Nothing here reaches the network.
+- `engine/speech/MediaPipeTtsBackend.kt` — `TextToSpeech` + `SynthesisOptions`,
+  `listVoices()` for the default voice, `synthesizeAsync(...).get()` on a caller-supplied
+  IO dispatcher, then `PcmPlayer.play(samples, sampleRateHz)` (24 kHz Kokoro output).
+  Implements the existing `TtsBackend` contract, so `SpeechQueue`/`AudioFocusGate` are
+  unchanged.
+- `engine/speech/MediaPipeAsrEngine.kt` — `AudioTranscriber` streaming loop over
+  `AudioRecord(VOICE_RECOGNITION, 16 kHz, MONO, PCM_16BIT)`; float chunks, `prewarm()`,
+  interim previews, finals deduped by `from-to-text`, `finishStream()` at stop; the
+  transcriber stays open between dictations and is closed on `release()`.
+- `OfflineTtsController.kt` / `OfflineAsrController.kt` choose the neural backend when
+  `SpeechModelStore.hasTts()` / `hasAsr()` is true and fall back to the platform
+  `TextToSpeech` / `SpeechRecognizer` path otherwise, so no platform voice is ever
+  labelled neural and an absent model never breaks dictation.
+- Models are imported by the user (Settings → Storage → speech models) into
+  app-private storage; the Offline flavour contains no download code and, per
+  `src/offline/AndroidManifest.xml`, no `INTERNET`/`ACCESS_NETWORK_STATE` permission
+  (the two permissions `datatransport` merges in are removed with `tools:node="remove"`).
 
 Note: `_sources/drive/10_RISKS.md` was searched for the SIGSEGV evidence and does not
 contain it; the crash facts above come only from the owner's logcat.

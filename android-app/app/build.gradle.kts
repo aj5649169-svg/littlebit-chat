@@ -56,8 +56,17 @@ android {
 
     flavorDimensions += "network"
     productFlavors {
-        create("offline") { dimension = "network"; buildConfigField("boolean", "WEB_SEARCH", "false") }
-        create("standard") { dimension = "network"; applicationIdSuffix = ".standard"; buildConfigField("boolean", "WEB_SEARCH", "true") }
+        create("offline") {
+            dimension = "network"
+            buildConfigField("boolean", "WEB_SEARCH", "false")
+            buildConfigField("boolean", "OFFLINE", "true")
+        }
+        create("standard") {
+            dimension = "network"
+            applicationIdSuffix = ".standard"
+            buildConfigField("boolean", "WEB_SEARCH", "true")
+            buildConfigField("boolean", "OFFLINE", "false")
+        }
     }
 
     defaultConfig {

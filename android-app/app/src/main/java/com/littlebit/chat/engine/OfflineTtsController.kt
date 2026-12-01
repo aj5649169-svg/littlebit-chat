@@ -162,6 +162,10 @@ class OfflineTtsController(context: Context) {
         armSession(chunks, messageId)
         neuralActive = true
         val current = session
+        // Replace the previous reply in one step: without the stop the old
+        // clause keeps playing under the new one, and without the cancel its
+        // native synthesis keeps the task busy.
+        if (neuralJob != null) neuralBackend?.stop()
         neuralJob?.cancel()
         neuralJob = scope.launch {
             val backend = neuralBackend
@@ -206,6 +210,10 @@ class OfflineTtsController(context: Context) {
             if (current != session) return
             val clause = active.current()
             if (clause == null) {
+                // play() returns once the samples are queued; wait for the
+                // final syllable to reach the output instead of clipping it.
+                withContext(Dispatchers.IO) { backend.player.drainTail() }
+                if (current != session) return
                 finish()
                 return
             }
@@ -225,6 +233,8 @@ class OfflineTtsController(context: Context) {
             }
             if (current != session) return
             if (!active.advance()) {
+                withContext(Dispatchers.IO) { backend.player.drainTail() }
+                if (current != session) return
                 finish()
                 return
             }
@@ -275,10 +285,28 @@ class OfflineTtsController(context: Context) {
             return@onMain
         }
         _needsInstall.value = false
+        selectOfflineVoice(tts)
         runCatching { tts.setOnUtteranceProgressListener(listener) }
         val waiting = pending
         pending = null
         if (waiting != null) start(tts, waiting)
+    }
+
+    /**
+     * Prefers a voice the device can speak without a network (TTS-08). The
+     * platform engine otherwise picks the owner's configured voice, which may be
+     * a network one that fails silently in the Offline edition.
+     */
+    private fun selectOfflineVoice(tts: TextToSpeech) {
+        val voices = runCatching { tts.voices }.getOrNull() ?: return
+        val language = Locale.getDefault().language
+        val offline = voices.filter { voice ->
+            voice.locale.language == language &&
+                !voice.isNetworkConnectionRequired &&
+                voice.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) != true
+        }
+        val chosen = offline.maxByOrNull { voice -> voice.quality } ?: return
+        runCatching { tts.voice = chosen }
     }
 
     private fun start(tts: TextToSpeech, messageId: String) {

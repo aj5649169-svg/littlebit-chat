@@ -767,6 +767,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(inference) {
                     engineMutex.withLock {
                         val owner = claimEngine(EngineOwner.MODEL_LOAD)
+                        if (owner == null) {
+                            ui { studioError = ENGINE_BUSY }
+                            return@withContext
+                        }
                         try {
                             if (engine.isLoaded) {
                                 Diagnostics.record(operation, "CHAT_ENGINE_RELEASE", "freeing chat model")
@@ -2257,24 +2261,37 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         KV_SAVE,
     }
 
-    /** Claims the engine; call while holding [engineMutex]. */
-    private fun claimEngine(owner: EngineOwner): Long {
+    /**
+     * Claims the engine; call while holding [engineMutex].
+     *
+     * Returns null when the coordinator refused the claim. A denial is not a
+     * lease: the caller must not run inference on memory the coordinator gave
+     * to another engine (an image render, the vision projector or speech), so
+     * every call site treats null as "do not start" and reports it.
+     */
+    private fun claimEngine(owner: EngineOwner): Long? {
         val ticket = ++ownerSequence
-        activeOwnerTicket = ticket
-        activeOwner = owner
-        when (val claim = EngineCoordinator.shared.acquire(EngineCoordinator.Engine.LLM, "chat:$ticket")) {
-            is EngineCoordinator.Result.Granted -> engineLeases[ticket] = claim.lease
-            is EngineCoordinator.Result.Denied -> Diagnostics.record(
-                "engine",
-                "COORDINATOR_DENIED",
-                "engine=LLM owner=$owner holder=${claim.holder} reason=${claim.reason}",
-            )
+        return when (val claim = EngineCoordinator.shared.acquire(EngineCoordinator.Engine.LLM, "chat:$ticket")) {
+            is EngineCoordinator.Result.Granted -> {
+                activeOwnerTicket = ticket
+                activeOwner = owner
+                engineLeases[ticket] = claim.lease
+                ticket
+            }
+            is EngineCoordinator.Result.Denied -> {
+                Diagnostics.record(
+                    "engine",
+                    "COORDINATOR_DENIED",
+                    "engine=LLM owner=$owner holder=${claim.holder} reason=${claim.reason}",
+                )
+                null
+            }
         }
-        return ticket
     }
 
     /** Releases only the claim this ticket still owns. */
-    private fun releaseEngine(ticket: Long) {
+    private fun releaseEngine(ticket: Long?) {
+        if (ticket == null) return
         engineLeases.remove(ticket)?.let { lease -> EngineCoordinator.shared.release(lease) }
         if (activeOwnerTicket == ticket) {
             activeOwnerTicket = 0L
@@ -2427,6 +2444,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(inference) {
                     engineMutex.withLock {
                         val owner = claimEngine(EngineOwner.CHAT)
+                        if (owner == null) {
+                            sendCoordinator.conclude(tx.id, SendStage.FAILED)
+                            failSend("Engine busy", ENGINE_BUSY, ::retryLastSend)
+                            return@withLock
+                        }
                         Diagnostics.record("chat", "ENGINE_LOCK_ACQUIRED", "tx=${tx.id} owner=CHAT")
                         try {
                             if (stopRequested || !sendCoordinator.isActive(tx.id)) {
@@ -2821,6 +2843,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(inference) {
                     engineMutex.withLock {
                         val owner = claimEngine(EngineOwner.CHAT)
+                        if (owner == null) {
+                            ui { chatError = ENGINE_BUSY }
+                            return@withLock
+                        }
                         try {
                             if (stopRequested) return@withLock
                             val prompt = formatPrompt(user.content, prior, user.fast)
@@ -2913,6 +2939,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 engineMutex.withLock {
                     val owner = claimEngine(EngineOwner.COMPACTION)
+                    if (owner == null) {
+                        ui { chatError = ENGINE_BUSY }
+                        return@withLock
+                    }
                     try {
                     if (!engine.isLoaded) {
                         ui { chatError = NO_MODEL_FOR_SUMMARY }
@@ -3072,6 +3102,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 engineMutex.withLock {
                     val owner = claimEngine(EngineOwner.PROMPT_LAB)
+                    if (owner == null) {
+                        ui { labError = ENGINE_BUSY }
+                        return@withLock
+                    }
                     try {
                     cancelPrewarmAndWait()
                     // The chat's KV state must not bias either side, and the
@@ -3211,6 +3245,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
         const val NO_MODEL_FOR_SUMMARY = ChatSummary.NO_MODEL_MESSAGE
         const val COMPACTION_FAILED = "Context compaction failed — older turns were preserved."
+        const val ENGINE_BUSY = "Another engine is still using the device memory. " +
+            "Wait for it to finish, then try again."
 
         /** Author's Note cap, generous enough for real editorial placement. */
         const val MAX_NOTE_CHARS = 8 * 1024
@@ -3242,6 +3278,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 cancelPrewarm()
                 engineMutex.withLock {
                     val owner = claimEngine(EngineOwner.CHAT)
+                    if (owner == null) {
+                        ui { chatError = ENGINE_BUSY }
+                        return@withLock
+                    }
                     try {
                         val session = currentSession
                         val userOrdinal = session?.oldestOrdinal?.plus(index - 1)
@@ -3859,6 +3899,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 cancelPrewarm()
                 engineMutex.withLock {
                     val owner = claimEngine(EngineOwner.BENCHMARK)
+                    if (owner == null) {
+                        ui { chatError = ENGINE_BUSY }
+                        return@withLock
+                    }
                     try {
                     fun load(n: Int) {
                         engine.unload(); modelInfo = null; draftName = null; cacheSession = null
@@ -3945,6 +3989,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 cancelPrewarm()
                 engineMutex.withLock {
                     val owner = claimEngine(EngineOwner.BENCHMARK)
+                    if (owner == null) {
+                        ui { chatError = ENGINE_BUSY }
+                        return@withLock
+                    }
                     try {
                     if (requested != original) {
                         engine.unload()
@@ -4030,6 +4078,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val job = viewModelScope.launch(inference) {
             engineMutex.withLock {
                 val owner = claimEngine(EngineOwner.PREWARM)
+                if (owner == null) {
+                    // No lease, no pre-warm: the draft must not advertise tokens
+                    // that were never generated.
+                    ui { speculative = null; preWarming = false }
+                    return@withLock
+                }
                 Diagnostics.record("prewarm", "PREWARM_STARTED", "chars=${text.length}")
                 // The cancel may have landed before this coroutine got the
                 // thread; llama_jni clears its stop flag at generation entry.
@@ -4728,6 +4782,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         return@withLock
                     }
                     val owner = claimEngine(EngineOwner.KV_SAVE)
+                    if (owner == null) {
+                        ui { kvSaveStatus = ENGINE_BUSY }
+                        return@withLock
+                    }
                     try {
                         Diagnostics.record("chat", "KV_SAVE_STARTED", "session=${session.id.take(8)}")
                         val tokens = saveKvCacheAfterTurn(session.id)

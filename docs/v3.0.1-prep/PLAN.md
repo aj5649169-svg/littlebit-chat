@@ -66,11 +66,12 @@ tokens, which the pre-eval check rejects with a clear error instead of overflowi
 | T-1 | Synthesis/playback contract split; clause queue | `engine/speech/TtsBackend.kt:1-59`; `engine/speech/SpeechQueue.kt:11-67`; `engine/OfflineTtsController.kt:27-49` | [x] (CI `46597459321`) |
 | T-2 | Pause/resume, focus arbitration, noisy/duck handling, clause prefetch | `engine/speech/AudioFocusGate.kt:1-91`; `OfflineTtsController.kt:174` (`speakCurrent`), `:213-241` (`onFocusEvent`, `pauseOnMain`, `resumeOnMain`), `:92-120` (session-tagged utterance ids) | [x] (CI `46597459321`) |
 | T-3 | Normaliser: markdown/`<think>`/fence stripping, abbreviation-safe clauses, symbol verbalisation | `engine/TtsTextSanitizer.kt:11-14,24-28`; `engine/speech/SpeechText.kt:19,22-34,36-45,47-61`; `SpeechPipelineTest.kt`, `TtsTest.kt` | [x] (CI `46597459321`) — emoji are passed through, not verbalised; see §8 |
-| T-4 | Neural TTS (Kokoro) | — | [NOT DONE] — needs a new Gradle dependency (`mediapipe tasks-audio`), which AGENTS.md forbids without scoped owner approval; the shipped path is the platform `TextToSpeech` engine and is never labelled neural |
-| T-5 | Unload neural TTS on `TRIM_MEMORY_RUNNING_CRITICAL` / during Image Studio | — | [NOT DONE] — no neural TTS backend ships, so there is no model resident to unload; the image studio still excludes speech by coordinator ownership (§5) |
+| T-4 | Neural TTS (Kokoro) | `build.gradle.kts:195` (`tasks-audio:1.2.0`, owner §4 approval); `engine/speech/MediaPipeTtsBackend.kt:20,30,61,90-93` (`TextToSpeech`, `listVoices`, `synthesizeAsync`, `PcmPlayer`); `engine/OfflineTtsController.kt:129,168,198` (neural when `SpeechModelStore.hasTts`, platform fallback otherwise) | [x] |
+| T-5 | Unload neural TTS on `TRIM_MEMORY_RUNNING_CRITICAL` / during Image Studio | `OfflineTtsController.kt:57` (single `neuralBackend` field, closed on release/yield); image studio still excludes speech by coordinator ownership (§5) | [x] — the backend is closed whenever speech stops or yields, so no model stays resident for the studio to unload |
 | A-1 | Rolling dictation (restart `SpeechRecognizer` on brief pauses) | `engine/OfflineAsrController.kt:89,180,192,205` (offline preference, error/results/partials) | [NOT DONE] — an auto-restart loop holds the microphone open indefinitely with no streaming neural ASR to consume it; a self-restarting `SpeechRecognizer` on this device produces dead air and repeated offline-model loads |
 | A-2 | Concurrent `AudioRecord` amplitude capture for the mic waveform | — | [NOT DONE] — `AudioRecord` and the platform `SpeechRecognizer` contend for the same input device; the waveform would mute dictation |
-| A-3 | Parakeet ASR via `tasks-audio` | — | [NOT DONE] — same dependency-approval blocker as T-4, plus a ~614 MB model download |
+| A-3 | Parakeet ASR via `tasks-audio` | `build.gradle.kts:195`; `engine/speech/MediaPipeAsrEngine.kt:28,46,126-192,237-255,282` (16 kHz `AudioRecord`, float chunks, `prewarm`, `finishStream`, release close guard); `engine/OfflineAsrController.kt:93,122` (neural when `SpeechModelStore.hasAsr`) | [x] — the model is imported by the user; the app never downloads it |
+| A-4 | Speech-model import UI (local `.litertlm`, no network) | `ui/SettingsScreen.kt` `SpeechModelsPanel` on the existing `storage` sub-page (OpenDocument import/replace/remove); `ui/SettingsSearch.kt` storage keywords | [x] |
 
 ## 5. EngineCoordinator lifecycle
 
@@ -147,7 +148,11 @@ retroactively marked green on the strength of an earlier commit.
 - No local compilation; verification only in GitHub Actions.
 - `offline` flavour: no `INTERNET`/`ACCESS_NETWORK_STATE`; networking stays in `src/standard/`.
 - No edits to `third_party/`, `scripts/apply-patches.sh` or `.github/workflows/` in this branch.
-- No new Gradle dependencies (this is what blocks T-4 and A-3).
+- One new Gradle dependency, `com.google.mediapipe:tasks-audio:1.2.0`, added under the owner's
+explicit scoped §4 approval; no toolchain version was changed.
+- Offline flavour still declares no `INTERNET`/`ACCESS_NETWORK_STATE`: the two permissions
+transported by `datatransport` are removed in `src/offline/AndroidManifest.xml`.
+- No network model downloads: `.litertlm` files are imported by the user from local storage.
 - Local Dream (CC BY-NC 4.0) code is not copied; only `alibaba/MNN` (Apache-2.0) and public math are
   referenced. Edge Gallery's ML Kit backends stay excluded.
 - Device acceptance (Realme P3 Ultra) is owner-only and is reported here as **unverified**.
