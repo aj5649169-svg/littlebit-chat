@@ -34,6 +34,13 @@ class ImageStagingTest {
         assertNotNull(ImageBundleModel.validate(complete - "merges.txt"))
     }
 
+    @Test fun graphWithoutExternalWeightsIsRejected() {
+        // IMG-04: MNN loads `<graph>.mnn.weight`; a graph alone must not be Ready.
+        assertNotNull(ImageBundleModel.validate(complete - "unet.mnn.weight"))
+        assertNotNull(ImageBundleModel.validate(complete - "text_encoder.mnn.weight"))
+        assertNotNull("weights for an optional graph are allowed", ImageBundleModel.validate(complete + "vae_encoder.mnn.weight"))
+    }
+
     @Test fun alternativeClipNameIsAccepted() {
         val renamed = complete - "text_encoder.mnn" + "clip.mnn"
         assertNull(ImageBundleModel.validate(renamed))
@@ -42,6 +49,25 @@ class ImageStagingTest {
     @Test fun vaeEncoderIsOptionalButDetected() {
         assertFalse(ImageBundleModel.hasEncoder(complete))
         assertTrue(ImageBundleModel.hasEncoder(complete + "vae_encoder.mnn"))
+    }
+
+    @Test fun truncatedBundleIsRejectedAtImport() {
+        val root = Files.createTempDirectory("bundle").toFile()
+        try {
+            complete.forEach { File(root, it).writeBytes(ByteArray(if (it.endsWith(".weight")) 1024 * 1024 else 8)) }
+            // Names alone pass; the size check is what catches a truncated copy.
+            assertNull(ImageBundleModel.validate(complete))
+            val small = ImageBundleModel.validate(root)
+            assertNotNull(small)
+            assertTrue(small!!.contains("incomplete"))
+            // A zero-length weight keeps its name and still cannot be loaded.
+            File(root, "unet.mnn.weight").writeBytes(ByteArray(0))
+            val empty = ImageBundleModel.validate(root)
+            assertNotNull(empty)
+            assertTrue(empty!!.contains("empty"))
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test fun stagingOnlyAcceptsKnownExtensions() {

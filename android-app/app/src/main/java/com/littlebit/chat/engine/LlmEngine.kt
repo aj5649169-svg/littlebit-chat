@@ -97,6 +97,14 @@ interface LlmEngine {
     fun stop()
     fun unload()
 
+    /**
+     * CHAT-04: true while a blocking native call is inside the JNI layer.
+     *
+     * Memory-pressure and idle eviction read this so a free is never issued
+     * underneath a worker that is still decoding.
+     */
+    val hasActiveNativeCall: Boolean get() = false
+
     /** Writes the live KV state + token list. Returns the token count, or -1. */
     fun saveKvCache(path: String): Int
 

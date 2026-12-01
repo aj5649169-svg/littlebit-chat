@@ -2,7 +2,11 @@ package com.littlebit.chat.engine.speech
 
 import android.content.Context
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -120,69 +124,74 @@ object SpeechModelStore {
         val target = if (kind == ASR_ID) asrFile(context) else ttsFile(context)
         val tmp = File(target.parentFile, "${target.name}.part")
         return runCatching {
-            val directory = target.parentFile
-                ?: throw IOException("The model directory is unavailable.")
-            directory.mkdirs()
-            val expectedBytes = expectedBytes(target)
-            val expectedSha = expectedSha256(target)
-            val needed = (expectedBytes ?: MIN_BYTES) + FREE_SPACE_MARGIN
-            // 0 means the filesystem did not report free space; the copy will
-            // fail cleanly on a full disk, so that is not treated as "full".
-            val free = directory.usableSpace
-            if (free > 0 && free < needed) {
-                throw IOException(
-                    "Not enough free storage: ${needed / (1 shl 20)} MB is required to install this model.",
-                )
-            }
-            val input = context.contentResolver.openInputStream(uri)
-                ?: throw IOException("The picked file could not be opened.")
-            val digest = MessageDigest.getInstance("SHA-256")
-            var total = 0L
-            input.use { source ->
-                tmp.outputStream().use { sink ->
-                    val buffer = ByteArray(1 shl 20)
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        val read = source.read(buffer)
-                        if (read < 0) break
-                        total += read
-                        if (total > MAX_BYTES) throw IOException("The model file is too large.")
-                        digest.update(buffer, 0, read)
-                        sink.write(buffer, 0, read)
-                        if (expectedBytes != null && expectedBytes > 0) {
-                            onProgress((total.toFloat() / expectedBytes).coerceIn(0f, 1f))
+            withContext(Dispatchers.IO) {
+                val directory = target.parentFile
+                    ?: throw IOException("The model directory is unavailable.")
+                directory.mkdirs()
+                val expectedBytes = expectedBytes(target)
+                val expectedSha = expectedSha256(target)
+                val needed = (expectedBytes ?: MIN_BYTES) + FREE_SPACE_MARGIN
+                // 0 means the filesystem did not report free space; the copy will
+                // fail cleanly on a full disk, so that is not treated as "full".
+                val free = directory.usableSpace
+                if (free > 0 && free < needed) {
+                    throw IOException(
+                        "Not enough free storage: ${needed / (1 shl 20)} MB is required to install this model.",
+                    )
+                }
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: throw IOException("The picked file could not be opened.")
+                val digest = MessageDigest.getInstance("SHA-256")
+                var total = 0L
+                input.use { source ->
+                    tmp.outputStream().use { sink ->
+                        val buffer = ByteArray(1 shl 20)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = source.read(buffer)
+                            if (read < 0) break
+                            total += read
+                            if (total > MAX_BYTES) throw IOException("The model file is too large.")
+                            digest.update(buffer, 0, read)
+                            sink.write(buffer, 0, read)
+                            if (expectedBytes != null && expectedBytes > 0) {
+                                onProgress((total.toFloat() / expectedBytes).coerceIn(0f, 1f))
+                            }
                         }
+                        sink.flush()
                     }
-                    sink.flush()
                 }
-            }
-            if (expectedBytes != null) {
-                if (total != expectedBytes) {
-                    throw IOException(
-                        "That bundle is ${total / (1 shl 20)} MB; the ${target.name} release is " +
-                            "${expectedBytes / (1 shl 20)} MB. Nothing was replaced.",
-                    )
+                if (expectedBytes != null) {
+                    if (total != expectedBytes) {
+                        throw IOException(
+                            "That bundle is ${total / (1 shl 20)} MB; the ${target.name} release is " +
+                                "${expectedBytes / (1 shl 20)} MB. Nothing was replaced.",
+                        )
+                    }
+                } else if (total < MIN_BYTES) {
+                    throw IOException("That file does not look like a speech model bundle.")
                 }
-            } else if (total < MIN_BYTES) {
-                throw IOException("That file does not look like a speech model bundle.")
-            }
-            if (expectedSha != null) {
-                val actual = digest.digest().joinToString("") { byte -> "%02x".format(byte) }
-                if (!actual.equals(expectedSha, ignoreCase = true)) {
-                    throw IOException(
-                        "The bundle failed its SHA-256 check. The installed model was kept.",
-                    )
+                if (expectedSha != null) {
+                    val actual = digest.digest().joinToString("") { byte -> "%02x".format(byte) }
+                    if (!actual.equals(expectedSha, ignoreCase = true)) {
+                        throw IOException(
+                            "The bundle failed its SHA-256 check. The installed model was kept.",
+                        )
+                    }
                 }
+                if (!tmp.renameTo(target)) {
+                    // Same filesystem rename replaces atomically; a failure here
+                    // means the working model is still in place and untouched.
+                    throw IOException("The new model could not replace the installed one.")
+                }
+                onProgress(1f)
+                target
             }
-            if (!tmp.renameTo(target)) {
-                // Same filesystem rename replaces atomically; a failure here
-                // means the working model is still in place and untouched.
-                throw IOException("The new model could not replace the installed one.")
-            }
-            onProgress(1f)
-            target
-        }.onFailure {
+        }.onFailure { failure ->
             tmp.delete()
+            // A cancelled import must stay cancelled: runCatching would
+            // otherwise turn it into an ordinary failed Result.
+            if (failure is CancellationException) throw failure
         }
     }
 

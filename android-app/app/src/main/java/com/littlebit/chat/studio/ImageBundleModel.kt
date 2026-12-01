@@ -13,6 +13,11 @@ import java.io.File
  * inpainting). The native resolver also accepts `clip*.mnn` spelling, so this
  * object is intentionally name-tolerant while still rejecting random files.
  *
+ * The native resolver (`mnn_engine.cpp resolve()`) only lists the bundle's top
+ * level and loads external weights from `<graph>.mnn.weight`, so a bundle is
+ * rejected unless every graph MNN will load has its sibling weight file. This
+ * matches `ImageModelStaging`, which flattens ZIP entries to their base name.
+ *
  * Pure Kotlin: unit-testable on the JVM.
  */
 object ImageBundleModel {
@@ -22,6 +27,12 @@ object ImageBundleModel {
     const val UNET = "unet.mnn"
     const val VAE_DECODER = "vae_decoder.mnn"
     const val VAE_ENCODER = "vae_encoder.mnn"
+
+    /** External MNN weights are stored next to their graph with this suffix. */
+    const val WEIGHT_SUFFIX = ".mnn.weight"
+
+    /** Every official SD 1.5 MNN bundle is larger than this once unpacked. */
+    const val MIN_TOTAL_BYTES = 200L * 1024 * 1024
 
     private val allowedExtensions = setOf("mnn", "weight", "json", "txt", "mtok")
 
@@ -44,15 +55,50 @@ object ImageBundleModel {
         }
     }
 
+    fun baseName(name: String): String = name.substringAfterLast('/').substringAfterLast('\\')
+
     /** Returns a readable error, or null when the bundle is complete. */
     fun validate(fileNames: List<String>): String? {
         val kinds = fileNames.map(::classify).toSet()
-        val lower = fileNames.map { it.lowercase() }
+        val lower = fileNames.map { baseName(it).lowercase() }.toSet()
         if (Kind.TEXT_ENCODER !in kinds) return "Bundle is missing text_encoder.mnn (or clip.mnn)."
         if (Kind.UNET !in kinds) return "Bundle is missing unet.mnn."
         if (Kind.VAE_DECODER !in kinds) return "Bundle is missing vae_decoder.mnn."
         if ("vocab.json" !in lower) return "Bundle is missing vocab.json (CLIP tokenizer)."
         if ("merges.txt" !in lower) return "Bundle is missing merges.txt (CLIP BPE merges)."
+        // IMG-04: MNN loads external weights from a sibling `<graph>.mnn.weight`.
+        // A graph without its weights still loads, then produces a blank image or
+        // faults inside the interpreter, so reject the bundle up front.
+        val graphs = fileNames.map(::baseName).filter { it.lowercase().endsWith(".mnn") }
+        val unweighted = graphs.filter { "${it.lowercase()}$WEIGHT_SUFFIX" !in lower }
+        if (unweighted.isNotEmpty()) {
+            return "Bundle is missing external weights for " +
+                unweighted.joinToString(", ") + " (expected <graph>.mnn.weight)."
+        }
+        return null
+    }
+
+    /**
+     * Stricter check used at import time: the name check above plus real file
+     * sizes. A truncated download can keep every file name while every weight
+     * is empty, which only shows up as a native crash during a render.
+     */
+    fun validate(dir: File): String? {
+        if (!dir.isDirectory) return "The bundle directory is missing."
+        val names = fileNames(dir)
+        validate(names)?.let { return it }
+        var total = 0L
+        for (graph in names.map(::baseName).filter { it.lowercase().endsWith(".mnn") }) {
+            val weights = File(dir, "$graph$WEIGHT_SUFFIX")
+            if (!weights.isFile || weights.length() <= 0L) {
+                return "Bundle weight file $graph$WEIGHT_SUFFIX is empty or missing."
+            }
+            total += weights.length()
+        }
+        val sum = totalBytes(dir)
+        if (sum < MIN_TOTAL_BYTES) {
+            return "Bundle is only " + (sum / (1024 * 1024)) + " MB; it looks incomplete."
+        }
         return null
     }
 
@@ -60,6 +106,8 @@ object ImageBundleModel {
         fileNames.any { classify(it) == Kind.VAE_ENCODER }
 
     fun fileNames(dir: File): List<String> {
+        // Staging flattens ZIP entries, so the names here match the native
+        // resolver's single-directory listing.
         if (!dir.isDirectory) return emptyList()
         val result = mutableListOf<String>()
         dir.listFiles()?.forEach { file ->

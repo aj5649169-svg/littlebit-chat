@@ -105,6 +105,32 @@ object AttachmentStore {
         return "${sanitize(chatId)}/${target.name}"
     }
 
+    /**
+     * VIS-05: copies an attachment into [chatId]'s own folder and returns its
+     * new relative name.
+     *
+     * A forked conversation duplicates message rows, so both chats would point
+     * at the same file and deleting the original chat would erase the fork's
+     * images. Each fork gets its own bounded JPEG copy instead of a shared path
+     * or a reference count that would have to survive database edits.
+     *
+     * Returns null when the source is missing; the caller then keeps the
+     * original name rather than dropping the message's attachment.
+     */
+    fun copyToChat(context: Context, name: String?, chatId: String): String? {
+        val source = file(context, name) ?: return null
+        val dir = File(root(context), sanitize(chatId))
+        if (!dir.exists() && !dir.mkdirs()) return null
+        val target = File(dir, "${UUID.randomUUID()}.jpg")
+        return try {
+            source.copyTo(target, overwrite = false)
+            "${sanitize(chatId)}/${target.name}"
+        } catch (failure: java.io.IOException) {
+            target.delete()
+            null
+        }
+    }
+
     fun delete(context: Context, name: String?) {
         file(context, name)?.delete()
     }

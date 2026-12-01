@@ -107,7 +107,7 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
             TtsVoice(
                 id = voice.voiceId,
                 label = voice.displayName.ifBlank { voice.voiceId },
-                locale = voice.locale.orEmpty(),
+                locale = voice.locale,
                 neural = true,
             )
         }

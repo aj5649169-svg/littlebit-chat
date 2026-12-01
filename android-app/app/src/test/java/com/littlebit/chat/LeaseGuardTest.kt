@@ -53,11 +53,12 @@ class LeaseGuardTest {
         var cleaned = 0
         var reachedBody = false
         val job = launch {
+            val self = currentCoroutineContext().job
             withOwnedLease(
                 lease = "engine",
                 // The job is cancelled while the lease is held but before the
                 // body reaches native code - the exact CHAT-02 window.
-                before = { currentCoroutineContext().job.cancel() },
+                before = { self.cancel() },
                 cleanup = { cleaned++ },
             ) {
                 reachedBody = true

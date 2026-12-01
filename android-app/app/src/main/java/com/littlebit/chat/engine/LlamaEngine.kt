@@ -52,6 +52,11 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
     var isGenerating: Boolean = false
         private set
 
+    /** CHAT-04: true while a blocking native inference is inside the JNI call. */
+    private val nativeUses = NativeUseGuard()
+
+    override val hasActiveNativeCall: Boolean get() = nativeUses.inUse()
+
     /**
      * Null while `libllama_jni.so` and its `nativeInit()` are usable. Otherwise
      * one short line explaining why the engine cannot start.
@@ -180,14 +185,35 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
     override fun loadKvCache(path: String): Int =
         if (handle == 0L) -1 else LlamaJni.nativeLoadKvCache(handle, path)
 
+    /**
+     * Frees the model, or defers the free to the last native use.
+     *
+     * CHAT-04: `llama_free` while a worker is still decoding is a use-after-free.
+     * A free request during a use is remembered by [nativeUses] and executed by
+     * [exitNativeUse] when that call returns.
+     */
     @Synchronized override fun unload() {
         projectorVision = false
+        if (!nativeUses.requestFree()) return
+        freeNow()
+    }
+
+    @Synchronized
+    private fun freeNow() {
         val h = handle
-        if (h != 0L) {
-            clearDraft()
-            LlamaJni.nativeUnload(h)
-            handle = 0L
-            _loaded.value = false
+        if (h == 0L) return
+        clearDraft()
+        LlamaJni.nativeUnload(h)
+        handle = 0L
+        _loaded.value = false
+    }
+
+    private inline fun <T> underNativeUse(block: () -> T): T {
+        check(nativeUses.enter()) { "The model is being unloaded" }
+        try {
+            return block()
+        } finally {
+            if (nativeUses.exit()) freeNow()
         }
     }
 
@@ -334,8 +360,10 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
                     error = message
                 }
             }
-            val status = call(params.sampler.toDoubleArray(), cb)
-            val m = metrics()
+            // Bracket the whole JNI generation: prompt eval, decode and the
+            // metric read all touch native state that unload() must not free.
+            val status = underNativeUse { call(params.sampler.toDoubleArray(), cb) }
+            val m = underNativeUse { metrics() }
             val timing = ReplyTiming(m[5].toInt(), m[6], tokens, m[7], m[0], m[2].toInt(), m[3].toInt())
             GenerateResult(status, tokens, tps, output.toString(), error, timing)
         } finally {

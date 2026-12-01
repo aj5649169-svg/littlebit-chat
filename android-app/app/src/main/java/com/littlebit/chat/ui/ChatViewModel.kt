@@ -71,6 +71,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1475,7 +1476,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val branch = store.newDraftSession()
         branch.title = ChatExport.forkTitle(source.title)
         branch.trimmed = source.trimmed
-        store.replaceMessages(branch, slice)
+        // VIS-05: a fork owns its images. Copy every attachment into the new
+        // chat's folder so deleting the original cannot blank the fork.
+        val context = getApplication<Application>()
+        val owned = slice.map { message ->
+            val copied = AttachmentStore.copyToChat(context, message.imagePath, branch.id)
+            if (copied == null) message else message.copy(imagePath = copied)
+        }
+        store.replaceMessages(branch, owned)
         store.touch(branch)
         activate(branch)
     }
@@ -1572,7 +1580,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val critical = level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE
         if (!critical) return
+        // CHAT-05: the imported speech bundles are the biggest allocation the
+        // app can give back without losing user data, and no chat state depends
+        // on them. Free them first, whatever the chat engine is doing.
+        ttsController?.releaseModel()
+        asrController?.releaseModel()
         if (!engine.isLoaded || busy || isGenerating || benchmarking || studioBusy) return
+        if (engine.hasActiveNativeCall) return
         unloadModel(reason = "Model unloaded due to low device RAM")
     }
 
@@ -2165,11 +2179,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             ui { chatError = "The vision projector for this model is missing. Import it again in Model Hub." }
             return
         }
-        runCatching {
+        try {
             kotlinx.coroutines.withContext(inference) {
                 engineMutex.withLock { engine.loadProjector(projector.absolutePath) }
             }
-        }.onFailure { failure ->
+        } catch (cancelled: CancellationException) {
+            // A projector load that was cancelled must not be reported as a
+            // vision failure, and must not swallow the cancellation.
+            throw cancelled
+        } catch (failure: Exception) {
             ui { chatError = "Vision unavailable: ${failure.message ?: "the mmproj projector could not be loaded."}" }
         }
     }
@@ -2222,6 +2240,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun unloadModel(reason: String? = "Model unloaded — RAM freed.") {
         if (busy) return
+        // CHAT-04: a cancellation timeout is not permission to free a model that
+        // a worker is still decoding inside. Keep it resident and try later.
+        if (engine.hasActiveNativeCall) {
+            Diagnostics.record("engine", "UNLOAD_DEFERRED", "native=true")
+            return
+        }
         cancelPrewarm()
         loadProgress = 0f
         viewModelScope.launch {
@@ -2318,10 +2342,24 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Releases only the claim this ticket still owns. */
+    /**
+     * Releases only the claim this ticket still owns.
+     *
+     * CHAT-04: a refused release means native work is still open. The lease then
+     * stays in the tracking map so a later release can still hand it back —
+     * dropping it here would leak the claim and lock every engine out.
+     */
     private fun releaseEngine(ticket: Long?) {
         if (ticket == null) return
-        engineLeases.remove(ticket)?.let { lease -> EngineCoordinator.shared.release(lease) }
+        val lease = engineLeases[ticket]
+        if (lease != null) {
+            if (EngineCoordinator.shared.release(lease)) {
+                engineLeases.remove(ticket)
+            } else {
+                Diagnostics.record("engine", "RELEASE_DEFERRED", "ticket=$ticket engine=${lease.engine}")
+                return
+            }
+        }
         if (activeOwnerTicket == ticket) {
             activeOwnerTicket = 0L
             activeOwner = EngineOwner.NONE
@@ -2354,14 +2392,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * never make the turn disappear. Every accepted transaction ends in exactly
      * one of COMPLETED / CANCELLED / FAILED.
      */
-    private fun sendFrom(replaceFrom: Int?): Boolean {
+    private fun sendFrom(replaceFrom: Int?, storedImage: String? = null): Boolean {
         val file = attachment
         val image = imageAttachment
         val typed = listOfNotNull(input.trim().takeIf { it.isNotEmpty() }, file?.prompt).joinToString("\n\n")
         // An image with no text still asks a real question, so the mmproj has
         // something to ground its answer in.
-        val text = if (typed.isBlank() && image != null) DEFAULT_VISION_PROMPT else typed
-        val calc = settings.calculator && file == null && image == null && text.startsWith("/calc ")
+        val text = if (typed.isBlank() && (image != null || storedImage != null)) DEFAULT_VISION_PROMPT else typed
+        val calc = settings.calculator && file == null && image == null && storedImage == null && text.startsWith("/calc ")
         if (text.isBlank()) {
             failSend("Compose", "Type a message before sending.")
             return false
@@ -2378,7 +2416,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return false
         }
         // The model can change between picking the image and sending it.
-        if (image != null && !engine.supportsVision()) {
+        if ((image != null || storedImage != null) && !engine.supportsVision()) {
             failSend(
                 "Vision",
                 "The loaded model has no vision projector, so the image cannot be sent. " +
@@ -2386,7 +2424,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             )
             return false
         }
-        if (image != null && cloudMode && cloudSupported) {
+        if ((image != null || storedImage != null) && cloudMode && cloudSupported) {
             failSend("Vision", "Image questions run on the local vision model only. Switch to Local, then send.")
             return false
         }
@@ -2401,12 +2439,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         // The pending pick becomes a real attachment only once the turn is
         // accepted, so an abandoned draft never leaves a file in the chat.
-        val imageName = image?.let { pending ->
+        val imageName = storedImage ?: image?.let { pending ->
             runCatching { AttachmentStore.moveToChat(getApplication<Application>(), pending.name, session.id) }
                 .getOrElse { error ->
                     failSend("Vision", error.message ?: "The attached image could not be stored.")
                     return false
                 }
+        }
+        // A stored pick can disappear (the OS cleared the models directory);
+        // never send a vision prompt whose image will not reach the projector.
+        if (storedImage != null && AttachmentStore.file(getApplication<Application>(), storedImage) == null) {
+            failSend("Vision", "That image is no longer available. Attach it again, then resend.")
+            return false
         }
         val priorHint = if (replaceFrom != null) currentMessages.take(replaceFrom) else currentMessages.toList()
         val query = if (com.littlebit.chat.BuildConfig.WEB_SEARCH && searchOnce && !calc) {
@@ -2495,11 +2539,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             // A text turn that follows an image turn re-attaches
                             // that image: the native spec drops KV after an image,
                             // and the prior image is otherwise invisible text.
-                            val historyImage = if (imageName == null && engine.supportsVision()) {
-                                prior.lastOrNull { it.role == "user" && it.imagePath != null }?.imagePath
-                            } else {
-                                null
-                            }
+                            // VIS-04: only the direct follow-up re-encodes it. Once
+                            // the conversation moves past the image turn, later
+                            // text turns reuse the KV cache instead of paying for
+                            // the same pixels on every message.
+                            val historyImage = if (imageName == null) followUpImage(prior) else null
                             val mediaName = imageName ?: historyImage
                             val draft = speculativeDraft?.takeIf {
                                 mediaName == null && it.prompt == text && it.tokens > 0 && it.formatted.isNotEmpty() &&
@@ -2803,9 +2847,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             failSend("Resend", "Load a model before resending a message.")
             return false
         }
+        // VIS-07: an edited visual prompt keeps its photo. Resending used to
+        // drop the attachment and silently send a text-only turn instead.
+        val priorImage = currentMessages[index].imagePath
         val previousInput = input
         input = replacement
-        val started = sendFrom(index)
+        val started = sendFrom(index, storedImage = priorImage)
         if (!started) {
             input = previousInput
             return false
@@ -2857,7 +2904,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun visionFor(user: ChatMessage, prior: List<ChatMessage>): String? {
         if (!engine.isLoaded || !engine.supportsVision()) return null
-        return user.imagePath ?: prior.lastOrNull { it.role == "user" && it.imagePath != null }?.imagePath
+        return user.imagePath ?: followUpImage(prior)
+    }
+
+    /**
+     * VIS-04: the image a plain text turn may re-attach, or null.
+     *
+     * Only the immediately preceding user turn counts as a visual follow-up.
+     * Re-attaching an older image to every later message kept re-encoding it
+     * forever, on unrelated topics, and defeated text KV-cache reuse.
+     */
+    private fun followUpImage(prior: List<ChatMessage>): String? {
+        if (!engine.isLoaded || !engine.supportsVision()) return null
+        val previousUser = prior.lastOrNull { it.role == "user" } ?: return null
+        return previousUser.imagePath
     }
 
     private fun regenerateAssistant(
@@ -4138,7 +4198,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 ) {
                     // The cancel may have landed before this coroutine got the
                     // thread; llama_jni clears its stop flag at generation entry.
-                    ensureActive()
+                    // Explicit receiver: the surrounding scope receiver would
+                    // otherwise be picked up implicitly inside this lambda.
+                    currentCoroutineContext().ensureActive()
                     Diagnostics.record("prewarm", "PREWARM_STARTED", "chars=${text.length}")
                     try {
                         val prompt = formatPrompt(text)
@@ -4601,6 +4663,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun quietSpeechForEngineWork() {
         ttsController?.stop()
         asrController?.cancel()
+        // CHAT-05: the imported Kokoro and Parakeet bundles are hundreds of MB
+        // of native memory that the device counted as free only because nothing
+        // else asked for it. A GGUF load or an image generation is exactly that
+        // ask, so hand the memory back before it starts; both re-open lazily.
+        ttsController?.releaseModel()
+        asrController?.releaseModel()
     }
 
     // --------------------------------------------------------------- KV cache

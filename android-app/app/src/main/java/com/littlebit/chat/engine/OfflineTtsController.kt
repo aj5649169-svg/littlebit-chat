@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.time.Duration.Companion.milliseconds
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 
@@ -105,6 +106,21 @@ class OfflineTtsController(context: Context) {
     fun speak(messageId: String, rawText: String) = onMain { speakOnMain(messageId, rawText) }
 
     fun stop() = onMain { stopOnMain() }
+
+    /**
+     * CHAT-05: hands the Kokoro bundle's native memory back without tearing
+     * down the controller, so a GGUF load or an image generation is not
+     * competing with a resident speech model. The next [speak] re-opens it.
+     *
+     * [MediaPipeTtsBackend.release] waits up to 3 s for an in-flight synthesise
+     * call, so the close runs on IO and never on Main.
+     */
+    fun releaseModel() = onMain {
+        stopOnMain()
+        val backend = neuralBackend ?: return@onMain
+        neuralBackend = null
+        scope.launch(Dispatchers.IO) { backend.release() }
+    }
 
     fun shutdown() = onMain {
         stopOnMain()
@@ -444,6 +460,6 @@ class OfflineTtsController(context: Context) {
         const val NO_OFFLINE_VOICE =
             "No offline voice matches this language. Install one in Android Settings → Text-to-speech."
         const val READ_FAILED = "The on-device voice could not read this reply aloud."
-        const val PAUSE_POLL_MS = 50L
+        val PAUSE_POLL_MS = 50.milliseconds
     }
 }

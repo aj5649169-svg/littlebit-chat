@@ -98,6 +98,25 @@ class OfflineAsrController(context: Context) {
 
     fun shutdown() = onMain { release() }
 
+    /**
+     * CHAT-05: frees the Parakeet transcriber and keeps the controller alive.
+     *
+     * Dictation is cancelled first; [MediaPipeAsrEngine.release] then closes the
+     * model itself once the worker drains, so nothing is freed mid-inference.
+     * The next start prepares the model again.
+     */
+    fun releaseModel() = onMain {
+        val engine = neural ?: return@onMain
+        neural = null
+        neuralActive = false
+        neuralWanted = false
+        neuralSession += 1
+        preparing = false
+        engine.release()
+        finish()
+        _partial.value = ""
+    }
+
     private fun startOnMain() {
         if (_listening.value) return
         awaitingStart = false
