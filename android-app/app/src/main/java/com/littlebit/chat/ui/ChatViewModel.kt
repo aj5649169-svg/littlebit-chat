@@ -2399,7 +2399,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // An image with no text still asks a real question, so the mmproj has
         // something to ground its answer in.
         val text = if (typed.isBlank() && (image != null || storedImage != null)) DEFAULT_VISION_PROMPT else typed
-        val calc = settings.calculator && file == null && image == null && storedImage == null && text.startsWith("/calc ")
+        val calc = settings.calculator && file == null && image == null &&
+            storedImage == null && text.startsWith("/calc ")
         if (text.isBlank()) {
             failSend("Compose", "Type a message before sending.")
             return false
@@ -2917,6 +2918,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun followUpImage(prior: List<ChatMessage>): String? {
         if (!engine.isLoaded || !engine.supportsVision()) return null
         val previousUser = prior.lastOrNull { it.role == "user" } ?: return null
+        // An assistant turn in between still counts as the same exchange; only
+        // moving on to another user turn ends the follow-up window.
         return previousUser.imagePath
     }
 

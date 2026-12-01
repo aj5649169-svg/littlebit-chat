@@ -113,8 +113,14 @@ What cannot be established without more evidence:
 Therefore the null-guard commit (`90a9660`) and the element-count checks in this
 branch are recorded as **defensive corrections, not a confirmed root-cause fix**. The
 hypothesis that best fits the evidence (null GPU/OpenCL buffer handed to the UNet
-session on an Adreno device) remains a hypothesis until a symbolicated build reproduces
+session on the target SoC) remains a hypothesis until a symbolicated build reproduces
 it.
+
+The target device is a Realme P3 Ultra (RMX5030): MediaTek Dimensity 8350 Ultra with a
+**Mali-G615 MC6** GPU. The earlier version of this note named an Adreno GPU, which
+would have pointed the OpenCL investigation at the wrong driver; Adreno-specific
+workarounds (for example `adreno` tuning env vars or Qualcomm-only properties) must not
+be added for this target.
 
 ## 4. Offline speech
 
