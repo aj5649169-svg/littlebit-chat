@@ -195,7 +195,11 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
     @Synchronized override fun unload() {
         projectorVision = false
         if (!nativeUses.requestFree()) return
-        freeNow()
+        try {
+            freeNow()
+        } finally {
+            nativeUses.freeFinished()
+        }
     }
 
     @Synchronized
@@ -213,7 +217,13 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
         try {
             return block()
         } finally {
-            if (nativeUses.exit()) freeNow()
+            if (nativeUses.exit()) {
+                try {
+                    freeNow()
+                } finally {
+                    nativeUses.freeFinished()
+                }
+            }
         }
     }
 

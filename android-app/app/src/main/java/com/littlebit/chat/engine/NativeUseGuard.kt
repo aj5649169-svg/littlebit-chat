@@ -16,39 +16,60 @@ class NativeUseGuard {
 
     private var uses = 0
     private var pendingFree = false
+    private var freeing = false
 
-    /** Opens a use. False when a free is pending: no native work may start. */
+    /**
+     * Opens a use. False while a free is pending or running: no native work may
+     * start, and the handle must not be read once it is being released.
+     */
     @Synchronized
     fun enter(): Boolean {
-        if (pendingFree) return false
+        if (pendingFree || freeing) return false
         uses += 1
         return true
     }
 
     /**
      * Closes a use. Returns true when this was the last use and a free request
-     * arrived meanwhile, so the caller must free the native resources now.
+     * arrived meanwhile, so the caller must free the native resources now and
+     * then report [freeFinished]. Until it does, [enter] keeps refusing work.
      */
     @Synchronized
     fun exit(): Boolean {
         if (uses > 0) uses -= 1
         if (uses > 0 || !pendingFree) return false
         pendingFree = false
+        freeing = true
         return true
     }
 
-    /** True when nothing is running and the caller may free immediately. */
+    /**
+     * True when nothing is running and the caller may free immediately. The
+     * guard stays closed until [freeFinished], so a worker on another thread
+     * cannot enter between the check and the actual free.
+     */
     @Synchronized
     fun requestFree(): Boolean {
-        if (uses == 0) return true
-        pendingFree = true
-        return false
+        if (uses > 0) {
+            pendingFree = true
+            return false
+        }
+        freeing = true
+        return true
+    }
+
+    /** Reopens the guard once the deferred or immediate free has completed. */
+    @Synchronized
+    fun freeFinished() {
+        freeing = false
+        pendingFree = false
     }
 
     /** Drops a free request that could not be honoured (e.g. a reload replaced it). */
     @Synchronized
     fun cancelFree() {
         pendingFree = false
+        freeing = false
     }
 
     @Synchronized

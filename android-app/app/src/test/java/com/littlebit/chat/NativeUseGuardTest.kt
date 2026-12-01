@@ -54,6 +54,27 @@ class NativeUseGuardTest {
     }
 
     @Test
+    fun `no work starts while an immediate free is running`() {
+        val guard = NativeUseGuard()
+        assertTrue(guard.requestFree())
+        assertFalse("the guard stays closed until the free completes", guard.enter())
+        guard.freeFinished()
+        assertTrue(guard.enter())
+        guard.exit()
+    }
+
+    @Test
+    fun `no work starts between the last exit and the deferred free`() {
+        val guard = NativeUseGuard()
+        guard.enter()
+        guard.requestFree()
+        assertTrue(guard.exit())
+        assertFalse("freeing native state must not race a new call", guard.enter())
+        guard.freeFinished()
+        assertTrue(guard.enter())
+    }
+
+    @Test
     fun `an unbalanced exit never drives the count negative`() {
         val guard = NativeUseGuard()
         assertFalse(guard.exit())
