@@ -1347,7 +1347,6 @@ private fun DiagnosticsSettings(vm: ChatViewModel) {
     }
 }
 
-@Composable
 /**
  * Installs the LiteRT-LM bundles the Offline edition runs on-device.
  *
@@ -1458,6 +1457,7 @@ private fun speechBundleInstalled(context: Context, kind: String): Boolean = Spe
     else SpeechModelStore.ttsFile(context),
 )
 
+@Composable
 private fun SettingPanel(title: String, content: @Composable () -> Unit) {
     Card(
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
