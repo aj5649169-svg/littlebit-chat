@@ -30,6 +30,16 @@ Upstream, pinned `tools/mtmd`:
 - `mtmd-helper.h:154` — `mtmd_helper_get_n_pos()`; `mtmd-helper.h:166-174` — `mtmd_helper_eval_chunks(ctx, ctx_llama, chunks, n_past, seq_id, logits_last, &new_n_past)`.
 - `mtmd.cpp:1838-1841` and `1881` — the count-mismatch path that yields return code `1`; `mtmd.cpp:1934`, `1955`, `2079` — preprocessing failure paths that yield `2`.
 
+- `mtmd.h:119-120` — `int image_min_tokens;` / `int image_max_tokens;` on `mtmd_context_params`, both documented as "(default: read from metadata)"; `mtmd_context_params_default()` at `mtmd.h:140` returns `-1` for both (`mtmd.cpp:602-603`).
+- `mtmd-model.cpp:4557-4558` — the params are stored as `hparams.custom_image_{min,max}_tokens` before `load_hparams()`.
+- `mtmd-model.cpp:672-680` (`PROJECTOR_TYPE_QWEN25VL`) — `set_limit_image_tokens(8, 4096)`, then the metadata keys `clip.vision.image_min_pixels` / `image_max_pixels` are read **only** when the custom value is `<= 0`; a positive custom token count is not converted to pixels anywhere in this branch. `mtmd-model.cpp:1402-1405` then prints the unmodified pixel limits with a "(custom value)" suffix.
+- `mtmd-model.cpp:581-586`, `:607-612` and `mtmd_model::image_max_tokens()` at `:4600-4606` — only the DeepSeek-VL4 projectors actually apply the custom token cap (`dsv4_max_n_token = max(custom, 16)`).
+
+Consequence for the blueprint's `image_min_tokens = 128` / `image_max_tokens = 512`: passing those values
+would not cap Qwen2.5-VL visual tokens and would suppress a projector's own stricter pixel metadata, so
+both stay at the pinned defaults. The reachable budget controls are the 896 px preprocessing cap and the
+`mtmd_helper_get_n_pos()` vs `llama_n_ctx()` check at `llama_jni.cpp:1796-1798`.
+
 Our call sites, verified line by line against those signatures:
 
 - `android-app/app/src/main/cpp/llama_jni.cpp:12-13` — includes `<mtmd.h>` and `<mtmd-helper.h>`.

@@ -43,10 +43,21 @@ and the CLIP projector guard are therefore judged only by the `a06df6e` run.
 | V-7 | Speculative pre-warm suppressed when an image is attached | `ui/ChatViewModel.kt:4006` (`attachment != null || imageAttachment != null` in the pre-warm guard) | [x] (CI `46597459321`) |
 | V-8 | Projector stays on CPU on Mali; no GPU projector path to retry | `llama_jni.cpp:1649-1653` (`use_gpu = false` in `mtmd_context_params_default`) | [x] (CI `46597459321`) |
 
-Token budget: `image_max_tokens`/`image_min_tokens` are left at the pinned mtmd defaults instead of the
-blueprint's 128/512, because the pinned `mtmd.h` at `6aee5080` exposes them through
-`mtmd_context_params` and the default is already the upstream-tested value (`SOURCE_AUDIT.md` §1).
-Changing them needs on-device quality measurement, which is owner-only.
+Token budget (source-verified deviation): the blueprint asks for `image_max_tokens = 512` /
+`image_min_tokens = 128`. Both fields exist on `mtmd_context_params` at the pin
+(`mtmd.h:119-120`, defaults `-1` at `mtmd.cpp:602-603`, copied into
+`custom_image_{min,max}_tokens` at `mtmd-model.cpp:4557-4558`), but for the dynamic-resolution
+projectors that needed the cap (`PROJECTOR_TYPE_QWEN25VL`, `mtmd-model.cpp:672-680`) a positive
+custom value only **skips reading** the `clip.vision.image_{min,max}_pixels` metadata keys; it is
+never converted into pixels, so the effective limit stays `set_limit_image_tokens(8, 4096)` and the
+log line at `:1402-1405` labels the untouched metadata-free pixel limit as "(custom value)". The
+only projector that converts the custom token count is DeepSeek-VL4 (`:581-586`, `:607-612`,
+`mtmd_model::image_max_tokens()` at `:4600-4606`). Setting 128/512 here would therefore not cap a
+Qwen2.5-VL image and would drop a stricter projector's own metadata limits, so the two fields stay
+at the pinned defaults. The budget is enforced where it can be measured: long edge ≤ 896 px in
+Kotlin (V-4) and the `mtmd_helper_get_n_pos` vs `llama_n_ctx` check before eval
+(`llama_jni.cpp:1796-1798`). A 896 px Qwen2.5-VL photo becomes at most `(896/28)² = 1024` visual
+tokens, which the pre-eval check rejects with a clear error instead of overflowing the context.
 
 ## 4. TTS and ASR
 
@@ -75,10 +86,10 @@ Changing them needs on-device quality measurement, which is owner-only.
 
 | ID | Item | Evidence | Status |
 |---|---|---|---|
-| D-1 | In-flight breadcrumb armed before image render and LLM load, cleared on success | `engine/InFlightMarker.kt:21-80`; `ui/ChatViewModel.kt:822,1214,1222`; `test/.../InFlightMarkerTest.kt` | [x] (CI `46597459321`) |
-| D-2 | `ApplicationExitInfo` recovery (API 30+) with reason label, age and native-crash detection | `data/PreviousExit.kt:28-147`; `ui/ChatViewModel.kt:1211`; `test/.../PreviousExitTest.kt` | [x] (CI `46597459321`) |
+| D-1 | In-flight breadcrumb armed before image render and LLM load, cleared on success | `engine/InFlightMarker.kt:21-80`; `ui/ChatViewModel.kt:823-825,1211,1228`; `test/.../InFlightMarkerTest.kt` | [x] (CI `46597459321`) |
+| D-2 | `ApplicationExitInfo` recovery (API 30+) with reason label, age and native-crash detection | `data/PreviousExit.kt:39,47-56,60-102,106-114` (`recoverAll`) ; `ui/ChatViewModel.kt:1211`; `test/.../PreviousExitTest.kt` | [x] (CI `46597459321`) |
 | D-3 | Vulkan guard delegates to the shared marker instead of its own file | `engine/VulkanCrashGuard.kt`; `test/.../VulkanCrashGuardTest.kt` | [x] (CI `46597459321`) |
-| D-4 | Device-visible crash card | — | [NOT DONE] — the recovery string is stored and logged (`PreviousExit.format`), but no screen renders it yet; device display is owner-only in any case |
+| D-4 | Device-visible crash card | `data/PreviousExit.kt:69-70` (`isFatal`), `:163` (`FATAL_REASONS = {4,5,6}`), `:106-114` (`recoverAll` returns `Recovery(line, record)`); `ui/ChatViewModel.kt:1211-1220` (banner only for fatal exits, swipe-away/update stay silent); `test/.../PreviousExitTest.kt` (`only crash class exits are shown to the user`) | [x] (CI `2b13928`) — rendered as the existing chat error banner, not a separate screen; see §8 |
 
 ## 7. Version metadata
 
@@ -102,6 +113,12 @@ Changing them needs on-device quality measurement, which is owner-only.
    a shape mismatch; they do not prove the `SIGSEGV` at `nativeRender+1500` is gone. `SOURCE_AUDIT.md`
    §3 records why the pinned MNN SD graph can still fault and why the pre-`df3ccc2` crash has no
    symbol archive.
+4. **D-4 surface.** The plan's "crash card" is the existing chat error banner (`chatError`) rather
+   than a new diagnostics screen: the app already shows every recoverable failure there, the banner
+   survives configuration changes with the rest of the UI state, and a new screen would be a
+   one-line dead end. Only fatal exit classes (ANR `6`, crash `4`, native crash `5`) reach it — a
+   swipe-away or package update would otherwise greet the user with a crash message on every
+   normal relaunch (`PreviousExit.kt:163`).
 
 ## 9. MNN SIGSEGV investigation
 
