@@ -32,8 +32,9 @@ import java.util.concurrent.TimeUnit
  * - A cancelled session still flushes its decoder stream before the next one
  *   starts, so a cancelled utterance cannot contaminate the next transcript.
  * - The native transcriber is closed only on the worker thread after inference
- *   has finished, or by [release] when no worker is alive. A release request
- *   never leaks the model and never closes it mid-inference.
+ *   has finished, or by [release] when the worker has already handed over.
+ *   Both decide under one lock, so a release request never leaks the model and
+ *   never closes it mid-inference.
  */
 class MediaPipeAsrEngine(private val context: Context) {
 
