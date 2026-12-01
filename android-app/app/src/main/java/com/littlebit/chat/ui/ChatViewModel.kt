@@ -2150,10 +2150,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * Registers an imported mmproj GGUF against [modelKey] and loads it now when
-     * that model is the active one, so vision works without a reload.
-     */
     /** The projector registered for [modelKey], or null when it has none. */
     fun projectorForModel(modelKey: String): String? = settings.projectorFor(modelKey)
 
@@ -2167,6 +2163,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         ui { chatError = message }
     }
 
+    /**
+     * Registers an imported mmproj GGUF against [modelKey] and loads it now when
+     * that model is the active one, so vision works without a reload.
+     */
     fun registerProjector(modelKey: String, projectorPath: String) {
         settings.setProjectorFor(modelKey, projectorPath)
         if (activeModelPath != modelKey) return

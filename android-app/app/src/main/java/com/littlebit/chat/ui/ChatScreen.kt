@@ -716,14 +716,15 @@ private fun MessageRow(
 private fun UserAttachedImage(name: String) {
     val context = LocalContext.current
     val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, name) {
-        val decoded = withContext(Dispatchers.IO) {
+        // Assign directly in the producer body: lint's ProduceStateDoesNotAssignValue
+        // detector misses a write that follows a preceding local declaration.
+        value = withContext(Dispatchers.IO) {
             com.littlebit.chat.data.AttachmentStore.file(context, name)?.let { stored ->
                 runCatching {
                     com.littlebit.chat.engine.vision.VisionImagePreprocessor.decode(stored, 640)
                 }.getOrNull()
             }
         }
-        value = decoded
     }
     val image = bitmap ?: return
     Image(

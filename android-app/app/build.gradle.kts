@@ -2,9 +2,12 @@ import com.android.build.api.artifact.SingleArtifact
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 
-// CI exports GITHUB_SHA for every workflow run; local builds fall back to a
-// literal so BuildConfig always has a value.
-val sourceCommit = providers.environmentVariable("GITHUB_SHA")
+// CI exports GITHUB_SHA for every workflow run; PR runs set it to the temporary
+// merge commit, so GITHUB_HEAD_SHA (the branch revision actually built) wins
+// when present. Local builds fall back to a literal so BuildConfig always has a
+// value.
+val sourceCommit = providers.environmentVariable("GITHUB_HEAD_SHA")
+    .orElse(providers.environmentVariable("GITHUB_SHA"))
     .map { it.take(12) }
     .orElse("local")
 

@@ -635,7 +635,18 @@ private fun LocalModelCard(
         scope.launch {
             val imported = runCatching {
                 withContext(Dispatchers.IO) {
-                    com.littlebit.chat.data.ModelFiles.copyModelToAppStorage(context, uri).absolutePath
+                    val path = com.littlebit.chat.data.ModelFiles.copyModelToAppStorage(context, uri).absolutePath
+                    // A projector is a CLIP mmproj GGUF. Check the architecture
+                    // before it is registered, so a full language model or a
+                    // mismatched projector is refused with a readable reason
+                    // instead of failing at the first image.
+                    val arch = java.io.File(path).inputStream().use {
+                        com.littlebit.chat.data.GgufHeader.read(it.channel).arch
+                    }
+                    require(arch == "clip") {
+                        "this GGUF is '$arch', not a CLIP mmproj vision projector"
+                    }
+                    path
                 }
             }
             importingProjector = false
