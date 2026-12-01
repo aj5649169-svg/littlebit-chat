@@ -38,7 +38,7 @@ class ImageStagingTest {
         // IMG-04: MNN loads `<graph>.mnn.weight`; a graph alone must not be Ready.
         assertNotNull(ImageBundleModel.validate(complete - "unet.mnn.weight"))
         assertNotNull(ImageBundleModel.validate(complete - "text_encoder.mnn.weight"))
-        assertNotNull("weights without a graph are harmless", ImageBundleModel.validate(complete + "vae_encoder.mnn.weight"))
+        assertNull("weights without a graph are harmless", ImageBundleModel.validate(complete + "vae_encoder.mnn.weight"))
         assertNotNull("an optional graph still needs its weights", ImageBundleModel.validate(complete + "vae_encoder.mnn"))
     }
 
