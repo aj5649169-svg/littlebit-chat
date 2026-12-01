@@ -7,11 +7,22 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.littlebit.chat.engine.speech.AudioFocusGate
+import com.littlebit.chat.engine.speech.MediaPipeTtsBackend
+import com.littlebit.chat.engine.speech.SpeechModelStore
 import com.littlebit.chat.engine.speech.SpeechQueue
 import com.littlebit.chat.engine.speech.SpeechText
+import com.littlebit.chat.engine.speech.TtsConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 
@@ -23,19 +34,33 @@ import java.util.concurrent.atomic.AtomicReference
  * without a TTS engine or a matching voice gets a readable message, never a
  * crash. [shutdown] is called from `ChatViewModel.onCleared()`.
  *
- * This is the *platform* voice path, not the neural path: the recovered
- * `engine/speech` layer owns the clause queue ([SpeechQueue]), the sentence
- * splitter ([SpeechText]) and audio focus ([AudioFocusGate]), while synthesis
- * and playback stay with the device's installed engine (no model download, no
- * network). The queue is spoken one clause at a time instead of being handed to
- * `TextToSpeech` in one batch so a lost audio focus can hold the current clause
- * and resume it, which the platform engine alone cannot do.
+ * This controller owns the clause queue ([SpeechQueue]), the sentence splitter
+ * ([SpeechText]) and audio focus ([AudioFocusGate]); synthesis and playback are
+ * delegated to one of two backends. When the owner has imported the Kokoro
+ * bundle, [MediaPipeTtsBackend] synthesises on-device with no network at all;
+ * otherwise the device's installed [TextToSpeech] engine is used, and a broken
+ * bundle falls back to it rather than failing the feature. The queue is spoken
+ * one clause at a time so a lost audio focus can hold the current clause and
+ * resume it; the neural backend resumes mid-clause, the platform one restarts
+ * the clause.
  */
 class OfflineTtsController(context: Context) {
 
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val engine = AtomicReference<TextToSpeech?>(null)
+
+    /** Drives the neural backend, which suspends across synthesis and playback. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** Created on the first neural read-aloud, kept for the controller's life. */
+    private var neuralBackend: MediaPipeTtsBackend? = null
+
+    private var neuralJob: Job? = null
+
+    /** True while the current reply is being read by the neural backend. */
+    @Volatile
+    private var neuralActive = false
 
     /** Clauses of the reply being read; the single source of playback state. */
     private var queue: SpeechQueue? = null
@@ -83,6 +108,9 @@ class OfflineTtsController(context: Context) {
 
     fun shutdown() = onMain {
         stopOnMain()
+        scope.cancel()
+        neuralBackend?.release()
+        neuralBackend = null
         ready = false
         initFailed = false
         val tts = engine.getAndSet(null)
@@ -98,18 +126,17 @@ class OfflineTtsController(context: Context) {
             _message.value = NOTHING_TO_READ
             return
         }
+        if (SpeechModelStore.hasTts(appContext)) {
+            startNeural(chunks, messageId)
+            return
+        }
         val tts = engine.get() ?: createEngine()
         if (initFailed || tts == null) {
             _needsInstall.value = true
             _message.value = NO_VOICE
             return
         }
-        session += 1
-        queue = SpeechQueue(chunks)
-        _paused.value = false
-        _message.value = null
-        _needsInstall.value = false
-        _speakingId.value = messageId
+        armSession(chunks, messageId)
         if (!ready) {
             pending = messageId
             return
@@ -117,13 +144,104 @@ class OfflineTtsController(context: Context) {
         start(tts, messageId)
     }
 
+    private fun armSession(chunks: List<String>, messageId: String) {
+        session += 1
+        queue = SpeechQueue(chunks)
+        _paused.value = false
+        _message.value = null
+        _needsInstall.value = false
+        _speakingId.value = messageId
+    }
+
+    /**
+     * Reads the armed queue with the imported Kokoro bundle, falling back to the
+     * device voice when the model cannot be opened (truncated import, or a
+     * bundle this device rejects) so the reply is never left in silence.
+     */
+    private fun startNeural(chunks: List<String>, messageId: String) {
+        armSession(chunks, messageId)
+        neuralActive = true
+        val current = session
+        neuralJob?.cancel()
+        neuralJob = scope.launch {
+            val backend = neuralBackend
+                ?: MediaPipeTtsBackend(appContext).also { neuralBackend = it }
+            val loaded = backend.isReady() || withContext(Dispatchers.IO) { backend.prepare() }
+            if (current != session) return@launch
+            if (!loaded) {
+                neuralActive = false
+                startPlatform(current)
+                return@launch
+            }
+            runCatching { focus.request(::onFocusEvent) }
+            readAloud(backend, current)
+        }
+    }
+
+    /** Continues an already armed queue on the device's own engine. */
+    private fun startPlatform(current: Int) {
+        if (current != session) return
+        val waiting = _speakingId.value ?: return
+        val tts = engine.get() ?: createEngine()
+        if (initFailed || tts == null) {
+            _needsInstall.value = true
+            fail(NO_VOICE)
+            return
+        }
+        if (!ready) {
+            pending = waiting
+            return
+        }
+        start(tts, waiting)
+    }
+
+    private suspend fun readAloud(backend: MediaPipeTtsBackend, current: Int) {
+        while (true) {
+            if (current != session) return
+            val active = queue ?: return
+            // Hold here rather than synthesising a clause that cannot play yet.
+            while (active.phase == SpeechQueue.Phase.PAUSED && current == session) {
+                delay(PAUSE_POLL_MS)
+            }
+            if (current != session) return
+            val clause = active.current()
+            if (clause == null) {
+                finish()
+                return
+            }
+            val spoken = backend.speak(
+                clause,
+                TtsConfig(voiceId = SpeechModelStore.TTS_DEFAULT_VOICE),
+            )
+            if (current != session) return
+            if (!spoken) {
+                fail(READ_FAILED)
+                return
+            }
+            // A pause can land just as a clause ends, and a paused queue refuses
+            // to advance; wait for the resume instead of cutting the reply short.
+            while (active.phase == SpeechQueue.Phase.PAUSED && current == session) {
+                delay(PAUSE_POLL_MS)
+            }
+            if (current != session) return
+            if (!active.advance()) {
+                finish()
+                return
+            }
+        }
+    }
+
     private fun stopOnMain() {
         session += 1
+        neuralActive = false
+        neuralJob?.cancel()
+        neuralJob = null
         queue?.stop()
         queue = null
         pending = null
         _speakingId.value = null
         _paused.value = false
+        neuralBackend?.stop()
         runCatching { engine.get()?.stop() }
         focus.abandon()
     }
@@ -225,8 +343,13 @@ class OfflineTtsController(context: Context) {
         val active = queue ?: return
         if (!active.pause()) return
         _paused.value = true
-        // TextToSpeech cannot pause mid-utterance; the queue holds the clause
-        // and [resumeOnMain] speaks it again from its start.
+        // The neural player holds its place inside the clause, so it stops and
+        // resumes the audio itself. TextToSpeech cannot: the queue holds the
+        // clause and [resumeOnMain] speaks it again from its start instead.
+        if (neuralActive) {
+            neuralBackend?.pause()
+            return
+        }
         runCatching { engine.get()?.stop() }
     }
 
@@ -234,6 +357,10 @@ class OfflineTtsController(context: Context) {
         val active = queue ?: return
         if (!active.resume()) return
         _paused.value = false
+        if (neuralActive) {
+            neuralBackend?.resume()
+            return
+        }
         val tts = engine.get()
         if (tts == null) {
             fail(NO_VOICE)
@@ -244,6 +371,8 @@ class OfflineTtsController(context: Context) {
 
     private fun finish() {
         session += 1
+        neuralActive = false
+        neuralJob = null
         queue = null
         pending = null
         _speakingId.value = null
@@ -253,6 +382,10 @@ class OfflineTtsController(context: Context) {
 
     private fun fail(text: String) {
         session += 1
+        neuralActive = false
+        neuralJob?.cancel()
+        neuralJob = null
+        neuralBackend?.stop()
         queue = null
         pending = null
         _speakingId.value = null
@@ -272,5 +405,7 @@ class OfflineTtsController(context: Context) {
             "No offline text-to-speech voice is available. Install or enable one in Android Settings → Text-to-speech."
         const val NO_OFFLINE_VOICE =
             "No offline voice matches this language. Install one in Android Settings → Text-to-speech."
+        const val READ_FAILED = "The on-device voice could not read this reply aloud."
+        const val PAUSE_POLL_MS = 50L
     }
 }

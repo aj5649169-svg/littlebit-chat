@@ -50,8 +50,12 @@ internal object SettingsSearch {
         SettingsCategory(
             "storage",
             "Storage & Backups",
-            "Chat import, export and stored history",
-            listOf("storage", "sqlite", "import", "export", "backup", "json", "sillytavern", "openai", "history"),
+            "Chat import, export, speech models and stored history",
+            listOf(
+                "storage", "sqlite", "import", "export", "backup", "json", "sillytavern",
+                "openai", "history", "voice", "speech", "tts", "asr", "kokoro", "parakeet",
+                "dictation", "litertlm",
+            ),
         ),
         SettingsCategory(
             "diagnostics",

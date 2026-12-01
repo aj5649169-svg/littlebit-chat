@@ -108,7 +108,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -715,10 +714,12 @@ private fun MessageRow(
 @Composable
 private fun UserAttachedImage(name: String) {
     val context = LocalContext.current
-    val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, name) {
-        // Assign directly in the producer body: lint's ProduceStateDoesNotAssignValue
-        // detector misses a write that follows a preceding local declaration.
-        value = withContext(Dispatchers.IO) {
+    // Lint's ProduceStateDoesNotAssignValue detector reports a false positive on
+    // this producer even though it assigns `value`, so the bitmap lives in plain
+    // observable state filled by an effect instead.
+    var bitmap by remember(name) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(name) {
+        bitmap = withContext(Dispatchers.IO) {
             com.littlebit.chat.data.AttachmentStore.file(context, name)?.let { stored ->
                 runCatching {
                     com.littlebit.chat.engine.vision.VisionImagePreprocessor.decode(stored, 640)

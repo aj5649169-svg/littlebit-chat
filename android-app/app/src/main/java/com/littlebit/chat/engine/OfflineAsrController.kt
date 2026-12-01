@@ -10,16 +10,21 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import com.littlebit.chat.engine.speech.MediaPipeAsrEngine
+import com.littlebit.chat.engine.speech.SpeechModelStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
 /**
- * On-device dictation through the platform [SpeechRecognizer].
+ * On-device dictation, either through the imported Parakeet bundle
+ * ([MediaPipeAsrEngine]) or through the platform [SpeechRecognizer].
  *
- * FEAT-01: no third-party dependency and no network permission — the recogniser
- * is the one shipped with the device. [start] prefers
+ * The neural path is chosen whenever the owner has imported the model, so
+ * dictation never touches the network; the platform path below stays as the
+ * fallback for a device without the bundle. It is the voice recogniser shipped
+ * with the device: [start] prefers
  * `createOnDeviceSpeechRecognizer` (API 31+), so a device whose only recogniser
  * is a cloud one still fails fast with a readable notice instead of silently
  * uploading audio; `EXTRA_PREFER_OFFLINE` is set on every fallback path.
@@ -51,6 +56,15 @@ class OfflineAsrController(context: Context) {
 
     private var recognizer: SpeechRecognizer? = null
 
+    /** Created on the first neural dictation and kept for the controller's life. */
+    private var neural: MediaPipeAsrEngine? = null
+
+    /** True while the neural engine, not the platform recogniser, is armed. */
+    private var neuralActive = false
+
+    /** A start that is waiting for a previous flush to release the model. */
+    private var awaitingStart = false
+
     fun dismissMessage() {
         _message.value = null
     }
@@ -67,10 +81,17 @@ class OfflineAsrController(context: Context) {
 
     private fun startOnMain() {
         if (_listening.value) return
+        awaitingStart = false
         val permitted = appContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (!permitted) {
             _message.value = "Microphone permission is required for dictation."
+            return
+        }
+        _message.value = null
+        _partial.value = ""
+        if (SpeechModelStore.hasAsr(appContext)) {
+            startNeuralOnMain()
             return
         }
         val engine = recognizer ?: createRecognizer()
@@ -78,8 +99,6 @@ class OfflineAsrController(context: Context) {
             _message.value = NO_OFFLINE_PACK
             return
         }
-        _message.value = null
-        _partial.value = ""
         _listening.value = true
         val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -95,7 +114,55 @@ class OfflineAsrController(context: Context) {
         }
     }
 
+    /**
+     * Arms the Parakeet engine, retrying briefly while a previous dictation
+     * finishes flushing its queued audio and releases the model.
+     */
+    private fun startNeuralOnMain(attempt: Int = 0) {
+        val engine = neural ?: MediaPipeAsrEngine(appContext).also { created ->
+            created.onPartial = { text -> onMain { if (neuralActive) _partial.value = text } }
+            created.onFinal = { text ->
+                onMain {
+                    neuralActive = false
+                    finish()
+                    deliver(text)
+                }
+            }
+            created.onError = { text ->
+                onMain {
+                    neuralActive = false
+                    finish()
+                    _message.value = text
+                }
+            }
+            created.onStopped = { onMain { finish() } }
+            neural = created
+        }
+        if (engine.start()) {
+            awaitingStart = false
+            neuralActive = true
+            _listening.value = true
+            return
+        }
+        if (attempt < MAX_START_ATTEMPTS) {
+            awaitingStart = true
+            main.postDelayed({ if (awaitingStart) startNeuralOnMain(attempt + 1) }, START_RETRY_MS)
+            return
+        }
+        awaitingStart = false
+        neuralActive = false
+        _message.value = START_FAILED
+        finish()
+    }
+
     private fun stopOnMain() {
+        awaitingStart = false
+        if (neuralActive) {
+            // The engine flushes its queued audio, then reports through
+            // onStopped; [_listening] stays true until that transcript lands.
+            neural?.stop()
+            return
+        }
         if (!_listening.value) return
         val engine = recognizer
         if (engine == null) {
@@ -106,7 +173,12 @@ class OfflineAsrController(context: Context) {
     }
 
     private fun cancelOnMain() {
+        awaitingStart = false
         _partial.value = ""
+        if (neuralActive) {
+            neuralActive = false
+            neural?.cancel()
+        }
         runCatching { recognizer?.cancel() }
         finish()
     }
@@ -157,6 +229,10 @@ class OfflineAsrController(context: Context) {
     }
 
     private fun release() {
+        awaitingStart = false
+        neuralActive = false
+        neural?.release()
+        neural = null
         finish()
         _partial.value = ""
         val engine = recognizer
@@ -230,6 +306,11 @@ class OfflineAsrController(context: Context) {
     }
 
     private companion object {
+        /** Two retries cover a worker still flushing the previous tail. */
+        const val MAX_START_ATTEMPTS = 2
+        const val START_RETRY_MS = 250L
+        const val START_FAILED =
+            "Dictation could not start. Close other apps using the microphone and try again."
         const val NO_OFFLINE_PACK =
             "No offline speech pack is installed. Add one in Android Settings → System → Languages & input → Voice input."
         const val NO_SPEECH = "No speech detected — tap the mic and try again."

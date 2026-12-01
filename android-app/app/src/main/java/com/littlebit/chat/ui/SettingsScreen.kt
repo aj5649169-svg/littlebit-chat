@@ -66,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.littlebit.chat.data.SettingsStore
 import com.littlebit.chat.engine.SamplerConfig
+import com.littlebit.chat.engine.speech.SpeechModelStore
 import com.littlebit.chat.ui.theme.LocalReduceMotion
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -308,6 +309,9 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     }
                 }
+            }
+            if (onSubPage("storage")) item(key = "speech-models") {
+                SpeechModelsPanel(context)
             }
             if (onSubPage("storage")) item(key = "storage-kv") {
                 SettingPanel("Prompt KV cache") {
@@ -1344,6 +1348,116 @@ private fun DiagnosticsSettings(vm: ChatViewModel) {
 }
 
 @Composable
+/**
+ * Installs the LiteRT-LM bundles the Offline edition runs on-device.
+ *
+ * The picker streams the file the owner copied onto the phone into app storage:
+ * the app itself never downloads a model, and [SpeechModelStore] verifies the
+ * copy is complete before it becomes visible to the speech backends.
+ */
+@Composable
+private fun SpeechModelsPanel(context: Context) {
+    val appContext = remember(context) { context.applicationContext }
+    var installed by remember {
+        mutableStateOf(SpeechModelStore.catalog.associate { it.id to speechBundleInstalled(context, it.id) })
+    }
+    var importing by remember { mutableStateOf<String?>(null) }
+    var status by remember { mutableStateOf<String?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    fun install(kind: String, uri: android.net.Uri) {
+        if (importing != null) return
+        importing = kind
+        status = null
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val result = SpeechModelStore.import(appContext, kind, uri)
+            withContext(kotlinx.coroutines.Dispatchers.Main) {
+                importing = null
+                status = result.fold(
+                    onSuccess = { file -> "Installed ${file.name} (${file.length() / (1 shl 20)} MB)." },
+                    onFailure = { error -> error.message ?: "The model could not be imported." },
+                )
+                installed = SpeechModelStore.catalog.associate { it.id to speechBundleInstalled(appContext, it.id) }
+            }
+        }
+    }
+
+    fun remove(kind: String) {
+        if (importing != null) return
+        val removed = SpeechModelStore.remove(appContext, kind)
+        status = if (removed) "Model removed; that feature falls back to the platform engine."
+        else "The model file could not be removed."
+        installed = SpeechModelStore.catalog.associate { it.id to speechBundleInstalled(appContext, it.id) }
+    }
+
+    val pickTts = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri -> if (uri != null) install(SpeechModelStore.TTS_ID, uri) }
+    val pickAsr = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri -> if (uri != null) install(SpeechModelStore.ASR_ID, uri) }
+
+    SettingPanel("Speech models") {
+        Text(
+            "Read aloud and dictation run entirely on this phone once a bundle is imported. " +
+                "Copy the .litertlm file onto the phone yourself, then install it here — " +
+                "the Offline edition never downloads it.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        SpeechModelStore.catalog.forEach { entry ->
+            val isInstalled = installed[entry.id] == true
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        entry.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    BadgeChip(
+                        text = if (isInstalled) "Installed" else "Not installed",
+                        color = if (isInstalled) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    entry.detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TonalPillButton(
+                        text = if (importing == entry.id) "Importing…" else if (isInstalled) "Replace" else "Import",
+                        primary = !isInstalled,
+                        enabled = importing == null,
+                        onClick = {
+                            val picker = if (entry.id == SpeechModelStore.ASR_ID) pickAsr else pickTts
+                            picker.launch(arrayOf("*/*"))
+                        },
+                    )
+                    if (isInstalled) {
+                        TonalPillButton(
+                            text = "Remove",
+                            destructive = true,
+                            enabled = importing == null,
+                            onClick = { remove(entry.id) },
+                        )
+                    }
+                }
+            }
+        }
+        status?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+/** Whether one catalog bundle is present and complete on this install. */
+private fun speechBundleInstalled(context: Context, kind: String): Boolean = SpeechModelStore.usable(
+    if (kind == SpeechModelStore.ASR_ID) SpeechModelStore.asrFile(context)
+    else SpeechModelStore.ttsFile(context),
+)
+
 private fun SettingPanel(title: String, content: @Composable () -> Unit) {
     Card(
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
