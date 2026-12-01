@@ -57,6 +57,9 @@ object ImageBundleModel {
 
     fun baseName(name: String): String = name.substringAfterLast('/').substringAfterLast('\\')
 
+    /** `unet.mnn` → `unet.mnn.weight`, which is what MNN looks for beside the graph. */
+    fun weightName(graph: String): String = baseName(graph).lowercase().removeSuffix(".mnn") + WEIGHT_SUFFIX
+
     /** Returns a readable error, or null when the bundle is complete. */
     fun validate(fileNames: List<String>): String? {
         val kinds = fileNames.map(::classify).toSet()
@@ -70,7 +73,7 @@ object ImageBundleModel {
         // A graph without its weights still loads, then produces a blank image or
         // faults inside the interpreter, so reject the bundle up front.
         val graphs = fileNames.map(::baseName).filter { it.lowercase().endsWith(".mnn") }
-        val unweighted = graphs.filter { "${it.lowercase()}$WEIGHT_SUFFIX" !in lower }
+        val unweighted = graphs.filter { weightName(it) !in lower }
         if (unweighted.isNotEmpty()) {
             return "Bundle is missing external weights for " +
                 unweighted.joinToString(", ") + " (expected <graph>.mnn.weight)."
@@ -89,9 +92,9 @@ object ImageBundleModel {
         validate(names)?.let { return it }
         var total = 0L
         for (graph in names.map(::baseName).filter { it.lowercase().endsWith(".mnn") }) {
-            val weights = File(dir, "$graph$WEIGHT_SUFFIX")
+            val weights = File(dir, weightName(graph))
             if (!weights.isFile || weights.length() <= 0L) {
-                return "Bundle weight file $graph$WEIGHT_SUFFIX is empty or missing."
+                return "Bundle weight file ${weightName(graph)} is empty or missing."
             }
             total += weights.length()
         }

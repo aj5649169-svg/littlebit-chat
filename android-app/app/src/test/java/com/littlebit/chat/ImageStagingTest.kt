@@ -38,11 +38,13 @@ class ImageStagingTest {
         // IMG-04: MNN loads `<graph>.mnn.weight`; a graph alone must not be Ready.
         assertNotNull(ImageBundleModel.validate(complete - "unet.mnn.weight"))
         assertNotNull(ImageBundleModel.validate(complete - "text_encoder.mnn.weight"))
-        assertNotNull("weights for an optional graph are allowed", ImageBundleModel.validate(complete + "vae_encoder.mnn.weight"))
+        assertNotNull("weights without a graph are harmless", ImageBundleModel.validate(complete + "vae_encoder.mnn.weight"))
+        assertNotNull("an optional graph still needs its weights", ImageBundleModel.validate(complete + "vae_encoder.mnn"))
     }
 
     @Test fun alternativeClipNameIsAccepted() {
-        val renamed = complete - "text_encoder.mnn" + "clip.mnn"
+        val renamed = complete - "text_encoder.mnn" - "text_encoder.mnn.weight" +
+            "clip.mnn" + "clip.mnn.weight"
         assertNull(ImageBundleModel.validate(renamed))
     }
 
