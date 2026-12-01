@@ -30,5 +30,6 @@ object VulkanCrashGuard {
      * Returns the previous marker text and removes it. Null means the last
      * process did not leave a Vulkan call in flight.
      */
-    fun consume(directory: File): String? = InFlightMarker.consume(directory, FILE_NAME)
+    fun consume(directory: File): String? =
+        InFlightMarker.consume(directory, FILE_NAME, "Vulkan call did not return")
 }

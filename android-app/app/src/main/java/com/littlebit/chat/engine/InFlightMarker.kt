@@ -48,12 +48,20 @@ object InFlightMarker {
     /**
      * Returns the previous marker text and removes it. Null means the last
      * process did not have this call in flight.
+     *
+     * An empty marker file is still a marker: the process died after arming and
+     * before it could write a description, so the caller gets [fallback] rather
+     * than a silently ignored blank.
      */
-    fun consume(directory: File, name: String): String? {
+    fun consume(
+        directory: File,
+        name: String,
+        fallback: String = "native call did not return",
+    ): String? {
         val marker = file(directory, name)
         if (!marker.isFile) return null
         val detail = runCatching { marker.readText() }.getOrNull()
         marker.delete()
-        return detail?.takeIf { it.isNotBlank() } ?: "native call did not return"
+        return detail?.takeIf { it.isNotBlank() } ?: fallback
     }
 }

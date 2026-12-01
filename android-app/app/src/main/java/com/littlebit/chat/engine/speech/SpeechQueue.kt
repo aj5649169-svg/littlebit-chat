@@ -30,9 +30,14 @@ class SpeechQueue(
 
     fun peekNext(): String? = chunks.getOrNull(index + 1)
 
-    /** Moves to the next clause; reports false (and finishes) past the end. */
+    /**
+     * Moves to the next clause; reports false (and finishes) past the end.
+     *
+     * Only a speaking queue may advance: while [Phase.PAUSED] the current
+     * clause is held, so resuming restarts it instead of skipping it.
+     */
     fun advance(): Boolean {
-        if (!isActive) return false
+        if (phase != Phase.SPEAKING) return false
         index += 1
         if (index >= chunks.size) {
             phase = Phase.FINISHED
