@@ -756,6 +756,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             val clearRamNote = notice == null && ramNote != null
+            var imageLease: EngineCoordinator.Lease? = null
             try {
                 cancelPrewarmAndWait()
                 withContext(inference) {
@@ -776,6 +777,30 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }
+                // Admission: the coordinator lets one heavyweight engine own
+                // the device. Chat released its lease above, so a denial here
+                // means another render still owns native memory.
+                val admission = EngineCoordinator.shared.acquire(
+                    EngineCoordinator.Engine.IMAGE,
+                    "image:$run",
+                )
+                val lease = when (admission) {
+                    is EngineCoordinator.Result.Granted -> admission.lease
+                    is EngineCoordinator.Result.Denied -> {
+                        Diagnostics.record(
+                            operation,
+                            "COORDINATOR_DENIED",
+                            "engine=IMAGE holder=${admission.holder} token=${admission.token} " +
+                                "reason=${admission.reason}",
+                        )
+                        ui {
+                            studioError = "Another engine is still using the device memory. " +
+                                "Wait for it to finish, then generate again."
+                        }
+                        return@launch
+                    }
+                }
+                imageLease = lease
                 Diagnostics.record(
                     operation,
                     "BACKEND_REQUEST",
@@ -796,10 +821,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     "run=$run size=${studioState.shape.first}x${studioState.shape.second} " +
                         "steps=${studioState.steps} backend=${studioState.backend.ifBlank { "auto" }}",
                 )
+                // An open use pins the lease: a release attempt while the JNI
+                // call is still running is refused by the coordinator.
+                EngineCoordinator.shared.beginUse(lease)
                 val bitmap = try {
                     render()
                 } finally {
                     InFlightMarker.clear(markerDir, InFlightMarker.IMAGE_RENDER)
+                    EngineCoordinator.shared.endUse(lease)
                 }
                 Diagnostics.record(operation, "NATIVE_RESULT", "ok=true run=$run")
                 if (imageRun == run) ui { studioResult = bitmap }
@@ -832,6 +861,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     if (imageRun == run) ui { studioError = reason }
                 }
             } finally {
+                imageLease?.let { lease -> EngineCoordinator.shared.release(lease) }
                 cancelWatchdog?.cancel()
                 cancelWatchdog = null
                 if (imageCancelRequestedAt > 0L) {
@@ -1012,6 +1042,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var activeOwner = EngineOwner.NONE
     @Volatile private var activeOwnerTicket = 0L
     private var ownerSequence = 0L
+
+    /**
+     * Coordinator leases held by chat tickets, keyed by ticket.
+     *
+     * llama.cpp is already serialized by [engineMutex]; the lease is how the
+     * image engine learns that a chat owner is active, and how a denied claim is
+     * recorded instead of silently overlapping native memory.
+     */
+    private val engineLeases = java.util.concurrent.ConcurrentHashMap<Long, EngineCoordinator.Lease>()
 
     /**
      * Non-fatal notice about prompt trimming or deferred compaction (CTX-01/
@@ -2211,11 +2250,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val ticket = ++ownerSequence
         activeOwnerTicket = ticket
         activeOwner = owner
+        when (val claim = EngineCoordinator.shared.acquire(EngineCoordinator.Engine.LLM, "chat:$ticket")) {
+            is EngineCoordinator.Result.Granted -> engineLeases[ticket] = claim.lease
+            is EngineCoordinator.Result.Denied -> Diagnostics.record(
+                "engine",
+                "COORDINATOR_DENIED",
+                "engine=LLM owner=$owner holder=${claim.holder} reason=${claim.reason}",
+            )
+        }
         return ticket
     }
 
     /** Releases only the claim this ticket still owns. */
     private fun releaseEngine(ticket: Long) {
+        engineLeases.remove(ticket)?.let { lease -> EngineCoordinator.shared.release(lease) }
         if (activeOwnerTicket == ticket) {
             activeOwnerTicket = 0L
             activeOwner = EngineOwner.NONE

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.littlebit.chat.engine.speech.SpeechText
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -11,10 +12,15 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Offline read-aloud. The engine is created lazily on the first Speak tap and
- * all calls are serialized. A device without a TTS engine or a matching voice
- * gets a readable message, never a crash. [shutdown] is called from
- * `ChatViewModel.onCleared()`.
+ * Offline read-aloud through the platform [TextToSpeech] engine. The engine is
+ * created lazily on the first Speak tap and all calls are serialized. A device
+ * without a TTS engine or a matching voice gets a readable message, never a
+ * crash. [shutdown] is called from `ChatViewModel.onCleared()`.
+ *
+ * This is the *platform* voice path, not the neural path: the recovered
+ * `engine/speech` layer supplies the clause splitter ([SpeechText]) so long
+ * replies are queued sentence by sentence, while synthesis and playback stay
+ * with the device's installed engine (no model download, no network).
  */
 class OfflineTtsController(context: Context) {
 
@@ -46,7 +52,10 @@ class OfflineTtsController(context: Context) {
     }
 
     fun speak(messageId: String, rawText: String) {
-        val chunks = TtsTextSanitizer.chunks(TtsTextSanitizer.sanitize(rawText))
+        // SpeechText splits at sentences and commas (and caps one utterance at
+        // MAX_CLAUSE characters), which keeps the queue responsive on long
+        // replies; the sanitizer has already removed Markdown and reasoning.
+        val chunks = SpeechText.clauses(TtsTextSanitizer.sanitize(rawText))
         if (chunks.isEmpty()) {
             _message.value = "There is nothing to read aloud in this reply."
             return
