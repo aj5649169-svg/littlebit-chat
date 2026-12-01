@@ -2,6 +2,12 @@ import com.android.build.api.artifact.SingleArtifact
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 
+// CI exports GITHUB_SHA for every workflow run; local builds fall back to a
+// literal so BuildConfig always has a value.
+val sourceCommit = providers.environmentVariable("GITHUB_SHA")
+    .map { it.take(12) }
+    .orElse("local")
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -51,8 +57,12 @@ android {
         applicationId = "com.littlebit.chat"
         minSdk = 28          // matches -DANDROID_PLATFORM=android-28 in scripts/build-android.sh
         targetSdk = 35
-        versionCode = 24
-        versionName = "2.0.0-alpha.1"
+        // v3.0.1: monotonic bump (24 -> 301) and the shipped name. The source
+        // commit is baked in so a crash report or an exported diagnostics block
+        // names the exact revision that produced it.
+        versionCode = 301
+        versionName = "3.0.1"
+        buildConfigField("String", "SOURCE_COMMIT", "\"${sourceCommit.get()}\"")
 
         ndk {
             // Native engine is arm64-only: KleidiAI kernels + LittleBit path are built for arm64-v8a.

@@ -123,7 +123,8 @@ class MainActivity : ComponentActivity() {
                         timestampMillis = System.currentTimeMillis(),
                         trace = trace,
                         metadata = com.littlebit.chat.data.CrashLog.deviceMetadata(
-                            versionName = com.littlebit.chat.BuildConfig.VERSION_NAME,
+                            versionName = com.littlebit.chat.BuildConfig.VERSION_NAME +
+                                " @" + com.littlebit.chat.BuildConfig.SOURCE_COMMIT,
                             versionCode = com.littlebit.chat.BuildConfig.VERSION_CODE,
                             flavor = com.littlebit.chat.BuildConfig.FLAVOR,
                             manufacturer = android.os.Build.MANUFACTURER,

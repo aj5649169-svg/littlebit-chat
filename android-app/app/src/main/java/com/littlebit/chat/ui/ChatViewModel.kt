@@ -36,6 +36,7 @@ import com.littlebit.chat.data.import.ChatImporter
 import com.littlebit.chat.data.import.OpenAiConversations
 import com.littlebit.chat.data.import.SillyTavernJsonl
 import com.littlebit.chat.data.Notes
+import com.littlebit.chat.data.PreviousExit
 import com.littlebit.chat.data.RamBudgetEstimator
 import com.littlebit.chat.data.RamDialogPlan
 import com.littlebit.chat.data.NotesStore
@@ -784,7 +785,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // The native render runs on [imageThread] outside `engineMutex`: a
                 // wedged SD step can no longer block Send, a model load or an
                 // unload, and an abandoned run cannot overwrite a newer result.
-                val bitmap = render()
+                //
+                // The breadcrumb is fsynced before the JNI call and removed only
+                // when it returns, so a SIGSEGV inside `nativeRender` leaves the
+                // phase text for the next launch to recover.
+                val markerDir = getApplication<Application>().filesDir
+                InFlightMarker.arm(
+                    markerDir,
+                    InFlightMarker.IMAGE_RENDER,
+                    "run=$run size=${studioState.shape.first}x${studioState.shape.second} " +
+                        "steps=${studioState.steps} backend=${studioState.backend.ifBlank { "auto" }}",
+                )
+                val bitmap = try {
+                    render()
+                } finally {
+                    InFlightMarker.clear(markerDir, InFlightMarker.IMAGE_RENDER)
+                }
                 Diagnostics.record(operation, "NATIVE_RESULT", "ok=true run=$run")
                 if (imageRun == run) ui { studioResult = bitmap }
                 Diagnostics.record(operation, "COMPLETED", "run=$run")
@@ -1142,12 +1158,26 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         Diagnostics.configure(
             filesDir = getApplication<Application>().filesDir,
             device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}",
-            version = "v${com.littlebit.chat.BuildConfig.VERSION_NAME} (${com.littlebit.chat.BuildConfig.VERSION_CODE})",
+            version = "v${com.littlebit.chat.BuildConfig.VERSION_NAME} (${com.littlebit.chat.BuildConfig.VERSION_CODE})" +
+                " @${com.littlebit.chat.BuildConfig.SOURCE_COMMIT}",
         )
+        // Android 11+ records why the previous process died even when a native
+        // SIGSEGV skipped every Kotlin handler. Keeping the line on disk means
+        // the crash survives the next 256 trace events and lands in exports.
+        PreviousExit.recover(getApplication())?.let { line ->
+            Diagnostics.record("process-exit", "PREVIOUS_EXIT", line)
+        }
         VulkanCrashGuard.consume(getApplication<Application>().filesDir)?.let {
             forceCpuAfterVulkanCrash = true
             vulkanCrashNotice =
                 "Vulkan stopped responding during the last reply. CPU · KleidiAI is active for this session."
+        }
+        // The MNN image render arms its own marker: a native crash inside
+        // `nativeRender` never returns, so the marker is the only evidence of
+        // which phase killed the previous process.
+        InFlightMarker.consume(getApplication<Application>().filesDir, InFlightMarker.IMAGE_RENDER)?.let { detail ->
+            Diagnostics.record("process-exit", "IMAGE_RENDER_IN_FLIGHT", detail)
+            chatError = "The image engine stopped unexpectedly during the last render. Chat is unaffected — generate again to retry."
         }
         isLoaded = engine.isLoaded
         // A pick staged by a previous process cannot be completed by this one.
