@@ -189,8 +189,8 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
      * Frees the model, or defers the free to the last native use.
      *
      * CHAT-04: `llama_free` while a worker is still decoding is a use-after-free.
-     * A free request during a use is remembered by [nativeUses] and executed by
-     * [exitNativeUse] when that call returns.
+     * A free request during a use is remembered by [nativeUses] and executed
+     * when that call returns, never under it.
      */
     @Synchronized override fun unload() {
         projectorVision = false
