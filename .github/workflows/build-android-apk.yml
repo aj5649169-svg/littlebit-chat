@@ -250,6 +250,44 @@ jobs:
             echo "::endgroup::"
           done
 
+      # A stripped APK cannot symbolicate a native crash: the previous SIGSEGV in
+      # libsd_jni.so had no matching symbols for its Build ID. Archive the
+      # unstripped CMake outputs plus a Build ID manifest next to the APK.
+      - name: Archive native symbols with Build IDs
+        if: always()
+        run: |
+          set -u
+          out="$RUNNER_TEMP/native-symbols"
+          mkdir -p "$out"
+          found=0
+          while IFS= read -r so; do
+            [ -z "$so" ] && continue
+            rel="$(echo "$so" | sed 's|^android-app/||; s|/|__|g')"
+            cp "$so" "$out/$rel"
+            found=$((found + 1))
+          done < <(find android-app -path '*/.cxx/*' -name '*.so' -o -path '*/build/intermediates/cxx/*' -name '*.so' 2>/dev/null | sort)
+          {
+            echo "unstripped libraries: $found"
+            echo "commit: ${GITHUB_SHA}"
+          } > "$out/MANIFEST.txt"
+          if command -v readelf >/dev/null 2>&1; then
+            for so in "$out"/*.so; do
+              [ -e "$so" ] || continue
+              id="$(readelf -n "$so" 2>/dev/null | awk '/Build ID:/{print $3; exit}')"
+              echo "$(basename "$so") build-id=${id:-unknown}" >> "$out/MANIFEST.txt"
+            done
+          fi
+          cat "$out/MANIFEST.txt"
+
+      - name: Upload native symbols
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-symbols
+          path: ${{ runner.temp }}/native-symbols
+          if-no-files-found: warn
+          retention-days: 30
+
       - name: Upload release APK artifact
         if: env.FULL_BUILD == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
