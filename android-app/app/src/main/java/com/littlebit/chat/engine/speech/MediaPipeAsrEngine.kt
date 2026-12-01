@@ -158,9 +158,15 @@ class MediaPipeAsrEngine(private val context: Context) {
      * is never abandoned because a join timed out.
      */
     fun release() {
-        releaseRequested = true
         cancel()
-        if (worker?.isAlive != true) closeTranscriber()
+        // The flag and the worker hand-over are decided under one lock: either the
+        // worker still runs and closes the model in its finally block, or it is
+        // already gone and this call closes it. Never both, never neither.
+        val close = synchronized(lock) {
+            releaseRequested = true
+            worker == null
+        }
+        if (close) closeTranscriber()
     }
 
     private fun readLoop(input: AudioRecord, chunks: ArrayBlockingQueue<FloatArray>) {
@@ -262,7 +268,11 @@ class MediaPipeAsrEngine(private val context: Context) {
             val message = report ?: failure
             if (!cancelled && message != null) onError?.invoke(id, message)
             onStopped?.invoke(id)
-            if (releaseRequested) closeTranscriber()
+            val close = synchronized(lock) {
+                worker = null
+                releaseRequested
+            }
+            if (close) closeTranscriber()
         }
     }
 
