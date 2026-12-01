@@ -493,7 +493,17 @@ bool MnnEngine::generate(
                 // the sampler expect a plain NCHW tensor.
                 VARP converted = _Convert(outputs[0], NCHW);
                 if (unetBatch == 2) {
+                    // _Split returns an empty vector (null data pointer) when the
+                    // output does not match the CFG batch; indexing it then
+                    // dereferences null. Validate before touching any element.
+                    const MX::Variable::Info* outInfo = converted->getInfo();
+                    if (!outInfo || outInfo->dim.empty() || outInfo->dim[0] != 2) {
+                        throw std::runtime_error("MNN UNet output batch does not match the CFG batch of 2.");
+                    }
                     auto split = _Split(converted, {1, 1}, 0);
+                    if (split.size() != 2 || !split[0].get() || !split[1].get()) {
+                        throw std::runtime_error("MNN could not split the UNet CFG output.");
+                    }
                     VARP difference = _Subtract(split[1], split[0]);
                     return _Add(split[0], _Multiply(_Const(cfg), difference));
                 }
@@ -564,7 +574,6 @@ bool MnnEngine::generate(
             VARP keep;
             for (int i = 0; i < effective; ++i) {
                 ensureNotCancelled(cancelled);
-                if (progress) progress(kPhaseSampling, i + 1, effective);
                 VARP predicted = predict(latent, timesteps[i]);
                 VARP next = turbo ? lcmStep(sample, predicted, i, &keep)
                                   : pndmStep(sample, predicted, i, &keep);
@@ -575,6 +584,8 @@ bool MnnEngine::generate(
                 sample = next;
                 std::vector<int> shape;
                 latent = readNchw(sample, &shape);
+                // Report only after this step's inference and latent read complete.
+                if (progress) progress(kPhaseSampling, i + 1, effective);
             }
             if (latent.size() != static_cast<size_t>(4) * latentH * latentW) {
                 throw std::runtime_error("MNN UNet produced an unexpected latent size.");

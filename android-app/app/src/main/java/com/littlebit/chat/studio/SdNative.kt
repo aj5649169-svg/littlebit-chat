@@ -129,10 +129,14 @@ internal object SdNative {
         mask: ByteArray?,
     ): ByteArray {
         ensureLoaded()
-        return nativeRender(
+        val pixels = nativeRender(
             files, prompt, negative, width, height, steps, strength, seed, turbo,
             photo, mask,
         )
+        check(pixels.size == width * height * 3) {
+            "Image engine returned ${pixels.size} bytes for ${width}x${height}."
+        }
+        return pixels
     }
 
     private external fun nativePrepare()
