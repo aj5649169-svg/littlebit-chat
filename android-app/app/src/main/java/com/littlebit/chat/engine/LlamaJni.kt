@@ -58,6 +58,9 @@ internal object LlamaJni {
 
     external fun nativeProjectorSupportsVision(handle: Long): Boolean
 
+    /** Frees the projector, keeping the text model loaded. Returns 0 on success. */
+    external fun nativeUnloadProjector(handle: Long): Int
+
     /**
      * Multimodal generation: one RGB image plus a templated prompt containing
      * exactly one `{{IMAGE}}` slot. Pixels are tightly packed RGB888, as

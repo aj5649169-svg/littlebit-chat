@@ -1679,6 +1679,28 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeProjectorSupportsVision(
     return mtmd_support_vision(e->mtmd) ? JNI_TRUE : JNI_FALSE;
 }
 
+/**
+ * Frees the vision projector and leaves the text model loaded.
+ *
+ * VIS-06/VIS-10: the Kotlin side calls this on the inference dispatcher under
+ * the engine mutex, which also serializes nativeGenerateVision, so no thread can
+ * be inside mtmd_* while the context is freed. Afterwards the engine simply
+ * reports supportsVision() == false instead of keeping a stale projector
+ * resident after the user removed it.
+ */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_littlebit_chat_engine_LlamaJni_nativeUnloadProjector(
+        JNIEnv *, jobject, jlong handle) {
+    auto * e = reinterpret_cast<NativeEngine *>(handle);
+    if (e == nullptr) return -1;
+    if (e->mtmd != nullptr) {
+        mtmd_free(e->mtmd);
+        e->mtmd = nullptr;
+        recordStage("projector_unloaded");
+    }
+    return 0;
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_littlebit_chat_engine_LlamaJni_nativeGenerateVision(
         JNIEnv * env, jobject, jlong handle, jstring jprompt, jbyteArray jrgb,

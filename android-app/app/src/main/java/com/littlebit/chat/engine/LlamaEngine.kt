@@ -31,6 +31,9 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
 
     @Volatile private var handle: Long = 0
 
+    /** VIS-10: published only by [loadProjector]/[unloadProjector]/[unload]. */
+    @Volatile private var projectorVision = false
+
     /**
      * Observable loaded flag for the UI layer.
      *
@@ -178,6 +181,7 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
         if (handle == 0L) -1 else LlamaJni.nativeLoadKvCache(handle, path)
 
     @Synchronized override fun unload() {
+        projectorVision = false
         val h = handle
         if (h != 0L) {
             clearDraft()
@@ -242,13 +246,34 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
         requireReady()
         val h = handle
         check(h != 0L) { "No model loaded" }
+        // The native loader frees the previous projector before opening the new
+        // one, so vision must read as unavailable until this load succeeds.
+        projectorVision = false
         LlamaJni.nativeLoadProjector(h, path)
+        projectorVision = LlamaJni.nativeProjectorSupportsVision(h)
     }
 
-    override fun supportsVision(): Boolean {
+    /**
+     * VIS-06: frees the projector without touching the text model.
+     *
+     * Runs under the ViewModel's engine mutex, which also serializes
+     * [generateVision], so the native context cannot be freed mid-inference.
+     */
+    @Synchronized override fun unloadProjector() {
+        projectorVision = false
         val h = handle
-        return h != 0L && LlamaJni.nativeProjectorSupportsVision(h)
+        if (h != 0L) LlamaJni.nativeUnloadProjector(h)
     }
+
+    /**
+     * VIS-10: answered from a cached flag instead of the native handle.
+     *
+     * Callers ask from Main while the inference thread may be replacing or
+     * freeing the projector; reading `e->mtmd` natively from another thread was
+     * a use-after-free. The flag is only published after a successful load and
+     * cleared before a load, a removal or an unload.
+     */
+    override fun supportsVision(): Boolean = handle != 0L && projectorVision
 
     override fun generateVision(
         prompt: String,

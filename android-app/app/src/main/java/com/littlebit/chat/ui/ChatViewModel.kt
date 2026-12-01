@@ -2177,9 +2177,24 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** The projector registered for [modelKey], or null when it has none. */
     fun projectorForModel(modelKey: String): String? = settings.projectorFor(modelKey)
 
-    /** Forgets the projector registered for [modelKey]; vision stops on next load. */
+    /**
+     * Forgets the projector registered for [modelKey] and frees its native
+     * context when that model is loaded, so a removed projector stops being
+     * resident and vision state matches what Settings shows (VIS-06).
+     */
     fun registerProjectorRemoval(modelKey: String) {
         settings.setProjectorFor(modelKey, null)
+        if (activeModelPath != modelKey) return
+        viewModelScope.launch(inference) {
+            engineMutex.withLock {
+                runCatching { engine.unloadProjector() }.onFailure { failure ->
+                    ui {
+                        chatError = "Vision could not be released: " +
+                            (failure.message ?: "the projector is still loaded.")
+                    }
+                }
+            }
+        }
     }
 
     /** Surfaces a non-fatal problem in the same place every other error goes. */

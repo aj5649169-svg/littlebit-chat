@@ -64,6 +64,9 @@ interface LlmEngine {
      */
     fun loadProjector(path: String)
 
+    /** Frees the loaded projector, keeping the text model. No-op when none. */
+    fun unloadProjector()
+
     /** True only when a projector is loaded and actually advertises vision. */
     fun supportsVision(): Boolean
 
