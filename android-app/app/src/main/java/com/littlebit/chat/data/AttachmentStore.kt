@@ -125,7 +125,9 @@ object AttachmentStore {
         return try {
             source.copyTo(target, overwrite = false)
             "${sanitize(chatId)}/${target.name}"
-        } catch (failure: java.io.IOException) {
+        } catch (ignored: java.io.IOException) {
+            // A half-written copy is deleted and the caller keeps the original
+            // name; the fork still opens, it just shares the source file.
             target.delete()
             null
         }
