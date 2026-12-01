@@ -55,6 +55,9 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
 
     @Volatile private var closing = false
 
+    /** A release timed out while a clause was synthesising; that call closes. */
+    @Volatile private var deferredClose = false
+
     /** Threads inside [speak]; read and written under [lifecycle]. */
     private var inFlight = 0
 
@@ -69,15 +72,16 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
             refusedStamp = null
         }
         if (engine != null && loadedStamp == stamp) return true
+        // The installed bundle changed or vanished: the engine opened from the
+        // old file is stale and is closed here even when the replacement is
+        // unusable, or its hundreds of megabytes stay resident for the process.
+        if (engine != null) speakLock.withLock { closeEngine() }
         if (refused) return false
         val model = SpeechModelStore.ttsFile(context)
         if (!SpeechModelStore.usable(model)) {
             refuse(stamp)
             return false
         }
-        // Wait for any in-flight clause, then drop the engine that belongs to a
-        // previous bundle before opening the new one.
-        speakLock.withLock { closeEngine() }
         val created = open(model) ?: run {
             refuse(stamp)
             return false
@@ -129,7 +133,15 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
         null
     }
 
-    override fun isReady(): Boolean = engine != null
+    /**
+     * True only when the loaded engine belongs to the bundle installed *now*.
+     *
+     * A replaced or removed bundle makes the engine stale even though the
+     * native task still answers, so [prepare] closes it and opens the new file
+     * instead of reading through a model that no longer exists.
+     */
+    override fun isReady(): Boolean = !closing && engine != null &&
+        loadedStamp == SpeechModelStore.ttsStamp(context)
 
     override fun voices(): List<TtsVoice> = cachedVoices
 
@@ -170,7 +182,13 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
                 }
             }
         } finally {
-            synchronized(lifecycle) { inFlight -= 1 }
+            val drained = synchronized(lifecycle) {
+                inFlight -= 1
+                inFlight == 0
+            }
+            // A release that timed out handed the close to this call. `closing`
+            // is already true, so no new clause can enter while it closes.
+            if (drained && deferredClose) closeNow()
         }
     }
 
@@ -194,13 +212,21 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
             if (busy) Thread.sleep(10)
         }
         if (busy) {
-            // Closing under an active native call would crash the process; the
-            // process owns this engine from here on.
-            Log.w(TAG, "Kokoro still busy; not closing it")
+            // Closing under an active native call would crash the process. The
+            // clause still inside the task closes the engine when it returns,
+            // so the model is never abandoned for the life of the process.
+            deferredClose = true
+            Log.w(TAG, "Kokoro still busy; closing when the clause returns")
             return
         }
+        closeNow()
+    }
+
+    /** Closes the native task and releases the player; only with nothing in flight. */
+    private fun closeNow() {
+        deferredClose = false
         closeEngine()
-        player.release()
+        runCatching { player.release() }
     }
 
     private fun closeEngine() {

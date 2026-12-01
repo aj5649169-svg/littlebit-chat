@@ -150,7 +150,11 @@ of a later one.
 | `b02c477` | [46624319810](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46624319810) | `Qodana` | **success** |
 | `b02c477` | [46624319801](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46624319801) | `Android Lint (Offline + Standard)` (job 142562038322) | **success** |
 | `b02c477` | [46624319801](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46624319801) | `Detekt (Kotlin)` (job 142562038934) | **failure** — exit 2, one issue: `AttachmentStore.kt:128:18 SwallowedException` |
-| `7493df1` | pending | all workflows | detekt fix; verdict recorded here once the run completes |
+| `7493df1` / `eef5e7f` | [46626723856](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46626723856) | `build` (job 142570290473) | **success** — completed 10:36:26Z. Two annotations, both action-version deprecation warnings |
+| `7493df1` / `eef5e7f` | [46626723856](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46626723856) | `Detekt (Kotlin)` (job 142570291939) | **success** — completed 10:27:35Z, one deprecation annotation |
+| `7493df1` / `eef5e7f` | [46626723856](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46626723856) | `Android Lint (Offline + Standard)` (job 142570291154) | **success** — completed 10:34:13Z |
+| `7493df1` / `eef5e7f` | [46626723841](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46626723841) | `Qodana` | **success** — workflow completed 10:34:22Z |
+| `04cb91c` | [46628350164](https://github.com/aj5649169-svg/littlebit-chat/actions/runs/46628350164) | `build` (job 142575955703) | **failure** — `SpeechModelStoreTest.kt:28` `Unresolved reference 'setLength'`: `java.io.File` has no such method. The fixture now uses `RandomAccessFile(file, "rw").use { it.setLength(TTS_BYTES - 1) }`; assertions unchanged |
 
 The first `b02c477` build attempt is not a source failure: job 142561911786 died at 10:15:57Z in CMake
 `FetchContent` because `kleidiai-v1.32.0-src.tar.gz` came back as `HTTP/2 618` from
@@ -158,10 +162,14 @@ The first `b02c477` build attempt is not a source failure: job 142561911786 died
 10:16:30Z, success 10:25:15Z). No code was changed to get past it.
 
 The detekt issue is a real finding, not a rule to silence: `AttachmentStore.copyToChat` caught
-`IOException` under a name it never used. The fallback is deliberate — a forked chat whose copy fails
-keeps the source name instead of losing the image — so the binding is now `ignored` and the reason is
-in the code. `Diagnostics.kt:78` already uses that convention, and `config/detekt/detekt.yml` keeps the
-rule active with `maxIssues: 0`.
+`IOException` under a name it never used. The binding is now `ignored` and the reason is in the code.
+`Diagnostics.kt:78` already uses that convention, and `config/detekt/detekt.yml` keeps the rule active
+with `maxIssues: 0`.
+
+That review also corrected the fallback itself. A fork whose copy failed used to keep the *source*
+chat's path, so deleting the original would blank — or rewrite — the fork. `ChatViewModel.fork` now
+drops the reference instead (`imagePath = null`), so a fork can never point across chats; the message
+text is preserved either way.
 
 ## 12. Boundaries kept
 

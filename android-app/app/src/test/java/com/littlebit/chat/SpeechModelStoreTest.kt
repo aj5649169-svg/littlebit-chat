@@ -7,6 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.file.Files
 
 /**
@@ -24,8 +25,8 @@ class SpeechModelStoreTest {
 
     @Test fun aCatalogBundleWithTheWrongLengthIsNotUsable() {
         val file = temp(SpeechModelStore.TTS_FILE)
-        file.writeBytes(ByteArray(1 shl 20))
-        file.setLength(SpeechModelStore.TTS_BYTES - 1)
+        // Sparse file of the published length minus one byte: a truncated bundle.
+        RandomAccessFile(file, "rw").use { it.setLength(SpeechModelStore.TTS_BYTES - 1) }
         assertFalse(SpeechModelStore.usable(file))
     }
 

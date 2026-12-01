@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Streaming on-device dictation through MediaPipe's [AudioTranscriber] and the
@@ -119,8 +120,11 @@ class MediaPipeAsrEngine(private val context: Context) {
                 input.release()
                 return 0L
             }
-            sessionId += 1
-            val id = sessionId
+            // Ids are process-wide, not per engine instance: a replacement
+            // engine starts its own counter again, and a late callback from the
+            // engine it replaced must never match the session that replaced it.
+            val id = NEXT_SESSION.incrementAndGet()
+            sessionId = id
             recorder = input
             queue = chunks
             mode = MODE_RUNNING
@@ -156,18 +160,26 @@ class MediaPipeAsrEngine(private val context: Context) {
      * Cancels dictation and closes the model once the worker has exited. When
      * the worker is still draining, it closes the transcriber itself in its
      * finally block: the model is never closed during inference, and a release
-     * is never abandoned because a join timed out.
+     * is never abandoned because a join timed out. Returns true when the native
+     * transcriber is closed by the time this call returns.
      */
-    fun release() {
+    fun release(): Boolean {
         cancel()
         // The flag and the worker hand-over are decided under one lock: either the
         // worker still runs and closes the model in its finally block, or it is
         // already gone and this call closes it. Never both, never neither.
-        val close = synchronized(lock) {
+        val pending = synchronized(lock) {
             releaseRequested = true
-            worker == null
+            worker
         }
-        if (close) closeTranscriber()
+        if (pending == null) {
+            closeTranscriber()
+            return true
+        }
+        // Waiting here tells the caller when the memory is really back instead
+        // of handing the device over to another engine beside a live model.
+        runCatching { pending.join(RELEASE_WAIT_MS) }
+        return synchronized(lock) { transcriber == null }
     }
 
     private fun readLoop(input: AudioRecord, chunks: ArrayBlockingQueue<FloatArray>) {
@@ -371,6 +383,12 @@ class MediaPipeAsrEngine(private val context: Context) {
 
         /** How long a stopped dictation waits for its reader to publish the tail. */
         const val STOP_GRACE_MS = 300L
+
+        /** Bound on how long [release] waits for the worker to close the model. */
+        const val RELEASE_WAIT_MS = 2_000L
+
+        /** Process-wide session ids so a replaced engine cannot reuse one. */
+        val NEXT_SESSION = AtomicLong(0L)
 
         /** 16-bit PCM full scale, converted to the float range Parakeet expects. */
         const val SHORT_SCALE = 32_768f

@@ -1480,8 +1480,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // chat's folder so deleting the original cannot blank the fork.
         val context = getApplication<Application>()
         val owned = slice.map { message ->
-            val copied = AttachmentStore.copyToChat(context, message.imagePath, branch.id)
-            if (copied == null) message else message.copy(imagePath = copied)
+            if (message.imagePath == null) {
+                message
+            } else {
+                // A failed copy drops the reference: a fork that kept the
+                // original chat's path would be blanked (and could be rewritten)
+                // the moment that chat is deleted.
+                message.copy(
+                    imagePath = AttachmentStore.copyToChat(context, message.imagePath, branch.id),
+                )
+            }
         }
         store.replaceMessages(branch, owned)
         store.touch(branch)
@@ -1580,14 +1588,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val critical = level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE
         if (!critical) return
-        // CHAT-05: the imported speech bundles are the biggest allocation the
-        // app can give back without losing user data, and no chat state depends
-        // on them. Free them first, whatever the chat engine is doing.
-        ttsController?.releaseModel()
-        asrController?.releaseModel()
-        if (!engine.isLoaded || busy || isGenerating || benchmarking || studioBusy) return
-        if (engine.hasActiveNativeCall) return
-        unloadModel(reason = "Model unloaded due to low device RAM")
+        viewModelScope.launch {
+            // CHAT-05: the imported speech bundles are the biggest allocation the
+            // app can give back without losing user data, and no chat state
+            // depends on them. Free them — and wait for the native close — first,
+            // whatever the chat engine is doing.
+            ttsController?.releaseModel()
+            asrController?.releaseModel()
+            if (!engine.isLoaded || busy || isGenerating || benchmarking || studioBusy) return@launch
+            if (engine.hasActiveNativeCall) return@launch
+            unloadModel(reason = "Model unloaded due to low device RAM")
+        }
     }
 
     fun idleUnloadMinutes(): Int = when (settings.idleUnload) {
@@ -4662,8 +4673,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * microphone. Releasing those before a model load or an image generation
      * keeps the audio paths from talking over the work, and makes the
      * "no lease, no overlap" rule explicit rather than implicit.
+     *
+     * The native releases are *awaited*: launching them and starting the next
+     * engine immediately would allocate beside a model that is still closing,
+     * which is exactly the RAM spike this handoff exists to prevent.
      */
-    private fun quietSpeechForEngineWork() {
+    private suspend fun quietSpeechForEngineWork() {
         ttsController?.stop()
         asrController?.cancel()
         // CHAT-05: the imported Kokoro and Parakeet bundles are hundreds of MB

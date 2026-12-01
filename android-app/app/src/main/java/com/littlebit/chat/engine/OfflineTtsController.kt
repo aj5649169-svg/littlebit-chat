@@ -113,13 +113,18 @@ class OfflineTtsController(context: Context) {
      * competing with a resident speech model. The next [speak] re-opens it.
      *
      * [MediaPipeTtsBackend.release] waits up to 3 s for an in-flight synthesise
-     * call, so the close runs on IO and never on Main.
+     * call, so the close runs on IO and never on Main. The caller *awaits* it:
+     * the next heavyweight engine must not allocate beside a speech model that
+     * is still closing its native task.
      */
-    fun releaseModel() = onMain {
-        stopOnMain()
-        val backend = neuralBackend ?: return@onMain
-        neuralBackend = null
-        scope.launch(Dispatchers.IO) { backend.release() }
+    suspend fun releaseModel() {
+        val backend = withContext(Dispatchers.Main.immediate) {
+            stopOnMain()
+            val released = neuralBackend
+            neuralBackend = null
+            released
+        } ?: return
+        withContext(Dispatchers.IO) { backend.release() }
     }
 
     fun shutdown() = onMain {
@@ -301,7 +306,12 @@ class OfflineTtsController(context: Context) {
             return@onMain
         }
         _needsInstall.value = false
-        selectOfflineVoice(tts)
+        if (!selectOfflineVoice(tts)) {
+            queue = null
+            pending = null
+            _speakingId.value = null
+            return@onMain
+        }
         runCatching { tts.setOnUtteranceProgressListener(listener) }
         val waiting = pending
         pending = null
@@ -313,16 +323,36 @@ class OfflineTtsController(context: Context) {
      * platform engine otherwise picks the owner's configured voice, which may be
      * a network one that fails silently in the Offline edition.
      */
-    private fun selectOfflineVoice(tts: TextToSpeech) {
-        val voices = runCatching { tts.voices }.getOrNull() ?: return
+    private fun selectOfflineVoice(tts: TextToSpeech): Boolean {
+        val voices = runCatching { tts.voices }.getOrNull().orEmpty()
+        // Older engines do not enumerate voices; the language check in [onInit]
+        // is then the only signal available and synthesis stays as configured.
+        if (voices.isEmpty()) return true
         val language = Locale.getDefault().language
         val offline = voices.filter { voice ->
             voice.locale.language == language &&
                 !voice.isNetworkConnectionRequired &&
                 voice.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) != true
         }
-        val chosen = offline.maxByOrNull { voice -> voice.quality } ?: return
-        runCatching { tts.voice = chosen }
+        val chosen = offline.maxByOrNull { voice -> voice.quality }
+        if (chosen == null) {
+            // Fail closed: without this the engine speaks through whatever
+            // (possibly network) voice the owner has configured, which the
+            // Offline edition must never do.
+            _needsInstall.value = true
+            _message.value = NO_OFFLINE_VOICE
+            ready = false
+            return false
+        }
+        val applied = runCatching { tts.voice = chosen }.isSuccess
+        val active = runCatching { tts.voice }.getOrNull()
+        if (!applied || active?.isNetworkConnectionRequired == true) {
+            _needsInstall.value = true
+            _message.value = NO_OFFLINE_VOICE
+            ready = false
+            return false
+        }
+        return true
     }
 
     private fun start(tts: TextToSpeech, messageId: String) {

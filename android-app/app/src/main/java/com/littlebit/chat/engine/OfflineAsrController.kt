@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -101,20 +102,24 @@ class OfflineAsrController(context: Context) {
     /**
      * CHAT-05: frees the Parakeet transcriber and keeps the controller alive.
      *
-     * Dictation is cancelled first; [MediaPipeAsrEngine.release] then closes the
-     * model itself once the worker drains, so nothing is freed mid-inference.
-     * The next start prepares the model again.
+     * Dictation is cancelled first; [MediaPipeAsrEngine.release] then joins the
+     * worker so the transcriber is closed, never freed mid-inference, and this
+     * call returns only once the native model is really gone. The next start
+     * prepares the model again.
      */
-    fun releaseModel() = onMain {
-        val engine = neural ?: return@onMain
-        neural = null
-        neuralActive = false
-        neuralWanted = false
-        neuralSession += 1
-        preparing = false
-        engine.release()
-        finish()
-        _partial.value = ""
+    suspend fun releaseModel() {
+        val engine = withContext(Dispatchers.Main.immediate) {
+            val released = neural ?: return@withContext null
+            neural = null
+            neuralActive = false
+            neuralWanted = false
+            neuralSession += 1
+            preparing = false
+            finish()
+            _partial.value = ""
+            released
+        } ?: return
+        withContext(Dispatchers.IO) { engine.release() }
     }
 
     private fun startOnMain() {
@@ -169,11 +174,11 @@ class OfflineAsrController(context: Context) {
         _listening.value = true
         val engine = neural ?: MediaPipeAsrEngine(appContext).also { created ->
             created.onPartial = { id, text ->
-                onMain { if (id == neuralSession && neuralActive) _partial.value = text }
+                onMain { if (!stale(created, id) && neuralActive) _partial.value = text }
             }
             created.onFinal = { id, text ->
                 onMain {
-                    if (id != neuralSession) return@onMain
+                    if (stale(created, id)) return@onMain
                     neuralActive = false
                     neuralWanted = false
                     neuralSession = 0L
@@ -183,7 +188,7 @@ class OfflineAsrController(context: Context) {
             }
             created.onError = { id, text ->
                 onMain {
-                    if (id != neuralSession) return@onMain
+                    if (stale(created, id)) return@onMain
                     neuralActive = false
                     neuralWanted = false
                     neuralSession = 0L
@@ -192,7 +197,7 @@ class OfflineAsrController(context: Context) {
                 }
             }
             created.onStopped = { id ->
-                onMain { if (id == neuralSession && !neuralWanted) finish() }
+                onMain { if (!stale(created, id) && !neuralWanted) finish() }
             }
             neural = created
         }
@@ -274,6 +279,14 @@ class OfflineAsrController(context: Context) {
         runCatching { recognizer?.cancel() }
         finish()
     }
+
+    /**
+     * True when a callback cannot belong to the armed session: its id is stale,
+     * or it comes from an engine instance that has already been replaced (both
+     * are needed, because ids restart when a new engine is created).
+     */
+    private fun stale(engine: MediaPipeAsrEngine, id: Long): Boolean =
+        neural !== engine || id != neuralSession
 
     private fun createRecognizer(): SpeechRecognizer? {
         val preferOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && onDeviceAvailable()

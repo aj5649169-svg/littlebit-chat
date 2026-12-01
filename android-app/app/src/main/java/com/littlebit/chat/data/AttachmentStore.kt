@@ -114,8 +114,9 @@ object AttachmentStore {
      * images. Each fork gets its own bounded JPEG copy instead of a shared path
      * or a reference count that would have to survive database edits.
      *
-     * Returns null when the source is missing; the caller then keeps the
-     * original name rather than dropping the message's attachment.
+     * Returns null when the source is missing or the copy failed. The caller
+     * then drops the reference rather than leaving the fork pointing at another
+     * chat's file.
      */
     fun copyToChat(context: Context, name: String?, chatId: String): String? {
         val source = file(context, name) ?: return null
@@ -126,8 +127,8 @@ object AttachmentStore {
             source.copyTo(target, overwrite = false)
             "${sanitize(chatId)}/${target.name}"
         } catch (ignored: java.io.IOException) {
-            // A half-written copy is deleted and the caller keeps the original
-            // name; the fork still opens, it just shares the source file.
+            // A half-written copy is deleted; the caller drops the reference
+            // instead of leaving the fork sharing the source chat's file.
             target.delete()
             null
         }
