@@ -1,6 +1,0 @@
-# Maestro workspace for LittleBit Chat on-device regression.
-# Run individual flows in numeric order via run-local.sh or CI; each flow is
-# strict — a failed or missing assertion fails the run. There are no
-# `optional` steps, so nothing can be silently reported as skipped/passed.
-flows:
-  - flows/**
