@@ -36,9 +36,7 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
 
     override val player: PcmPlayer = PcmPlayer()
 
-    private val prepareLock = Mutex()
-
-    /** One synthesis and playback at a time: MediaPipe's task is not reentrant. */
+    /** Serializes initialization, synthesis and playback for this native task. */
     private val speakLock = Mutex()
 
     private val lifecycle = Any()
@@ -48,93 +46,73 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
     /** Identity of the bundle [engine] was opened from. */
     @Volatile private var loadedStamp: String? = null
 
-    /** A missing or unusable bundle will not become usable without a new import. */
-    @Volatile private var refused = false
-
-    @Volatile private var refusedStamp: String? = null
-
     @Volatile private var closing = false
 
-    /** A release timed out while a clause was synthesising; that call closes. */
-    @Volatile private var deferredClose = false
+    @Volatile
+    internal var diagnostic: String? = null
+        private set
 
     /** True only once the native task and player are actually released. */
     @Volatile private var closed = true
 
-    /** Threads inside [speak]; read and written under [lifecycle]. */
+    /** Operations using the task; read and written under [lifecycle]. */
     private var inFlight = 0
 
     private var cachedVoices: List<TtsVoice> = emptyList()
 
-    override suspend fun prepare(): Boolean = prepareLock.withLock {
-        if (closing) return false
-        val stamp = SpeechModelStore.ttsStamp(context)
-        if (refused && refusedStamp != stamp) {
-            // The owner imported a different bundle; try once more.
-            refused = false
-            refusedStamp = null
+    override suspend fun prepare(): Boolean {
+        if (!beginOperation()) return false
+        try {
+            return speakLock.withLock {
+                withContext(Dispatchers.IO) {
+                    if (closing) return@withContext false
+                    val stamp = SpeechModelStore.ttsStamp(context)
+                    if (engine != null && loadedStamp == stamp) return@withContext true
+                    synchronized(lifecycle) { closeEngine() }
+                    diagnostic = null
+                    var voices: List<TtsVoice> = emptyList()
+                    try {
+                        val model = SpeechModelStore.ttsFile(context)
+                        check(SpeechModelStore.usable(model)) { "The installed Kokoro bundle is missing or incomplete." }
+                        val created = prepareSpeechTask(
+                            create = { MediaPipeSpeech.createTextToSpeech(context, model) },
+                            probe = { task ->
+                                voices = task.listVoices().map { voice ->
+                                    TtsVoice(
+                                        id = voice.voiceId,
+                                        label = voice.displayName.ifBlank { voice.voiceId },
+                                        locale = voice.locale,
+                                        neural = true,
+                                    )
+                                }
+                                val voice = resolveVoiceId(voices, null, SpeechModelStore.TTS_DEFAULT_VOICE)
+                                check(task.synthesize(WARM_UP, SynthesisOptions(voiceId = voice)).samples.isNotEmpty()) {
+                                    "Kokoro warm-up produced no audio."
+                                }
+                            },
+                        )
+                        synchronized(lifecycle) {
+                            engine = created
+                            loadedStamp = stamp
+                            cachedVoices = voices
+                            !closing
+                        }
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (error: Throwable) {
+                        reportFailure("Kokoro initialization failed", error)
+                        false
+                    }
+                }
+            }
+        } finally {
+            endOperation()
         }
-        if (engine != null && loadedStamp == stamp) return true
-        // The installed bundle changed or vanished: the engine opened from the
-        // old file is stale and is closed here even when the replacement is
-        // unusable, or its hundreds of megabytes stay resident for the process.
-        if (engine != null) speakLock.withLock { closeEngine() }
-        if (refused) return false
-        val model = SpeechModelStore.ttsFile(context)
-        if (!SpeechModelStore.usable(model)) {
-            refuse(stamp)
-            return false
-        }
-        val created = open(model) ?: run {
-            refuse(stamp)
-            return false
-        }
-        if (closing) {
-            runCatching { created.close() }
-            return false
-        }
-        engine = created
-        loadedStamp = stamp
-        closed = false
-        return true
     }
 
-    private suspend fun open(model: java.io.File): TextToSpeech? {
-        val created = ioCatching { MediaPipeSpeech.createTextToSpeech(context, model) } ?: return null
-        val voices = ioCatching {
-            // Kokoro compiles its graph on the first synthesis; doing a
-            // throwaway utterance here keeps the first real clause prompt.
-            runCatching { created.synthesize(WARM_UP) }
-            created.listVoices()
-        }
-        if (voices == null) {
-            runCatching { created.close() }
-            return null
-        }
-        cachedVoices = voices.map { voice ->
-            TtsVoice(
-                id = voice.voiceId,
-                label = voice.displayName.ifBlank { voice.voiceId },
-                locale = voice.locale,
-                neural = true,
-            )
-        }
-        return created
-    }
-
-    private fun refuse(stamp: String?) {
-        refused = true
-        refusedStamp = stamp
-    }
-
-    /** Runs [block] on IO, rethrowing coroutine cancellation untouched. */
-    private suspend fun <T> ioCatching(block: () -> T): T? = try {
-        withContext(Dispatchers.IO) { block() }
-    } catch (cancel: CancellationException) {
-        throw cancel
-    } catch (error: Throwable) {
-        Log.w(TAG, "Kokoro call failed: ${error.message}")
-        null
+    private fun reportFailure(stage: String, error: Throwable) {
+        Log.w(TAG, stage, error)
+        diagnostic = speechFailure(stage, error)
     }
 
     /**
@@ -157,12 +135,12 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
         resolveVoiceId(cachedVoices, requested, SpeechModelStore.TTS_DEFAULT_VOICE)
 
     override suspend fun speak(text: String, config: TtsConfig): Boolean {
-        if (closing) return false
-        synchronized(lifecycle) { inFlight += 1 }
+        if (!beginOperation()) return false
         try {
             return speakLock.withLock {
                 val tts = engine ?: return false
                 if (closing) return false
+                diagnostic = null
                 player.beginRequest()
                 val audio = try {
                     withContext(Dispatchers.IO) {
@@ -178,61 +156,60 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (error: Throwable) {
-                    Log.w(TAG, "Synthesis failed: ${error.message}")
+                    reportFailure("Kokoro synthesis failed", error)
                     null
                 }
                 // A null result means synthesis was cancelled or rejected; the
                 // queue treats it as "not spoken" and the controller stops.
                 val result = audio ?: return false
-                withContext(Dispatchers.IO) {
-                    player.play(
-                        samples = result.samples,
-                        sampleRateHz = result.sampleRateHz,
-                        speed = config.speed,
-                        pitch = config.pitch,
-                    )
+                try {
+                    withContext(Dispatchers.IO) {
+                        check(result.samples.isNotEmpty()) { "Kokoro produced no audio." }
+                        player.play(
+                            samples = result.samples,
+                            sampleRateHz = result.sampleRateHz,
+                            speed = config.speed,
+                            pitch = config.pitch,
+                        )
+                    }.also { if (!it) diagnostic = "Kokoro audio playback could not complete." }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    reportFailure("Kokoro audio playback failed", error)
+                    false
                 }
             }
         } finally {
-            val drained = synchronized(lifecycle) {
-                inFlight -= 1
-                inFlight == 0
-            }
-            // A release that timed out handed the close to this call. `closing`
-            // is already true, so no new clause can enter while it closes.
-            if (drained && deferredClose) closeNow()
+            endOperation()
         }
+    }
+
+    private fun beginOperation(): Boolean = synchronized(lifecycle) {
+        if (closing) return@synchronized false
+        inFlight += 1
+        closed = false
+        true
+    }
+
+    private fun endOperation() = synchronized(lifecycle) {
+        inFlight -= 1
+        if (closing && inFlight == 0) closeNow()
     }
 
     override fun pause() = player.pause()
 
     override fun resume() = player.resume()
 
-    override fun stop() {
-        // Cancelling the native task is what unblocks a suspend in speak().
+    override fun stop() = synchronized(lifecycle) {
         runCatching { engine?.cancel() }
         player.stop()
     }
 
-    override fun release(): Boolean {
+    override fun release(): Boolean = synchronized(lifecycle) {
         closing = true
         stop()
-        val deadline = System.currentTimeMillis() + RELEASE_WAIT_MS
-        var busy = true
-        while (busy && System.currentTimeMillis() < deadline) {
-            busy = synchronized(lifecycle) { inFlight > 0 }
-            if (busy) Thread.sleep(10)
-        }
-        if (busy) {
-            // Closing under an active native call would crash the process. The
-            // clause still inside the task closes the engine when it returns,
-            // so the model is never abandoned for the life of the process.
-            deferredClose = true
-            Log.w(TAG, "Kokoro still busy; closing when the clause returns")
-            return false
-        }
-        closeNow()
-        return closed
+        if (inFlight == 0) closeNow()
+        closed
     }
 
     /**
@@ -249,12 +226,10 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
     }
 
     /** True while a release is still waiting for an in-flight clause. */
-    fun isClosing(): Boolean = closing && !closed
+    fun isClosing(): Boolean = closing
 
     /** Closes the native task and releases the player; only with nothing in flight. */
     private fun closeNow() {
-        if (closed) return
-        deferredClose = false
         closeEngine()
         runCatching { player.release() }
         closed = true
@@ -276,6 +251,5 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
         /** Short warm-up phrase; discarded, never played. */
         const val WARM_UP = "Hi."
 
-        const val RELEASE_WAIT_MS = 3_000L
     }
 }

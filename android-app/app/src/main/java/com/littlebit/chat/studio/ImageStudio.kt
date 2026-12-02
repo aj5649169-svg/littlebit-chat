@@ -1,10 +1,8 @@
 package com.littlebit.chat.studio
 
-import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
-import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -681,21 +679,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                                         scope.launch {
                                             catchingCancellation {
                                                 withContext(Dispatchers.IO) {
-                                                    val values = ContentValues().apply {
-                                                        put("display_name", "LittleBit-${System.currentTimeMillis()}.png")
-                                                        put("mime_type", "image/png")
-                                                        put("is_pending", 1)
-                                                    }
-                                                    val uri = requireNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values))
-                                                    try {
-                                                        requireNotNull(resolver.openOutputStream(uri)).use {
-                                                            check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
-                                                        }
-                                                        resolver.update(uri, ContentValues().apply { put("is_pending", 0) }, null, null)
-                                                    } catch (e: Exception) {
-                                                        resolver.delete(uri, null, null)
-                                                        throw e
-                                                    }
+                                                    saveStudioImage(resolver, image)
                                                 }
                                             }.onSuccess { error = "Saved to Photos" }.onFailure { error = it.message.orEmpty() }
                                         }

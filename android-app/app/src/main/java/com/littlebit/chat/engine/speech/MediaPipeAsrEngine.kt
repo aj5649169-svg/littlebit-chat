@@ -58,7 +58,7 @@ class MediaPipeAsrEngine(private val context: Context) {
     /** Stamp of the bundle [transcriber] was loaded from; replacement invalidates it. */
     private var modelStamp: String? = null
 
-    @Volatile private var releaseRequested = false
+    private var releaseRequested = false
 
     @Volatile private var sessionId = 0L
 
@@ -82,51 +82,54 @@ class MediaPipeAsrEngine(private val context: Context) {
 
     private val committedSegments = mutableSetOf<String>()
 
-    /**
-     * Loads (or reloads, when the installed bundle changed) the model off the
-     * main thread. Returns false when no usable bundle is installed, a previous
-     * session is still releasing, or the bundle could not be opened.
-     */
-    suspend fun prepare(): Boolean = withContext(Dispatchers.IO) {
-        if (!SpeechModelStore.hasAsr(context)) return@withContext false
+    /** Loads and probes the installed bundle before requesting microphone capture. */
+    internal suspend fun prepare(): Result<Unit> = withContext(Dispatchers.IO) {
         synchronized(lock) {
-            if (worker?.isAlive == true) return@synchronized false
-            releaseRequested = false
-            val stamp = SpeechModelStore.asrStamp(context)
-            if (transcriber != null && stamp == modelStamp) return@synchronized true
-            val stale = transcriber
-            transcriber = null
-            modelStamp = null
-            if (stale != null) runCatching { stale.close() }
-            val created = runCatching {
-                MediaPipeSpeech.createTranscriber(context, SpeechModelStore.asrFile(context))
-            }.onFailure { error -> Log.w(TAG, "Dictation model could not be opened", error) }.getOrNull()
-            if (created == null) return@synchronized false
-            transcriber = created
-            modelStamp = stamp
-            true
+            runCatching {
+                if (worker != null) throw SpeechTaskBusy("Previous dictation is still finishing.")
+                check(!releaseRequested) { "The Parakeet model is being released." }
+                val stamp = SpeechModelStore.asrStamp(context)
+                if (transcriber != null && stamp == modelStamp) return@runCatching
+                closeTranscriber()
+                check(SpeechModelStore.hasAsr(context)) { "The installed Parakeet bundle is missing or incomplete." }
+                transcriber = prepareSpeechTask(
+                    create = { MediaPipeSpeech.createTranscriber(context, SpeechModelStore.asrFile(context)) },
+                    probe = { audio ->
+                        audio.prewarm()
+                        audio.transcribe(FloatArray(MediaPipeSpeech.ASR_CHUNK_SAMPLES), false)
+                        audio.finishStream()
+                        audio.prewarm()
+                    },
+                )
+                modelStamp = stamp
+            }
         }
     }
 
-    /**
-     * Opens the microphone and starts a new session. Returns its id, or 0 when
-     * [prepare] has not completed or a previous dictation is still flushing.
-     */
-    fun start(): Long {
-        synchronized(lock) {
-            if (mode == MODE_RUNNING) return sessionId
-            if (worker?.isAlive == true) return 0L
-            if (transcriber == null) return 0L
-            if (!SpeechModelStore.hasAsr(context)) return 0L
-            val input = openRecorder() ?: return 0L
+    /** Opens the microphone and starts a new session after [prepare] succeeds. */
+    internal fun start(): Result<Long> = synchronized(lock) {
+        runCatching {
+            check(!releaseRequested) { "The Parakeet model is being released." }
+            if (mode == MODE_RUNNING) return@runCatching sessionId
+            if (worker != null) throw SpeechTaskBusy("Previous dictation is still finishing.")
+            check(transcriber != null && modelStamp == SpeechModelStore.asrStamp(context)) {
+                "The Parakeet model changed before recording began. Tap the microphone to retry."
+            }
             val chunks = ArrayBlockingQueue<FloatArray>(QUEUE_CHUNKS)
+            val input = openRecorder()
             committed = ""
             committedSegments.clear()
             lastPreview = ""
             failure = null
-            if (!runCatching { input.startRecording() }.isSuccess) {
-                input.release()
-                return 0L
+            var recording = false
+            try {
+                input.startRecording()
+                check(input.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    "AudioRecord did not enter the recording state."
+                }
+                recording = true
+            } finally {
+                if (!recording) input.release()
             }
             // Ids are process-wide, not per engine instance: a replacement
             // engine starts its own counter again, and a late callback from the
@@ -144,7 +147,7 @@ class MediaPipeAsrEngine(private val context: Context) {
                 isDaemon = true
                 start()
             }
-            return id
+            id
         }
     }
 
@@ -172,17 +175,16 @@ class MediaPipeAsrEngine(private val context: Context) {
      * transcriber is closed by the time this call returns.
      */
     fun release(): Boolean {
-        cancel()
         // The flag and the worker hand-over are decided under one lock: either the
         // worker still runs and closes the model in its finally block, or it is
         // already gone and this call closes it. Never both, never neither.
         val pending = synchronized(lock) {
             releaseRequested = true
-            worker
-        }
-        if (pending == null) {
-            closeTranscriber()
-            return true
+            cancel()
+            worker ?: run {
+                closeTranscriber()
+                return true
+            }
         }
         // Waiting here tells the caller when the memory is really back instead
         // of handing the device over to another engine beside a live model.
@@ -193,7 +195,7 @@ class MediaPipeAsrEngine(private val context: Context) {
     private fun readLoop(input: AudioRecord, chunks: ArrayBlockingQueue<FloatArray>) {
         val buffer = ShortArray(MediaPipeSpeech.ASR_CHUNK_SAMPLES)
         try {
-            while (mode != MODE_IDLE && mode != MODE_CANCEL) {
+            while (mode == MODE_RUNNING) {
                 val read = input.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
                 if (read < 0) {
                     // AudioRecord.stop() makes a blocking read return
@@ -207,7 +209,7 @@ class MediaPipeAsrEngine(private val context: Context) {
                 }
                 if (read == 0) {
                     if (input.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                        failReader("The microphone stopped recording.")
+                        if (mode == MODE_RUNNING) failReader("The microphone stopped recording.")
                         return
                     }
                     continue
@@ -229,7 +231,7 @@ class MediaPipeAsrEngine(private val context: Context) {
                 }
             }
         } catch (error: Throwable) {
-            if (mode != MODE_IDLE && mode != MODE_CANCEL) {
+            if (mode == MODE_RUNNING) {
                 Log.w(TAG, "Microphone read failed", error)
                 failReader("The microphone could not be read.")
             }
@@ -253,14 +255,13 @@ class MediaPipeAsrEngine(private val context: Context) {
             if (audio == null) {
                 report = "The dictation model is not loaded."
             } else {
-                runCatching { audio.prewarm() }
                 while (mode == MODE_RUNNING) {
                     val chunk = chunks.poll(POLL_MS, TimeUnit.MILLISECONDS)
                     if (chunk != null) consume(id, audio.transcribe(chunk, false))
                 }
                 // The reader stops as soon as the mode changes; give it a moment
                 // to publish its last chunks, then drain what is left.
-                runCatching { reader?.join(STOP_GRACE_MS) }
+                reader?.join()
                 val cancelled = mode == MODE_CANCEL
                 if (cancelled) chunks.clear()
                 while (true) {
@@ -268,43 +269,32 @@ class MediaPipeAsrEngine(private val context: Context) {
                     if (!cancelled) consume(id, audio.transcribe(chunk, false))
                 }
                 report = failure
-                if (cancelled) {
-                    // Flush the decoder stream without committing text so the
-                    // next session cannot inherit this utterance's state.
-                    runCatching { audio.finishStream() }
-                } else {
-                    val tail = runCatching { audio.finishStream() }.getOrNull()
+                val tail = audio.finishStream()
+                if (!cancelled) {
                     consume(id, tail)
-                    // A stop that raced the decoder, or a microphone error after
-                    // the user had already spoken, must not discard the words
-                    // that were transcribed before it.
-                    if (report == null) {
-                        deliverFinal(id)
-                    } else {
-                        deliverRecovered(id)
-                    }
+                    deliverFinal(id)
                 }
-                // Keep the decoder warm for an immediate re-tap.
-                runCatching { audio.prewarm() }
+                audio.prewarm()
             }
         } catch (error: Throwable) {
-            if (mode != MODE_CANCEL) {
-                Log.w(TAG, "Dictation failed", error)
-                report = describe(error)
-            }
+            Log.w(TAG, "Dictation failed", error)
+            report = speechFailure("Parakeet transcription failed", error)
+            if (mode != MODE_CANCEL) deliverFinal(id)
         } finally {
             val cancelled = mode == MODE_CANCEL
             mode = MODE_IDLE
-            queue = null
-            reader = null
+            // An inference exception can arrive while read() is still blocked.
+            runCatching { recorder?.stop() }
+            runCatching { reader?.join() }
+            synchronized(lock) {
+                queue = null
+                reader = null
+                if (releaseRequested || report != null) closeTranscriber()
+                worker = null
+            }
             val message = report ?: failure
             if (!cancelled && message != null) onError?.invoke(id, message)
             onStopped?.invoke(id)
-            val close = synchronized(lock) {
-                worker = null
-                releaseRequested
-            }
-            if (close) closeTranscriber()
         }
     }
 
@@ -344,18 +334,6 @@ class MediaPipeAsrEngine(private val context: Context) {
         if (text.isNotEmpty()) onFinal?.invoke(id, text)
     }
 
-    /**
-     * Delivers what was heard before a stop/capture failure. The error itself
-     * is reported by the caller (report != null); this only rescues the text so
-     * a late AudioRecord error cannot make the owner's sentence disappear.
-     */
-    private fun deliverRecovered(id: Long) {
-        val text = committed.trim().ifEmpty { lastPreview.trim() }
-        committed = ""
-        lastPreview = ""
-        if (text.isNotEmpty()) onFinal?.invoke(id, text)
-    }
-
     /** Closes the native model; only safe with no inference in flight. */
     private fun closeTranscriber() {
         synchronized(lock) {
@@ -367,12 +345,13 @@ class MediaPipeAsrEngine(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    private fun openRecorder(): AudioRecord? = try {
+    private fun openRecorder(): AudioRecord {
         val minBuffer = AudioRecord.getMinBufferSize(
             MediaPipeSpeech.ASR_SAMPLE_RATE_HZ,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         )
+        check(minBuffer > 0) { "AudioRecord rejected 16 kHz mono PCM input (code $minBuffer)." }
         val bufferBytes = maxOf(minBuffer, MediaPipeSpeech.ASR_CHUNK_SAMPLES * 2 * BUFFER_CHUNKS)
         val built = AudioRecord.Builder()
             .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
@@ -385,20 +364,12 @@ class MediaPipeAsrEngine(private val context: Context) {
             )
             .setBufferSizeInBytes(bufferBytes)
             .build()
-        if (built.state == AudioRecord.STATE_INITIALIZED) {
-            built
-        } else {
+        if (built.state != AudioRecord.STATE_INITIALIZED) {
             built.release()
-            null
+            error("AudioRecord could not initialize 16 kHz mono PCM input.")
         }
-    } catch (error: Throwable) {
-        Log.w(TAG, "Microphone unavailable", error)
-        null
+        return built
     }
-
-    private fun describe(error: Throwable): String =
-        error.message?.takeIf { it.isNotBlank() }
-            ?: error.javaClass.simpleName.ifBlank { "the dictation model failed" }
 
     private companion object {
         const val TAG = "MediaPipeAsr"
@@ -415,9 +386,6 @@ class MediaPipeAsrEngine(private val context: Context) {
         const val QUEUE_CHUNKS = 20
 
         const val POLL_MS = 50L
-
-        /** How long a stopped dictation waits for its reader to publish the tail. */
-        const val STOP_GRACE_MS = 300L
 
         /** Bound on how long [release] waits for the worker to close the model. */
         const val RELEASE_WAIT_MS = 2_000L

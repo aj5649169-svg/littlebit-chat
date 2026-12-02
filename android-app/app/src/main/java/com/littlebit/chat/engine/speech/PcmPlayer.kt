@@ -16,8 +16,8 @@ import kotlin.math.max
  * failed write is never counted as playback.
  *
  * [stop] never releases the track while a write is still in flight: it pauses
- * and flushes to unblock the writer, waits for it to leave, and only then
- * releases. [drainTail] waits on the playback head position for the frames that
+ * and flushes to unblock the writer, which releases the stopped track when
+ * its write returns. [drainTail] waits on the playback head position for the frames that
  * were actually written, so the final syllable is not clipped by a fixed delay.
  */
 class PcmPlayer {
@@ -25,13 +25,12 @@ class PcmPlayer {
     private val lock = Any()
     private var track: AudioTrack? = null
     private var trackRate: Int = 0
-    private var bufferFrames: Long = 0
     private var writtenFrames: Long = 0
     private var appliedSpeed: Float = 1f
     private var appliedPitch: Float = 1f
 
     /** Number of threads inside [play]; read under [lock]. */
-    private var writers = 0
+    private var writer: AudioTrack? = null
 
     @Volatile private var paused = false
 
@@ -84,7 +83,6 @@ class PcmPlayer {
             }
             track = built
             trackRate = rate
-            bufferFrames = (bufferBytes / 4).toLong()
             writtenFrames = 0L
             appliedSpeed = 1f
             appliedPitch = 1f
@@ -111,9 +109,12 @@ class PcmPlayer {
      * rejected the write.
      */
     fun play(samples: FloatArray, sampleRateHz: Int, speed: Float, pitch: Float): Boolean {
-        if (stopped || samples.isEmpty()) return !stopped
-        val out = ensureTrack(sampleRateHz) ?: return false
-        synchronized(lock) { writers += 1 }
+        val out = synchronized(lock) {
+            if (stopped || samples.isEmpty()) return !stopped
+            val current = ensureTrack(sampleRateHz) ?: return false
+            writer = current
+            current
+        }
         try {
             applyRate(out, speed, pitch)
             if (out.playState != AudioTrack.PLAYSTATE_PLAYING) {
@@ -149,11 +150,14 @@ class PcmPlayer {
                 }
                 idleWrites = 0
                 offset += written
-                synchronized(lock) { writtenFrames += written }
+                synchronized(lock) { if (track === out) writtenFrames += written }
             }
             return !stopped
         } finally {
-            synchronized(lock) { writers -= 1 }
+            synchronized(lock) {
+                writer = null
+                if (track !== out) runCatching { out.release() }
+            }
         }
     }
 
@@ -167,53 +171,36 @@ class PcmPlayer {
         synchronized(lock) { runCatching { track?.play() } }
     }
 
-    fun stop() {
+    fun stop(): Unit = synchronized(lock) {
         stopped = true
         paused = false
-        val current = synchronized(lock) {
-            track?.also { existing ->
-                // Pause and flush first: that is what unblocks a streaming write.
-                runCatching { existing.pause() }
-                runCatching { existing.flush() }
-            }
+        val current = track
+        track = null
+        trackRate = 0
+        writtenFrames = 0L
+        if (current != null) {
+            runCatching { current.pause() }
+            runCatching { current.flush() }
+            if (writer !== current) runCatching { current.release() }
         }
-        val deadline = System.currentTimeMillis() + STOP_WAIT_MS
-        var busy = true
-        while (busy && System.currentTimeMillis() < deadline) {
-            busy = synchronized(lock) { writers > 0 }
-            if (busy) Thread.sleep(5)
-        }
-        synchronized(lock) {
-            track = null
-            trackRate = 0
-            writtenFrames = 0L
-        }
-        if (busy) {
-            // Releasing under an active native write would be a use-after-free;
-            // leaking this one track is the safe end of that trade.
-            Log.w(TAG, "AudioTrack still writing; leaving it to the process")
-            return
-        }
-        runCatching { current?.release() }
     }
 
-    /**
-     * Waits until the frames written so far (minus what the mixer still holds)
-     * have reached the output, so the last syllable is played before the track
-     * is stopped or released.
-     */
+    /** Waits for all accepted PCM frames, including the final partial buffer. */
     fun drainTail(timeoutMs: Long = DRAIN_TIMEOUT_MS) {
         if (stopped) return
         val out: AudioTrack
         val target: Long
         synchronized(lock) {
             out = track ?: return
-            target = writtenFrames - bufferFrames
+            target = writtenFrames
         }
         if (target <= 0) return
         val deadline = System.currentTimeMillis() + timeoutMs
         while (!stopped && System.currentTimeMillis() < deadline) {
-            val head = runCatching { out.playbackHeadPosition.toLong() }.getOrDefault(-1L)
+            val head = synchronized(lock) {
+                if (track !== out) return
+                runCatching { out.playbackHeadPosition.toLong() and 0xffffffffL }.getOrDefault(-1L)
+            }
             if (head < 0) return
             if (head >= target) return
             Thread.sleep(10)
@@ -233,9 +220,6 @@ class PcmPlayer {
 
     private companion object {
         const val TAG = "PcmPlayer"
-
-        /** How long [stop] waits for a blocked write before giving up on the track. */
-        const val STOP_WAIT_MS = 750L
 
         const val DRAIN_TIMEOUT_MS = 3_000L
 
