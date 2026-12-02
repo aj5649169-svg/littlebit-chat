@@ -33,3 +33,8 @@
 -keep class com.google.mediapipe.tasks.audio.texttospeech.AudioResult { public <init>(...); }
 -keep class com.google.mediapipe.tasks.audio.texttospeech.VoiceInfo { public <init>(...); }
 -keep class com.google.mediapipe.tasks.audio.texttospeech.WordTimestamp { public <init>(...); }
+
+# Both speech tasks build MediaPipe option messages before entering JNI.
+# Protobuf Lite looks up schema fields by their original names, including
+# fields unused by the app (for example ExternalFile.fileContent_).
+-keep class com.google.mediapipe.** extends com.google.protobuf.GeneratedMessageLite { *; }
