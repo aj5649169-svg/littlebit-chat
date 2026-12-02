@@ -73,7 +73,7 @@ changing behavior. APK size after the change is recorded in section 5.
 - [x] `LICENSE` replaced with the effective **LittleBit Chat Noncommercial
       Source-Available License v1.0**. Personal/noncommercial use, study, modification
       and community contributions are permitted; commercial use, monetized clones and
-      app-store distribution of rebranded or modified APKs are prohibited.
+      app-store distribution are prohibited.
 - [x] No commercial license, dual license or commercial application process is offered
       for this version.
 - [x] Historical MIT text preserved verbatim in `licenses/MIT-historical.txt`; releases
