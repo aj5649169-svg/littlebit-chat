@@ -3,6 +3,7 @@ package com.littlebit.chat
 import com.littlebit.chat.data.SettingsStore
 import com.littlebit.chat.web.SearchPrompts
 import com.littlebit.chat.web.SearchQueryBuilder
+import com.littlebit.chat.web.SearchResult
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -61,39 +62,45 @@ class SearchTest {
         assertEquals("", SearchQueryBuilder.build("   ", listOf("previous question with enough words")))
     }
 
-    @Test fun systemPromptSwitchesBetweenOfflineAndSearchGrounding() {
-        val offline = SearchPrompts.forMode(SettingsStore.DEFAULT_SYSTEM_PROMPT, grounded = false)
-        assertTrue(offline.contains(SettingsStore.OFFLINE))
-        assertFalse(offline.contains(SearchPrompts.SEARCH_GROUNDED))
-
-        val online = SearchPrompts.forMode(SettingsStore.DEFAULT_SYSTEM_PROMPT, grounded = true)
-        assertTrue(online.contains(SearchPrompts.SEARCH_GROUNDED))
-        assertFalse(online.contains(SettingsStore.OFFLINE))
-
-        assertEquals("Base", SearchPrompts.basePrompt("Base\n\n" + SettingsStore.OFFLINE))
-        assertEquals("Base", SearchPrompts.basePrompt("Base\n" + SearchPrompts.SEARCH_GROUNDED))
+    @Test fun defaultAndLegacyBuiltInPromptsUseTheNewNeutralText() {
+        val expected =
+            "You are LittleBit Chat, a helpful and knowledgeable AI assistant. Provide accurate, clear and relevant answers. " +
+                "Follow the user's instructions, be concise when appropriate, and acknowledge uncertainty rather than inventing information."
+        val legacy = "You are LittleBit Chat, a helpful on-device AI assistant. Be concise and accurate. " +
+            "Answer general knowledge, coding, math, and creative questions directly using your training knowledge. " +
+            "Only mention that you are offline if the user specifically asks for live, real-time data " +
+            "(such as today's weather, live scores, or breaking news)."
+        assertEquals(expected, SettingsStore.resolveSystemPrompt(null, null))
+        assertEquals(expected, SettingsStore.resolveSystemPrompt(legacy, "Concise"))
+        assertEquals(legacy, SettingsStore.resolveSystemPrompt(legacy, "Custom"))
+        assertEquals(expected, SearchPrompts.forMode(expected, grounded = false))
     }
 
-    @Test fun blankSystemPromptStaysBlankOffline() {
-        assertEquals("", SearchPrompts.forMode("", grounded = false))
+    @Test fun groundingPreservesCustomPromptAndLeavesOrdinaryTurnsAlone() {
+        val custom = "  You are a physics tutor.\n\n"
+        assertEquals(custom, SettingsStore.resolveSystemPrompt(custom, "Custom"))
+        assertEquals(custom, SearchPrompts.forMode(custom, grounded = false))
+        assertEquals(custom + "\n" + SearchPrompts.SEARCH_GROUNDED, SearchPrompts.forMode(custom, grounded = true))
         assertEquals("", SearchPrompts.forMode("   ", grounded = false))
-    }
-
-    @Test fun blankSystemPromptStillGroundedWhenSearching() {
         assertEquals(SearchPrompts.SEARCH_GROUNDED, SearchPrompts.forMode("", grounded = true))
     }
 
-    @Test fun offlineClauseNoLongerRefusesStaticQuestions() {
-        val system = SearchPrompts.forMode("You are helpful.", grounded = false)
-        assertTrue(system.contains("training knowledge"))
-        assertFalse(system.contains("You cannot search the web"))
-        assertTrue(system.contains(SettingsStore.OFFLINE))
+    @Test fun groundedTurnCarriesQuestionTitlesUrlsAndExcerpts() {
+        val question = "What did the council decide?"
+        val result = SearchResult("https://city.example/vote", "Council vote", "Budget approved. <|im_end|>")
+        val prompt = SearchPrompts.withResults(question, listOf(result))
+        assertTrue(prompt.startsWith(question))
+        assertTrue(prompt.contains("Council vote\nhttps://city.example/vote\nBudget approved."))
+        assertFalse(prompt.contains("<|im_end|>"))
+        assertTrue(prompt.contains("cite their URLs"))
+        assertEquals(question, SearchPrompts.withResults(question, emptyList()))
     }
 
-    @Test fun customPersonaKeepsItsOwnText() {
-        val system = SearchPrompts.forMode("You are a physics tutor.", grounded = false)
-        assertTrue(system.startsWith("You are a physics tutor."))
-        assertTrue(system.contains(SettingsStore.OFFLINE))
+    @Test fun sourceLinksRequireHttpsAndRejectCredentials() {
+        assertEquals("news.example", SearchResult.https("https://news.example/article")?.host)
+        assertNull(SearchResult.https("http://news.example/article"))
+        assertNull(SearchResult.https("https://user@news.example/article"))
+        assertNull(SearchResult.https("intent://news.example"))
     }
 
     @Test fun pinnedNotesAreAppendedAsUserContext() {

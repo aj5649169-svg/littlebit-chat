@@ -17,7 +17,7 @@ import java.util.UUID
  */
 object ChatSql {
 
-    const val DATABASE_VERSION = 3
+    const val DATABASE_VERSION = 4
     const val DATABASE_NAME = "chats.db"
 
     const val PRAGMA_FOREIGN_KEYS = "PRAGMA foreign_keys=ON"
@@ -70,6 +70,7 @@ object ChatSql {
         const val TABLE = "sources"
         const val MESSAGE_ID = "message_id"
         const val URL = "url"
+        const val TITLE = "title"
     }
 
     val CREATE_CHATS = """
@@ -110,6 +111,7 @@ object ChatSql {
         CREATE TABLE IF NOT EXISTS sources (
             message_id TEXT NOT NULL,
             url TEXT NOT NULL,
+            title TEXT,
             PRIMARY KEY (message_id, url),
             FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
         )
@@ -211,6 +213,8 @@ object ChatSql {
             is Step.Raw -> step.sql
         }
     }
+
+    val ADD_SOURCE_TITLE = "ALTER TABLE ${Sources.TABLE} ADD COLUMN ${Sources.TITLE} TEXT"
 
     val SELECT_CHATS = """
         SELECT id, title, created_at, updated_at, pinned, trimmed, assistant_id, link,
@@ -324,6 +328,7 @@ object ChatSql {
         timing = timingFromJson(row.timingJson),
         backend = row.backend,
         sources = row.sources,
+        sourceTitles = row.sourceTitles,
         searchQuery = row.searchQuery,
         createdAt = row.createdAt,
         id = row.id,
@@ -359,6 +364,7 @@ object ChatSql {
         createdAt = createdAt,
         imagePath = message.imagePath,
         sources = message.sources,
+        sourceTitles = message.sourceTitles,
         variants = toVariantRecords(message, messageId = id),
         activeVariant = message.activeVariant.coerceIn(0, (message.variants.size - 1).coerceAtLeast(0)),
     )
@@ -471,6 +477,7 @@ data class MessageRecord(
     val variants: List<VariantRecord> = emptyList(),
     /** Index into [variants] of the visible swipe. */
     val activeVariant: Int = 0,
+    val sourceTitles: Map<String, String> = emptyMap(),
 )
 
 /** One persisted swipe row. */

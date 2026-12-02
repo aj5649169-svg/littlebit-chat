@@ -5,7 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.io.File
 
-/** SQLite/WAL database for chat history. Schema v1 is intentionally immutable in this release. */
+/** SQLite/WAL database for chat history. */
 class ChatDb(
     context: Context,
     databaseFile: File,
@@ -29,10 +29,6 @@ class ChatDb(
     }
 
     override fun onCreate(db: SQLiteDatabase) {
-        // A fresh install gets the complete v2 schema. Creating only the v1
-        // tables left every new install without the summary columns, the
-        // `active_variant` column and the `variants` table, which crashed reads
-        // as soon as a summary or a swipe was touched.
         ChatSql.CREATE_STATEMENTS.forEach { db.execSQL(it) }
     }
 
@@ -43,6 +39,9 @@ class ChatDb(
         // readable. Every step is additive and idempotent.
         if (oldVersion < 2) ensureV2(db)
         if (oldVersion < 3) ensureV3(db)
+        if (oldVersion < 4 && !hasColumn(db, ChatSql.Sources.TABLE, ChatSql.Sources.TITLE)) {
+            db.execSQL(ChatSql.ADD_SOURCE_TITLE)
+        }
     }
 
     override fun onOpen(db: SQLiteDatabase) {
