@@ -20,10 +20,14 @@ class ImageHubTest {
         val entries = ChatImport.arrayBodies(asset, "visionModels")
         assertEquals(2, entries.size)
         for (size in listOf("3B", "7B")) {
-            val id = "Qwen2.5-VL-$size-Instruct"
-            val base = "https://huggingface.co/ggml-org/$id-GGUF/resolve/main"
-            val row = entries.single { JsonScan.stringField(it, "id") == id }
-            assertEquals(listOf("$base/$id-Q4_K_M.gguf", "$base/mmproj-$id-f16.gguf"), JsonScan.allStringValues(row, "url"))
+            val model = "Qwen2.5-VL-$size-Instruct"
+            val repository = "$model-GGUF"
+            val base = "https://huggingface.co/ggml-org/$repository/resolve/main"
+            val row = entries.single { JsonScan.stringField(it, "id") == repository }
+            assertEquals(
+                listOf("$base/$model-Q4_K_M.gguf", "$base/mmproj-$model-f16.gguf"),
+                JsonScan.allStringValues(row, "url"),
+            )
         }
     }
 
