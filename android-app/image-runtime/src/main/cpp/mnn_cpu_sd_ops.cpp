@@ -32,7 +32,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <thread>
 #include <vector>
 
@@ -574,29 +576,29 @@ public:
         const int merged = heads * dim;
         const int64_t inputCount = static_cast<int64_t>(batch) * seq * fused;
         const int64_t outputCount = static_cast<int64_t>(batch) * seq * merged;
-        std::vector<float> source;
-        std::vector<float> target;
-        try {
-            source.resize(static_cast<size_t>(inputCount));
-            target.resize(static_cast<size_t>(outputCount));
-        } catch (const std::exception&) {
+        // MNN builds this target with -fno-exceptions, so allocation failure is
+        // reported through nothrow arrays instead of std::vector throwing.
+        std::unique_ptr<float[]> source(new (std::nothrow) float[static_cast<size_t>(inputCount)]);
+        std::unique_ptr<float[]> target(new (std::nothrow) float[static_cast<size_t>(outputCount)]);
+        if (!source || !target) {
             MNN_ERROR("CPU FmhaV2 could not allocate its fp32 workspace.\n");
             return OUT_OF_MEMORY;
         }
         // Both buffers are planar [batch, seq, feature] from here on; the layout
         // and element width of the real tensors are handled by the conversion.
-        unpackToFloat(inputs[0], mIn, core, source.data());
+        unpackToFloat(inputs[0], mIn, core, source.get());
 
         const int tasks = batch * heads;
         std::atomic<bool> failed(false);
-        auto runTask = [&](int task) {
+        auto runTask = [&](int task) -> bool {
             const int b = task / heads;
             const int h = task % heads;
             const int64_t srcRow = fused;
-            std::vector<float> q(static_cast<size_t>(seq) * dim);
-            std::vector<float> k(static_cast<size_t>(seq) * dim);
-            std::vector<float> vt(static_cast<size_t>(seq) * dim);
-            std::vector<float> v(static_cast<size_t>(seq) * dim);
+            std::unique_ptr<float[]> q(new (std::nothrow) float[static_cast<size_t>(seq) * dim]);
+            std::unique_ptr<float[]> k(new (std::nothrow) float[static_cast<size_t>(seq) * dim]);
+            std::unique_ptr<float[]> vt(new (std::nothrow) float[static_cast<size_t>(seq) * dim]);
+            std::unique_ptr<float[]> v(new (std::nothrow) float[static_cast<size_t>(seq) * dim]);
+            if (!q || !k || !vt || !v) return false;
             for (int s = 0; s < seq; ++s) {
                 const float* row = &source[(static_cast<int64_t>(b) * seq + s) * srcRow];
                 const int base = h * 3 * dim;
@@ -614,7 +616,8 @@ public:
             }
             // Tiling over query rows bounds the score buffer at block * seq.
             const int block = 64;
-            std::vector<float> scores(static_cast<size_t>(block) * seq);
+            std::unique_ptr<float[]> scores(new (std::nothrow) float[static_cast<size_t>(block) * seq]);
+            if (!scores) return false;
             for (int q0 = 0; q0 < seq; q0 += block) {
                 const int rows = std::min(block, seq - q0);
                 for (int i = 0; i < rows; ++i) {
@@ -668,6 +671,7 @@ public:
                     }
                 }
             }
+            return true;
         };
 
         // One task per batch/head pair, spread over a small fixed pool. MNN has
@@ -675,11 +679,7 @@ public:
         // cap avoids nested oversubscription on phone CPUs.
         const int workers = std::min(tasks, 8);
         if (workers <= 1) {
-            try {
-                runTask(0);
-            } catch (const std::exception&) {
-                failed.store(true);
-            }
+            if (!runTask(0)) failed.store(true);
         } else {
             std::vector<std::thread> pool;
             pool.reserve(static_cast<size_t>(workers));
@@ -687,9 +687,7 @@ public:
                 pool.emplace_back([&, w]() {
                     for (int task = w; task < tasks; task += workers) {
                         if (failed.load()) return;
-                        try {
-                            runTask(task);
-                        } catch (const std::exception&) {
+                        if (!runTask(task)) {
                             failed.store(true);
                             return;
                         }
@@ -702,7 +700,7 @@ public:
             MNN_ERROR("CPU FmhaV2 could not allocate a worker workspace.\n");
             return OUT_OF_MEMORY;
         }
-        packFromFloat(target.data(), outputs[0], mOut, core);
+        packFromFloat(target.get(), outputs[0], mOut, core);
         return NO_ERROR;
     }
 
