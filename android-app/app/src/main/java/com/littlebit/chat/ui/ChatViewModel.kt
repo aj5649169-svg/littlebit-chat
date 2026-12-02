@@ -308,7 +308,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** FEAT-01: platform on-device dictation, created on first use. */
     val asr: OfflineAsrController
         get() = asrController ?: OfflineAsrController(getApplication<Application>()).also { controller ->
-            controller.onTranscript = ::appendDictation
+            controller.onTranscript = { transcript ->
+                appendDictationToDraft(input, transcript)?.let(::onInputChange)
+            }
             asrController = controller
         }
 
@@ -334,23 +336,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun stopDictation() = asr.stop()
 
     fun cancelDictation() = asr.cancel()
-
-    /**
-     * Appends a finished transcript to the composer.
-     *
-     * Appending (not replacing) keeps text typed before or after dictation, and
-     * a draft with no model behind it reports instead of losing the words.
-     */
-    private fun appendDictation(text: String) {
-        val clean = text.trim()
-        if (clean.isEmpty()) return
-        if (!isLoaded && !(cloudMode && cloudSupported)) {
-            dictationNotice = "Load a model before dictating a message."
-            return
-        }
-        val separator = if (input.isBlank() || input.last().isWhitespace()) "" else " "
-        onInputChange(input + separator + clean)
-    }
 
     // ------------------------------------------------------------- KV cache
     var kvCacheBytes by mutableLongStateOf(0L)
