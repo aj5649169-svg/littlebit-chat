@@ -1167,13 +1167,27 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeLoadModel(
             LOGE("ARM Mali/Immortalis Vulkan detected; using F16 KV cache, disabled flash attention and a 32-token ubatch");
         }
 
-        const int attempts[] = { vulkan_ready ? requested_gpu_layers : 0, 0 };
-        const size_t attempt_count = vulkan_ready ? 2 : 1;
+        // Full offload is the fast path. When the driver rejects it, usually
+        // because an 8B model does not fit the Vulkan allocation, retry with
+        // half the layers before giving up: a partial offload keeps decode on
+        // the GPU, while the previous binary fallback dropped straight to
+        // CPU/KleidiAI (~1 tok/s on an 8B Q4 model). The Mali F16 KV cache,
+        // disabled flash attention and 32-token ubatch are applied to every
+        // Vulkan attempt, so a partial offload cannot reintroduce STAB-00.
+        std::vector<int> attempts;
+        if (vulkan_ready) {
+            attempts.push_back(requested_gpu_layers);
+            const int partial = requested_gpu_layers / 2;
+            if (partial > 0 && partial != requested_gpu_layers) attempts.push_back(partial);
+        }
+        attempts.push_back(0);
         std::string last_error = "unknown model load failure";
         bool loaded = false;
 
-        for (size_t attempt = 0; attempt < attempt_count; ++attempt) {
+        for (size_t attempt = 0; attempt < attempts.size(); ++attempt) {
             const int layers = attempts[attempt];
+            recordStage("ctx_init_attempt index=%d layers=%d vulkan=%d mali=%d",
+                        static_cast<int>(attempt), layers, vulkan_ready ? 1 : 0, mali_vulkan ? 1 : 0);
             try {
                 llama_model_params mparams = llama_model_default_params();
                 // Zero GPU layers alone still lets AUTO inspect GPU devices
@@ -1269,8 +1283,10 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeLoadModel(
             engine->vocab = nullptr;
             if (pst && pst->cancelled) break;
             if (layers > 0) {
-                LOGE("Vulkan model/context initialization failed (%s); retrying CPU/KleidiAI",
-                     last_error.c_str());
+                LOGE("Vulkan model/context initialization failed at %d layers (%s); retrying %s",
+                     layers, last_error.c_str(),
+                     attempt + 1 < attempts.size() && attempts[attempt + 1] > 0
+                         ? "with fewer GPU layers" : "CPU/KleidiAI");
             }
         }
 
