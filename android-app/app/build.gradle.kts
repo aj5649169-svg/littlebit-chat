@@ -73,11 +73,11 @@ android {
         applicationId = "com.littlebit.chat"
         minSdk = 28          // matches -DANDROID_PLATFORM=android-28 in scripts/build-android.sh
         targetSdk = 35
-        // v3.0.1: monotonic bump (24 -> 301) and the shipped name. The source
+        // v3.2.0: monotonic bump (301 -> 320) and the shipped name. The source
         // commit is baked in so a crash report or an exported diagnostics block
         // names the exact revision that produced it.
-        versionCode = 301
-        versionName = "3.0.1"
+        versionCode = 320
+        versionName = "3.2.0"
         buildConfigField("String", "SOURCE_COMMIT", "\"${sourceCommit.get()}\"")
 
         ndk {

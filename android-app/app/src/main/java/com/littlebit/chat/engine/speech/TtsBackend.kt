@@ -75,5 +75,13 @@ interface TtsBackend {
 
     fun stop()
 
-    fun release()
+    /**
+     * Releases the native engine and playback resources.
+     *
+     * Returns true only when nothing of this backend still owns native memory
+     * or an audio output. A backend that cannot close under an in-flight
+     * synthesis returns false and finishes the close itself when that call
+     * returns; callers must not treat that as released.
+     */
+    fun release(): Boolean
 }

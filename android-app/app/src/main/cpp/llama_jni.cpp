@@ -75,6 +75,9 @@ struct NativeEngine {
     double prompt_ms = 0, gen_ms = 0;
     bool thinking = false;
     int thought_tokens = 0;
+    // Tokens actually emitted by the last sampling loop. A vision turn that
+    // ends with zero is reported instead of showing an empty reply.
+    int last_generated = 0;
     llama_token close_thought = -1;
     std::string arch;
     llama_context_params params{};
@@ -178,6 +181,17 @@ bool progressThunk(float progress, void * user_data) {
         if (st->env->ExceptionCheck()) { st->env->ExceptionClear(); st->cancelled = true; return false; }
     }
     return true;
+}
+
+// Token lookup by exact vocabulary text. Used only as a fallback because a
+// control token does not always round-trip through llama_tokenize.
+llama_token findTokenByText(const llama_vocab * vocab, const char * text) {
+    const int count = static_cast<int>(llama_vocab_n_tokens(vocab));
+    for (int i = 0; i < count; ++i) {
+        const char * raw = llama_vocab_get_text(vocab, i);
+        if (raw != nullptr && std::strcmp(raw, text) == 0) return i;
+    }
+    return LLAMA_TOKEN_NULL;
 }
 
 std::string tokenToPiece(const llama_vocab * vocab, llama_token token) {
@@ -943,6 +957,16 @@ int runSamplingLoop(JNIEnv * env, NativeEngine * e, jobject cb,
     bool reachedEog = false;
     std::vector<llama_token_data> candidates(static_cast<size_t>(n_vocab));
 
+    // Gemma 4 emits <unused*> / [multimodal] tokens when its reasoning channel
+    // is left unbounded (llama.cpp issues #21516 / #21321: the template opens a
+    // reasoning budget whose default is effectively unlimited). "Unlimited"
+    // therefore maps to a finite cap for this architecture; when it expires the
+    // loop forces the closing <channel|> token so the answer can start, instead
+    // of streaming placeholder vocabulary until max_tokens.
+    constexpr int kGemma4ThinkingBudget = 1024;
+    const int thoughtBudget =
+        (e->arch == "gemma4" && budget < 0) ? kGemma4ThinkingBudget : budget;
+
     std::vector<llama_token> verified;
     int next = 0;
     int logits_index = -1;
@@ -971,7 +995,8 @@ int runSamplingLoop(JNIEnv * env, NativeEngine * e, jobject cb,
             status = -1;
             break;
         }
-        const llama_token tok = budget >= 0 && e->thinking && e->thought_tokens >= budget && e->close_thought >= 0
+        const llama_token tok = thoughtBudget >= 0 && e->thinking &&
+                                        e->thought_tokens >= thoughtBudget && e->close_thought >= 0
             ? e->close_thought : cur.data[cur.selected].id;
         llama_sampler_accept(chain, tok);
 
@@ -980,14 +1005,18 @@ int runSamplingLoop(JNIEnv * env, NativeEngine * e, jobject cb,
             break;
         }
 
-        if (n_gen == 0) e->ttft_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - e->started).count();
+        if (n_gen == 0) {
+            e->ttft_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - e->started).count();
+            recordStage("first_token ms=%.1f pos=%d", e->ttft_ms, e->n_past);
+        }
         std::string piece = tokenToPiece(e->vocab, tok);
         if (e->arch == "gemma4") {
             const char * raw = llama_vocab_get_text(e->vocab, tok);
             if (raw && !std::strcmp(raw, "<|channel>")) piece = kThinkOpen;
             if (raw && !std::strcmp(raw, "<channel|>")) piece = kThinkClose;
         }
-        if (budget >= 0 && e->close_thought >= 0) {
+        if (thoughtBudget >= 0 && e->close_thought >= 0) {
             const char *raw = llama_vocab_get_text(e->vocab, tok);
             if (tok == e->close_thought) { e->thinking = false; piece = kThinkClose; }
             else if (raw && (!std::strcmp(raw, kThinkOpen.c_str()) || !std::strcmp(raw, "<|channel>"))) {
@@ -1058,6 +1087,7 @@ int runSamplingLoop(JNIEnv * env, NativeEngine * e, jobject cb,
 
     const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     e->gen_ms = elapsed * 1000.0;
+    e->last_generated = n_gen;
     if (status >= 0) recordStage("complete arch=%s layers=%d ctx=%d generated=%d",
                                  e->arch.c_str(), e->gpu_layers, n_ctx, n_gen);
     const double tps = elapsed > 0.0 ? static_cast<double>(n_gen) / elapsed : 0.0;
@@ -1405,15 +1435,35 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeGenerate(
         const std::string prompt = toStdString(env, jprompt);
         e->thinking = false;
         e->thought_tokens = 0;
+        e->last_generated = 0;
         e->close_thought = -1;
-        if (budget >= 0 && (e->arch.find("qwen3") == 0 || e->arch == "gemma4")) {
+        if (e->arch.find("qwen3") == 0 || e->arch == "gemma4") {
             const char *close = e->arch == "gemma4" ? "<channel|>" : "</think>";
             llama_token candidate;
-            if (llama_tokenize(e->vocab, close, std::strlen(close), &candidate, 1, false, true) == 1)
+            if (llama_tokenize(e->vocab, close, std::strlen(close), &candidate, 1, false, true) == 1) {
                 e->close_thought = candidate;
-            const auto last = prompt.find_last_not_of(" \r\n\t");
-            if (last != std::string::npos && last >= 6)
-                e->thinking = prompt.compare(last - 6, 7, "<think>") == 0;
+            } else {
+                // A control token does not always round-trip through the
+                // tokenizer; fall back to the vocabulary text so the budget
+                // can still force the closing channel token.
+                e->close_thought = findTokenByText(e->vocab, close);
+            }
+            if (e->arch == "gemma4") {
+                // Gemma 4 opens its reasoning channel inside the template
+                // (<|channel>thought), not with a literal think tag, so the
+                // budget has to start counting at the prompt.
+                const size_t open = prompt.rfind("<|channel>");
+                if (open != std::string::npos) {
+                    const size_t closed = prompt.rfind("<channel|>");
+                    e->thinking = closed == std::string::npos || closed < open;
+                }
+            } else {
+                const auto last = prompt.find_last_not_of(" \r\n\t");
+                if (last != std::string::npos && last >= 6)
+                    e->thinking = prompt.compare(last - 6, 7, " thinking") == 0;
+            }
+            recordStage("thought_budget arch=%s budget=%d close_token=%d active=%d",
+                        e->arch.c_str(), budget, e->close_thought, e->thinking ? 1 : 0);
         }
         const int n_ctx   = static_cast<int>(llama_n_ctx(e->ctx));
         const int logical_batch = static_cast<int>(llama_n_batch(e->ctx));
@@ -1754,6 +1804,7 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeGenerateVision(
         e->pending_utf8.clear();
         e->thinking = false;
         e->thought_tokens = 0;
+        e->last_generated = 0;
         e->close_thought = -1;
 
         int markers = 0;
@@ -1793,7 +1844,13 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeGenerateVision(
             env->DeleteGlobalRef(cb);
             return -1;
         }
+        const auto tokenize_start = std::chrono::steady_clock::now();
         const int32_t tokenized = mtmd_tokenize(e->mtmd, chunks.get(), &text, bitmaps, 1);
+        recordStage("vision_tokenize chunks=%zu ms=%.1f rc=%d",
+                    mtmd_input_chunks_size(chunks.get()),
+                    std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - tokenize_start).count(),
+                    tokenized);
         if (tokenized != 0) {
             callOnError(env, cb, tokenized == 1
                 ? "the projector expected a different number of images than the prompt provides"
@@ -1842,13 +1899,49 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeGenerateVision(
             return -1;
         }
 
+        // Evaluate chunk by chunk instead of through the monolithic helper so
+        // a stop request can end the turn between the image encode and the
+        // text prefill, and so the log distinguishes image-encoding time from
+        // text-prefill/inference time.
         const auto prefill_start = std::chrono::steady_clock::now();
         llama_pos new_n_past = 0;
-        const int32_t eval = mtmd_helper_eval_chunks(e->mtmd, e->ctx, chunks.get(), 0, 0,
-                                                     n_batch, true, &new_n_past);
+        int32_t eval = 0;
+        bool prefillAborted = false;
+        const size_t n_chunks = mtmd_input_chunks_size(chunks.get());
+        for (size_t chunk_index = 0; chunk_index < n_chunks; ++chunk_index) {
+            if (e->stop.load()) {
+                prefillAborted = true;
+                break;
+            }
+            const mtmd_input_chunk * chunk = mtmd_input_chunks_get(chunks.get(), chunk_index);
+            const auto chunk_start = std::chrono::steady_clock::now();
+            // Same in/out cursor contract as mtmd_helper_eval_chunks: the text
+            // branch adds its token count, the image branch sets the absolute
+            // position it reached.
+            eval = mtmd_helper_eval_chunk_single(
+                e->mtmd, e->ctx, chunk, new_n_past, 0, n_batch,
+                chunk_index + 1 == n_chunks, &new_n_past);
+            recordStage("vision_chunk index=%zu/%zu type=%d ms=%.1f rc=%d",
+                        chunk_index + 1, n_chunks,
+                        static_cast<int>(mtmd_input_chunk_get_type(chunk)),
+                        std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - chunk_start).count(),
+                        eval);
+            if (eval != 0) break;
+        }
         e->in_prefill.store(false);
         const double secs = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - prefill_start).count();
+        recordStage("vision_prefill_done ms=%.1f pos=%d rc=%d cancelled=%d",
+                    secs * 1000.0, static_cast<int>(new_n_past), eval,
+                    prefillAborted ? 1 : 0);
+        if (prefillAborted) {
+            llama_memory_clear(mem, false);
+            e->cached_tokens.clear();
+            e->n_past = 0;
+            env->DeleteGlobalRef(cb);
+            return 1;
+        }
         if (eval != 0) {
             llama_memory_clear(mem, false);
             e->cached_tokens.clear();
@@ -1878,6 +1971,17 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeGenerateVision(
             status = runSamplingLoop(env, e, cb, chain.get(), max_tokens, budget, &stopFilter);
         }
 
+        if (!e->stop.load() && status == 0 && e->last_generated == 0) {
+            // Silence here is a compatibility failure, not an empty answer:
+            // report it with the stage breadcrumbs instead of a blank bubble.
+            recordStage("vision_empty arch=%s pos=%d tokens=%d", e->arch.c_str(),
+                        e->n_past, static_cast<int>(n_prompt));
+            callOnError(env, cb,
+                "the vision model produced no tokens for this image; the projector may not "
+                "match the model, or the image may be unsupported");
+            env->DeleteGlobalRef(cb);
+            return -1;
+        }
         env->DeleteGlobalRef(cb);
         if (e->stop.load()) return 1;
         return status;

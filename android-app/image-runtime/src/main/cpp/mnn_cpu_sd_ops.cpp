@@ -32,6 +32,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -217,9 +218,18 @@ public:
             MNN_ERROR("CPU GroupNorm gamma/beta size does not cover %d channels.\n", in.c);
             return INVALID_VALUE;
         }
+        const int64_t elements = in.elements();
+        // The workspace size is a product of four dimensions; reject a shape
+        // whose element count does not fit the allocator's size type instead
+        // of letting the byte count wrap around.
+        if (elements <= 0 ||
+            static_cast<uint64_t>(elements) > std::numeric_limits<size_t>::max() / sizeof(float)) {
+            MNN_ERROR("CPU GroupNorm tensor is too large.\n");
+            return INVALID_VALUE;
+        }
         auto* backend = static_cast<CPUBackend*>(this->backend());
         auto* allocator = backend->getBufferAllocator();
-        const size_t bytes = static_cast<size_t>(in.elements()) * sizeof(float);
+        const size_t bytes = static_cast<size_t>(elements) * sizeof(float);
         mInput = allocator->alloc(bytes);
         mOutput = allocator->alloc(bytes);
         allocator->free(mInput);
@@ -352,11 +362,22 @@ public:
             return INVALID_VALUE;
         }
         mLast = inputs[0]->length(2);
-        if (mLast <= 0 || mLast % 2 != 0) {
+        mBatch = inputs[0]->length(0);
+        mRows = inputs[0]->length(1);
+        if (mLast <= 0 || mLast % 2 != 0 || mBatch <= 0 || mRows <= 0) {
             MNN_ERROR("CPU SplitGeLU expects an even last dimension.\n");
             return INVALID_VALUE;
         }
         mHalf = mLast / 2;
+        // Row count and per-row byte count are multiplied below; keep both in
+        // int64 so a forged shape cannot wrap the tensor bounds check.
+        const int64_t rowCount = static_cast<int64_t>(mBatch) * mRows;
+        if (rowCount <= 0 ||
+            static_cast<uint64_t>(rowCount) >
+                std::numeric_limits<size_t>::max() / (static_cast<size_t>(mLast) * 4)) {
+            MNN_ERROR("CPU SplitGeLU tensor is too large.\n");
+            return INVALID_VALUE;
+        }
         if (outputs[0]->length(0) != inputs[0]->length(0) ||
             outputs[0]->length(1) != inputs[0]->length(1) || outputs[0]->length(2) != mHalf) {
             MNN_ERROR("CPU SplitGeLU output shape does not match its input.\n");
@@ -417,7 +438,8 @@ public:
             const uint8_t* source = inputs[0]->host<uint8_t>();
             uint8_t* target = outputs[0]->host<uint8_t>();
             const size_t lastBytes = static_cast<size_t>(mLast) * core->bytes;
-            for (int row = 0; row < in.n * channels; ++row) {
+            const int64_t rows = static_cast<int64_t>(in.n) * channels;
+            for (int64_t row = 0; row < rows; ++row) {
                 const uint8_t* inputRow = source + static_cast<size_t>(row) * lastBytes;
                 if (core->bytes == 4) {
                     std::memcpy(scratch, inputRow, lastBytes);
@@ -427,7 +449,8 @@ public:
                 if (bias) {
                     for (int i = 0; i < mLast; ++i) scratch[i] += bias[i];
                 }
-                uint8_t* outputRow = target + static_cast<size_t>(row) * mHalf * core->bytes;
+                uint8_t* outputRow =
+                    target + static_cast<size_t>(row) * static_cast<size_t>(mHalf) * core->bytes;
                 if (core->bytes == 4) {
                     float* out = reinterpret_cast<float*>(outputRow);
                     for (int i = 0; i < mHalf; ++i) out[i] = gelu(scratch[mHalf + i]) * scratch[i];
@@ -500,6 +523,8 @@ private:
 
     int mLast = 0;
     int mHalf = 0;
+    int mBatch = 0;
+    int mRows = 0;
     MemChunk mScratch;
 };
 
@@ -541,15 +566,38 @@ public:
         mOut = viewOf(output);
         mBatch = input->length(0);
         mSeq = input->length(1);
-        const int fused = input->length(2);
-        if (mBatch <= 0 || mSeq <= 0 || fused <= 0 || fused % (3 * mHeads) != 0) {
+        // Every index derived from these extents is computed in int64. The
+        // fused feature is heads * 3 * dim, so widen the divisor and the
+        // element-count products instead of multiplying ints that a malformed
+        // graph could overflow.
+        const int64_t fused = input->length(2);
+        const int64_t heads = mHeads;
+        const int64_t lane = 3 * heads;
+        if (mBatch <= 0 || mSeq <= 0 || fused <= 0 || lane <= 0 || fused % lane != 0) {
             MNN_ERROR("CPU FmhaV2 fused feature size is not heads * 3 * dim.\n");
             return INVALID_VALUE;
         }
-        mDim = fused / (3 * mHeads);
+        const int64_t dim = fused / lane;
+        const int64_t merged = heads * dim;
+        if (dim <= 0 || merged <= 0 || merged > std::numeric_limits<int>::max()) {
+            MNN_ERROR("CPU FmhaV2 feature size is out of range.\n");
+            return INVALID_VALUE;
+        }
+        mDim = static_cast<int>(dim);
         if (output->length(0) != mBatch || output->length(1) != mSeq ||
-            output->length(2) != mHeads * mDim) {
+            output->length(2) != merged) {
             MNN_ERROR("CPU FmhaV2 output shape does not match its input.\n");
+            return INVALID_VALUE;
+        }
+        const int64_t inputCount = static_cast<int64_t>(mBatch) * mSeq * fused;
+        const int64_t outputCount = static_cast<int64_t>(mBatch) * mSeq * merged;
+        const int64_t taskCount = static_cast<int64_t>(mBatch) * heads;
+        const uint64_t floatLimit = std::numeric_limits<size_t>::max() / sizeof(float);
+        if (inputCount <= 0 || outputCount <= 0 || taskCount <= 0 ||
+            taskCount > std::numeric_limits<int>::max() ||
+            static_cast<uint64_t>(inputCount) > floatLimit ||
+            static_cast<uint64_t>(outputCount) > floatLimit) {
+            MNN_ERROR("CPU FmhaV2 tensor is too large.\n");
             return INVALID_VALUE;
         }
         mScale = 1.f / std::sqrt(static_cast<float>(mDim));
@@ -588,7 +636,7 @@ public:
         // and element width of the real tensors are handled by the conversion.
         unpackToFloat(inputs[0], mIn, core, source.get());
 
-        const int tasks = batch * heads;
+        const int tasks = static_cast<int>(static_cast<int64_t>(batch) * heads);
         std::atomic<bool> failed(false);
         auto runTask = [&](int task) -> bool {
             const int b = task / heads;
@@ -601,11 +649,11 @@ public:
             if (!q || !k || !vt || !v) return false;
             for (int s = 0; s < seq; ++s) {
                 const float* row = &source[(static_cast<int64_t>(b) * seq + s) * srcRow];
-                const int base = h * 3 * dim;
+                const int64_t base = static_cast<int64_t>(h) * 3 * dim;
                 for (int d = 0; d < dim; ++d) {
                     q[static_cast<size_t>(s) * dim + d] = row[base + d];
                     k[static_cast<size_t>(s) * dim + d] = row[base + dim + d];
-                    v[static_cast<size_t>(s) * dim + d] = row[base + 2 * dim + d];
+                    v[static_cast<size_t>(s) * dim + d] = row[base + 2 * static_cast<int64_t>(dim) + d];
                 }
             }
             // V transposed to [dim, seq] keeps the value accumulation contiguous.
@@ -652,7 +700,14 @@ public:
                 }
                 for (int i = 0; i < rows; ++i) {
                     const float* row = &scores[static_cast<size_t>(i) * seq];
-                    float* dst = &target[(static_cast<int64_t>(b) * seq + q0 + i) * merged + h * dim];
+                    // Row stride and head offset are separate int64 products:
+                    // `(int64) b * seq` keeps the batch term wide, and the
+                    // head term is widened before it is multiplied by dim.
+                    const int64_t outRow = static_cast<int64_t>(b) * seq + q0 + i;
+                    const int64_t outOffset =
+                        outRow * merged + static_cast<int64_t>(h) * dim;
+                    if (outOffset < 0 || outOffset + dim > outputCount) return false;
+                    float* dst = &target[static_cast<size_t>(outOffset)];
                     for (int d = 0; d < dim; ++d) {
                         const float* vd = &vt[static_cast<size_t>(d) * seq];
                         float acc0 = 0.f;

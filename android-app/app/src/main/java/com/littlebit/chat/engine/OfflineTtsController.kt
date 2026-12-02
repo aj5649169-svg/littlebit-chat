@@ -117,14 +117,24 @@ class OfflineTtsController(context: Context) {
      * the next heavyweight engine must not allocate beside a speech model that
      * is still closing its native task.
      */
-    suspend fun releaseModel() {
+    suspend fun releaseModel(): Boolean {
         val backend = withContext(Dispatchers.Main.immediate) {
             stopOnMain()
-            val released = neuralBackend
-            neuralBackend = null
-            released
-        } ?: return
-        withContext(Dispatchers.IO) { backend.release() }
+            // Keep the instance while it closes: dropping it here let the next
+            // speak open a second native task beside the one still draining.
+            neuralBackend
+        } ?: return true
+        val closed = withContext(Dispatchers.IO) {
+            backend.release() || backend.awaitClosed(RELEASE_GRACE_MS)
+        }
+        if (closed) {
+            withContext(Dispatchers.Main.immediate) {
+                if (neuralBackend === backend) neuralBackend = null
+            }
+        } else {
+            _message.value = RELEASE_PENDING
+        }
+        return closed
     }
 
     fun shutdown() = onMain {
@@ -191,11 +201,20 @@ class OfflineTtsController(context: Context) {
         neuralJob = scope.launch {
             val backend = neuralBackend
                 ?: MediaPipeTtsBackend(appContext).also { neuralBackend = it }
-            val loaded = backend.isReady() || withContext(Dispatchers.IO) { backend.prepare() }
+            val loaded = backend.isReady() || withContext(Dispatchers.IO) {
+                // A previous engine hand-off may still be closing this task;
+                // opening or falling back while it drains would run two
+                // engines at once, so wait for the close first.
+                backend.awaitClosed(RELEASE_GRACE_MS) && backend.prepare()
+            }
             if (current != session) return@launch
             if (!loaded) {
                 neuralActive = false
-                startPlatform(current)
+                if (backend.isClosing()) {
+                    fail(RELEASE_PENDING)
+                } else {
+                    startPlatform(current)
+                }
                 return@launch
             }
             runCatching { focus.request(::onFocusEvent) }
@@ -490,6 +509,11 @@ class OfflineTtsController(context: Context) {
         const val NO_OFFLINE_VOICE =
             "No offline voice matches this language. Install one in Android Settings → Text-to-speech."
         const val READ_FAILED = "The on-device voice could not read this reply aloud."
+        const val RELEASE_PENDING =
+            "The on-device voice is still finishing its last sentence. Try again in a moment."
+
+        /** Extra wait for a deferred close before a new engine may start. */
+        const val RELEASE_GRACE_MS = 1_500L
         val PAUSE_POLL_MS = 50.milliseconds
     }
 }
