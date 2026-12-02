@@ -146,8 +146,14 @@ resets instead of guessing from tokens/sec.
   classpath, searched on google, Maven Central and plugins.gradle.org. Qodana #65 passed
   on the repair branch with the same build files, so this is a transient
   repository/network failure in the scan container. No CI configuration was changed.
-- `8a6c169` (final implementation SHA): Static analysis #62, Qodana #67 and APK #179
-  dispatched together. Results are reported in the handoff below.
+- `8a6c169` (final implementation SHA): Static analysis #62 (46875350836) **success** —
+  Detekt and Android Lint both passed; Qodana #67 (46875351304) **success** — the #66
+  dependency failure did not reproduce; APK #179 (46875351145) **success** — release APK
+  built, `Verify JNI exports match Kotlin declarations` passed, the 16 KiB ELF-page
+  verification passed and the release artifact was uploaded. Also APK #178
+  (46873203456, `5fc6474`, the offload-ladder commit) succeeded earlier on the same
+  branch. The branch tip after these gates is `b6497dc`, which changes this document
+  only; the implementation SHA remains `8a6c169`.
 
 ## Device verification matrix
 
