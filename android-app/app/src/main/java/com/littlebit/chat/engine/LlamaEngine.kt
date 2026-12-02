@@ -122,6 +122,13 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
     }
 
     /**
+     * Effective backend, requested/effective GPU layers, quantization and the
+     * Vulkan fallback reason for the offline diagnostics. Empty when no model
+     * is loaded. Never contains a model path or prompt text.
+     */
+    fun backendDetail(): String = if (handle == 0L) "" else LlamaJni.nativeBackendDetail(handle)
+
+    /**
      * Allocates a second context on the same weights for benchmarking.
      *
      * The child engine is constructed (and therefore loads the library) on the

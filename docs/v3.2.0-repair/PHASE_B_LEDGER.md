@@ -70,10 +70,23 @@ not exist.
   ordinary `load(tn, ne, flags)` whenever the model lacks the LittleBit key or the
   tensor is not a projection weight; the graph override only fires for a registered
   LittleBit weight. Q2_K/IQ2/Q3/Q4/Q5/Q6/Q8 keep their own upstream kernels.
-- **Measurement risk, not a defect**: Vulkan MMQ selection for Q1_0 uses `tc_mmq`
-  (32-element tile description) while the Q1_0 block is 128 elements; upstream registers
-  dedicated dmmv/dequant shaders, so prefill throughput on Q1_0 deserves a matched
-  benchmark before any change. No speculative kernel change made.
+- **Backend coverage per format** (upstream `ggml-vulkan.cpp` `supports_op`): Vulkan lists
+  Q1_0, Q2_0, Q4_0/1, Q5_0/1, Q8_0, Q2_K–Q6_K, IQ1_S/M, IQ2_XXS/XS/S, IQ3_XXS/S,
+  IQ4_XS/NL; CPU has NEON dot kernels for the K/IQ block formats and generic fallbacks
+  elsewhere. `GGML_CPU_KLEIDIAI=ON` is compiled, but which kernel actually ran is a
+  runtime property: the new `cpu_caps` stage records NEON/dotprod/i8mm/SVE, and
+  `BACKEND_EFFECTIVE` records the chosen Vulkan/CPU backend, layer counts and ftype.
+- **Automatic detection stays authoritative**: the engine never selects a kernel or
+  repack from a user setting; it reports `llama_model_ftype` and the backend actually
+  opened. Future quantization preferences can key off this report without touching
+  tensor loading.
+- **Q1_0 MMQ tile concern resolved at source level**: `vulkan-shaders/types.glsl` defines
+  `QUANT_K_Q1_0 128`, `QUANT_R_Q1_0 1` and maps `QUANT_K`/`QUANT_R` per `DATA_A_*` variant;
+  `mul_mmq.comp` builds its tile descriptor from those macros, not from a fixed 32-element
+  block. `ggml_vk_mul_mat` routes prefill (ne11 > `mul_mat_vec_max_cols`) to
+  `ggml_vk_mul_mat_q_f16`, which includes Q1_0 in `non_lut_quant_types`. There is therefore
+  no block-size mismatch to fix; only matched Q1_0 prefill throughput still needs a device
+  measurement. No kernel change made.
 
 ## Phase C — implemented
 
@@ -83,6 +96,24 @@ not exist.
    of dropping to CPU/KleidiAI (~1 tok/s on 8B Q4). Every Vulkan attempt still uses the
    Mali F16 KV cache, disabled flash attention and 32-token ubatch. The working full-offload
    path is unchanged, and a new `ctx_init_attempt` stage records which attempt won.
+2. **Duplicate prompt tokenization removed** (`NativeEngine::prompt_cache_text/_tokens`):
+   `ChatViewModel` calls `engine.promptSize(prompt)` to budget the output and then
+   `generate()` with the byte-identical string; both used to walk the prompt through
+   `llama_tokenize`. `nativePromptSize` now keeps the token ids and `nativeGenerate`
+   reuses them when the string matches exactly (same `add_special=false,
+   parse_special=true` flags), recording `prompt_tokenize_reused`. Any different prompt,
+   a fresh engine or a benchmark context simply tokenizes as before, so the output budget
+   and the prompt itself are unchanged. Saves one full tokenizer pass per turn
+   (O(prompt) CPU work) and 4 bytes/token of retained heap on a single engine.
+3. **Effective-backend diagnostics** (`nativeBackendDetail` + `BACKEND_EFFECTIVE`):
+   one app-private line per load with `backend=vulkan|cpu`, effective/requested layers,
+   `ftype`, KV type and, for a CPU result after a Vulkan request, the reason
+   (`vulkan_init_failed` or `no_vulkan_device`). A `cpu_caps` stage records
+   NEON/dotprod/i8mm/SVE availability. No API change to `nativeMetrics`, no prompt or
+   path text, and the value is recorded only through `Diagnostics.record` at load.
+4. **KV reuse visibility**: every generate records
+   `prompt_reuse cached=<n_past> lcp=<shared prefix> prompt=<tokens>`, so a slow turn can
+   be distinguished from an unnecessary context reset without a debug build.
 
 ### Rejected or deferred (no evidence)
 
@@ -90,12 +121,16 @@ not exist.
 - Porting a server-style multi-sequence prefix cache (MLC) — single-user engine.
 - GPU vision projector (ChatterUI) — competes with the LLM on the same Mali GPU.
 - Q1_0 kernel/repack changes — needs matched prefill measurements first.
-- Dropping the Kotlin `promptSize` pre-tokenization — output budgeting depends on it and
-  the measured cost is a few milliseconds per turn; not worth the behavioural risk.
+- Dropping the Kotlin `promptSize` pre-tokenization — output budgeting depends on it.
+  Instead the native tokenizer result is cached for the identical string (item 2), which
+  removes the duplicate work without changing the budget or the API.
 
 ## Device evidence status
 
 No device or emulator exists in this workspace. The 4.6–5.1 vs 1.1–1.3 tok/s reports
 remain uncontrolled (quantization, thermal state, background load). `ctx_init` /
-`ctx_init_attempt` now name the effective layer count, ubatch, threads and Mali flag so a
-single device log can confirm whether the slow run was CPU fallback.
+`ctx_init_attempt` name the effective layer count, ubatch, threads and Mali flag;
+`BACKEND_EFFECTIVE` names the backend, ftype, KV type and fallback reason; `cpu_caps`
+names the ARM64 features actually present; `prompt_reuse` names the KV prefix reuse. A
+single device log can now separate CPU fallback, quantization/kernel choice and context
+resets instead of guessing from tokens/sec.

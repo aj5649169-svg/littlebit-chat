@@ -2116,6 +2116,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (vulkanLoad) VulkanCrashGuard.clear(getApplication<Application>().filesDir)
             }
             cacheSession = null
+            Diagnostics.record("model", "BACKEND_EFFECTIVE", engine.backendDetail())
             attachProjector(source)
             if (gpuLayers > 0 && info.gpuLayers == 0) {
                 ui { chatError = "Vulkan unavailable for this load. Using CPU · KleidiAI." }

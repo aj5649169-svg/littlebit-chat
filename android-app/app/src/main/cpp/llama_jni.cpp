@@ -23,6 +23,7 @@ static const std::string kThinkClose = std::string(1, char(60)) + "/think" + cha
 #include <cstdio>
 #include <cstdarg>
 #include <ggml-backend.h>
+#include <ggml-cpu.h>
 #include <gguf.h>
 
 #include <algorithm>
@@ -90,6 +91,16 @@ struct NativeEngine {
     // Optional libmtmd projector (mmproj GGUF). Owned by this engine and freed
     // in nativeUnload before the text model. nullptr for text-only models.
     mtmd_context *      mtmd   = nullptr;
+    // Requested/effective backend, resolved once while loading. Exposed to the
+    // offline diagnostics so a slow turn can be tied to a CPU fallback.
+    int                 requested_layers = 0;
+    bool                vulkan_attempt_failed = false;
+    std::string         backend_detail;
+    // ChatViewModel sizes the output budget with nativePromptSize immediately
+    // before nativeGenerate using the identical string. Keep that tokenization
+    // so the turn does not walk the whole prompt through the tokenizer twice.
+    std::string              prompt_cache_text;
+    std::vector<llama_token> prompt_cache_tokens;
 };
 
 // One small app-private breadcrumb per phase. No model paths, prompts or reply text.
@@ -1166,6 +1177,10 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeLoadModel(
         if (mali_vulkan) {
             LOGE("ARM Mali/Immortalis Vulkan detected; using F16 KV cache, disabled flash attention and a 32-token ubatch");
         }
+        engine->requested_layers = requested_gpu_layers;
+        recordStage("cpu_caps neon=%d dotprod=%d i8mm=%d sve=%d",
+                    ggml_cpu_has_neon(), ggml_cpu_has_dotprod(),
+                    ggml_cpu_has_matmul_int8(), ggml_cpu_has_sve());
 
         // Full offload is the fast path. When the driver rejects it, usually
         // because an 8B model does not fit the Vulkan allocation, retry with
@@ -1264,6 +1279,20 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeLoadModel(
                     }
                     clearHistory(engine.get());
                 }
+                {
+                    const char * ftype = llama_ftype_name(llama_model_ftype(engine->model));
+                    std::string detail = "backend=";
+                    detail += layers > 0 ? "vulkan" : "cpu";
+                    detail += " effective=" + std::to_string(layers);
+                    detail += " requested=" + std::to_string(requested_gpu_layers);
+                    detail += " ftype=" + std::string(ftype ? ftype : "unknown");
+                    detail += " kv=" + std::string(cparams.type_k == GGML_TYPE_Q8_0 ? "q8_0" : "f16");
+                    if (layers == 0 && requested_gpu_layers > 0) {
+                        detail += engine->vulkan_attempt_failed
+                            ? " reason=vulkan_init_failed" : " reason=no_vulkan_device";
+                    }
+                    engine->backend_detail = std::move(detail);
+                }
                 loaded = true;
                 break;
             } catch (const std::exception & e) {
@@ -1271,6 +1300,7 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeLoadModel(
             } catch (...) {
                 last_error = "unknown exception while initializing model/backend";
             }
+            if (layers > 0) engine->vulkan_attempt_failed = true;
 
             if (engine->ctx != nullptr) {
                 llama_free(engine->ctx);
@@ -1321,6 +1351,13 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_littlebit_chat_engine_LlamaJni_nativeModelGpuLayers(JNIEnv *, jobject, jlong handle) {
     auto * e = reinterpret_cast<NativeEngine *>(handle);
     return e != nullptr ? e->gpu_layers : 0;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_littlebit_chat_engine_LlamaJni_nativeBackendDetail(JNIEnv * env, jobject, jlong handle) {
+    auto * e = reinterpret_cast<NativeEngine *>(handle);
+    if (e == nullptr) return nullptr;
+    return utf8ToJString(env, e->backend_detail);
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -1488,23 +1525,31 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeGenerate(
 
         // Tokenize the fully-templated prompt (special tokens parsed, BOS left to the template).
         if (prompt.size() > static_cast<size_t>(INT32_MAX - 8)) throw std::runtime_error("template_apply: prompt too large");
-        std::vector<llama_token> prompt_tokens(prompt.size() + 8);
-        int n_prompt = llama_tokenize(e->vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
-                                      prompt_tokens.data(), static_cast<int32_t>(prompt_tokens.size()),
-                                      false, true);
-        if (n_prompt < 0) {
-            if (n_prompt == INT32_MIN) throw std::runtime_error("template_apply: token count overflow");
-            prompt_tokens.resize(static_cast<size_t>(-n_prompt));
+        std::vector<llama_token> prompt_tokens;
+        int n_prompt = 0;
+        if (prompt == e->prompt_cache_text && !e->prompt_cache_tokens.empty()) {
+            prompt_tokens = e->prompt_cache_tokens;
+            n_prompt = static_cast<int>(prompt_tokens.size());
+            recordStage("prompt_tokenize_reused tokens=%d", n_prompt);
+        } else {
+            prompt_tokens.assign(prompt.size() + 8, 0);
             n_prompt = llama_tokenize(e->vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
                                       prompt_tokens.data(), static_cast<int32_t>(prompt_tokens.size()),
                                       false, true);
+            if (n_prompt < 0) {
+                if (n_prompt == INT32_MIN) throw std::runtime_error("template_apply: token count overflow");
+                prompt_tokens.resize(static_cast<size_t>(-n_prompt));
+                n_prompt = llama_tokenize(e->vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
+                                          prompt_tokens.data(), static_cast<int32_t>(prompt_tokens.size()),
+                                          false, true);
+            }
+            if (n_prompt <= 0) {
+                callOnError(env, cb, "failed to tokenize prompt");
+                env->DeleteGlobalRef(cb);
+                return -1;
+            }
+            prompt_tokens.resize(static_cast<size_t>(n_prompt));
         }
-        if (n_prompt <= 0) {
-            callOnError(env, cb, "failed to tokenize prompt");
-            env->DeleteGlobalRef(cb);
-            return -1;
-        }
-        prompt_tokens.resize(static_cast<size_t>(n_prompt));
         if (n_prompt > n_ctx - 4) {
             callOnError(env, cb, "prompt is too long for the configured context size");
             env->DeleteGlobalRef(cb);
@@ -1529,6 +1574,7 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeGenerate(
         while (lcp < n_prompt - 1 && lcp < e->n_past &&
                e->cached_tokens[lcp] == prompt_tokens[lcp]) ++lcp;
         if (n_prompt > 0) lcp = std::min(lcp, n_prompt - 1);
+        const int cached_before = e->n_past;
         auto mem = llama_get_memory(e->ctx);
         if ((lcp == 0 && e->n_past > 0) || (lcp < e->n_past && (llama_memory_seq_pos_min(mem, 0) > 0 ||
                 !llama_memory_seq_rm(mem, 0, lcp, -1)))) {
@@ -1537,6 +1583,7 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeGenerate(
         }
         e->cached_tokens.resize(lcp);
         e->n_past = lcp;
+        recordStage("prompt_reuse cached=%d lcp=%d prompt=%d", cached_before, lcp, n_prompt);
         const auto prefill_start = std::chrono::steady_clock::now();
         recordStage("prefill_decode arch=%s layers=%d ctx=%d batch=%d ubatch=%d", e->arch.c_str(), e->gpu_layers, n_ctx, logical_batch, n_batch);
         e->in_prefill.store(true);
@@ -2109,7 +2156,20 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_littlebit_chat_engine_LlamaJni_nativePromptSize(JNIEnv * env, jobject, jlong handle, jstring prompt) {
     auto * e = reinterpret_cast<NativeEngine *>(handle);
     const auto text = toStdString(env, prompt);
-    return -llama_tokenize(e->vocab, text.data(), text.size(), nullptr, 0, false, true);
+    std::vector<llama_token> tokens(text.size() + 8);
+    int n = llama_tokenize(e->vocab, text.data(), static_cast<int32_t>(text.size()),
+                           tokens.data(), static_cast<int32_t>(tokens.size()), false, true);
+    if (n < 0) {
+        if (n == INT32_MIN) return n;
+        tokens.resize(static_cast<size_t>(-n));
+        n = llama_tokenize(e->vocab, text.data(), static_cast<int32_t>(text.size()),
+                           tokens.data(), static_cast<int32_t>(tokens.size()), false, true);
+    }
+    if (n < 0) return n;
+    tokens.resize(static_cast<size_t>(n));
+    e->prompt_cache_text = text;
+    e->prompt_cache_tokens = std::move(tokens);
+    return n;
 }
 
 extern "C" JNIEXPORT jint JNICALL
