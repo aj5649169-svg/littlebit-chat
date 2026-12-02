@@ -1,5 +1,6 @@
 #include "mnn_engine.h"
 
+#include "mnn_cpu_sd_ops.h"
 #include "mnn_tokenizer.h"
 #include "mnn_forward.h"
 #include "mnn_diagnostics.h"
@@ -275,6 +276,12 @@ std::shared_ptr<MX::Executor::RuntimeManager> makeRuntime(
     auto executor = MX::ExecutorScope::Current();
     if (executor) {
         executor->lazyEval = false;
+    }
+    // MNN's own OpenCL diagnostics explain why the runtime was rejected
+    // (dlopen failure, no GPU device, context/queue creation). Capture them so
+    // the device log names the cause instead of only our summary line.
+    clearMnnDiagnostics();
+    if (executor) {
         executor->setGlobalExecutorConfig(config.type, backendConfig, config.numThread);
     }
     // setGlobalExecutorConfig can silently fall back to CPU. Do not create a
@@ -282,7 +289,13 @@ std::shared_ptr<MX::Executor::RuntimeManager> makeRuntime(
     const auto runtimes = MX::Executor::getRuntime();
     const auto selected = runtimes.first.find(config.type);
     if (selected == runtimes.first.end() || !selected->second) {
-        throw std::runtime_error(gpu ? "OpenCL runtime initialization failed." : "CPU runtime initialization failed.");
+        std::ostringstream message;
+        message << (gpu ? "OpenCL runtime initialization failed." : "CPU runtime initialization failed.");
+        const std::string detail = mnnDiagnostics();
+        if (!detail.empty()) message << " native=" << detail;
+        message << " availableBackends=";
+        for (const auto& runtime : runtimes.first) message << int(runtime.first) << ',';
+        throw std::runtime_error(message.str());
     }
     auto runtime = std::shared_ptr<MX::Executor::RuntimeManager>(
         MX::Executor::RuntimeManager::createRuntimeManager(config));
@@ -367,6 +380,10 @@ bool MnnEngine::generate(
         const auto executor = MX::Executor::newExecutor(MNN_FORWARD_CPU, executorConfig, std::max(1, threads));
         if (!executor) throw std::runtime_error("MNN could not create an executor.");
         MX::ExecutorScope executorScope(executor);
+        // GroupNorm/SplitGeLU are OpenCL-only in MNN 3.6.2. Register the CPU
+        // ports before any module creates a session, so the CPU retry of this
+        // OpenCL bundle does not fail at execution creation.
+        registerCpuSdOps();
         stage = "runtime";
 
         auto runtime = makeRuntime(request.useGpu, threads, dir + "/.mnncache", backend);

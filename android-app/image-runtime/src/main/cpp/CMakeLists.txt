@@ -44,9 +44,17 @@ endif()
 # safe to build it as a subdirectory of this project.
 add_subdirectory("${MNN_ROOT}" mnn EXCLUDE_FROM_ALL)
 
+# MNN 3.6.2 ships the transformer-fused GroupNorm and SplitGeLU executions only
+# for OpenCL/CUDA. The `-opencl` SD 1.5 bundle contains those ops, so a CPU
+# retry needs CPU executions. The source lives here (not in third_party/) and
+# is compiled into the pinned MNN static target; upstream semantics are ported
+# from source/backend/opencl/execution/cl/{groupnorm_buf,splitgelu_buf}.cl.
+target_sources(MNN PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/mnn_cpu_sd_ops.cpp")
+
 add_library(sd_jni SHARED
     sd_jni.cpp
     mnn_engine.cpp
+    mnn_cpu_sd_ops.h
     mnn_diagnostics.cpp
     mnn_tokenizer.cpp)
 target_compile_features(sd_jni PRIVATE cxx_std_17)

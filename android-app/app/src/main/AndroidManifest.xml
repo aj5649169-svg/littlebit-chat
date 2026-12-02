@@ -39,6 +39,18 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.LittleBitChat">
 
+        <!--
+          MNN's OpenCL backend loads the vendor OpenCL runtime with dlopen().
+          Apps targeting Android 12+ cannot dlopen non-NDK vendor libraries
+          unless they are declared here; without this, Image Studio's OpenCL
+          attempt fails at runtime initialization and only the CPU fallback
+          runs. required=false keeps the app installable on devices without an
+          OpenCL driver (and the app still checks the capability at runtime).
+        -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libGLES_mali.so" android:required="false" />
+        <uses-native-library android:name="libmali.so" android:required="false" />
+
         <service android:name=".InferenceForegroundService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-initiated offline GGUF model loading and text inference with a notification stop action" />
