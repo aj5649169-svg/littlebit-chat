@@ -1,21 +1,225 @@
-MIT License
+# LittleBit Chat Noncommercial Source-Available License
 
-Copyright (c) 2026 GeniusDevam
+**Version 1.0 — effective 2 December 2026**
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Copyright (c) 2026 GeniusDevam. All rights reserved.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+This is a source-available license. It is **not** an open-source license: it
+permits personal and other noncommercial use and community contributions, but
+it does not permit commercial use or app-store redistribution.
+
+## 1. Definitions
+
+**1.1 "Licensor"** means the copyright holder of the Software, currently
+GeniusDevam.
+
+**1.2 "Software"** means the source code, build scripts, documentation and
+original assets in this repository, excluding Third-Party Components and Model
+Files.
+
+**1.3 "Third-Party Components"** means libraries, headers, submodules and other
+material identified in `docs/licensing/THIRD_PARTY_NOTICES.md` or carrying
+their own license notice.
+
+**1.4 "Model Files"** means model weights, projectors, bundles and similar
+artifacts that a user downloads or imports separately. Model Files are not part
+of the Software and remain governed by their publishers' licenses.
+
+**1.5 "Modified Version"** means any copy of the Software in which files are
+added, removed, edited or combined with other material.
+
+**1.6 "Noncommercial"** means not primarily intended for or directed toward
+commercial advantage or monetary compensation. Personal projects, study,
+hobby use, and noncommercial research are Noncommercial. Use by or for a
+for-profit entity in its business, or any use that generates revenue, is not
+Noncommercial.
+
+**1.7 "Commercial Use"** means any use that is not Noncommercial. It includes,
+without limitation: selling or licensing the Software or a Modified Version;
+paid downloads, subscriptions, in-app purchases or paid support; advertising-
+supported distribution; bundling with paid hardware, services or support; and
+use as a material part of a commercial product or hosted service.
+
+**1.8 "App Store"** means any application marketplace or distribution service,
+including Google Play, Amazon Appstore, Samsung Galaxy Store, Huawei AppGallery
+and similar services.
+
+**1.9 "Contribution"** means code, documentation, tests, assets or other
+material that you intentionally submit to the Licensor for inclusion in the
+Software.
+
+## 2. Scope and relationship to earlier releases
+
+**2.1** This license applies only to versions that the Licensor distributes
+under it on or after the effective date. It is not retroactive.
+
+**2.2** Copies of releases published before 2 December 2026 were distributed
+under the MIT License. Those grants remain in effect for those copies and
+cannot be revoked retroactively. The exact MIT text is preserved in
+`licenses/MIT-historical.txt`.
+
+**2.3** This is a source-available license, not an open-source license. Because
+Commercial Use and App Store distribution are prohibited, it does not meet the
+Open Source Initiative definition.
+
+## 3. Grant for noncommercial use
+
+Subject to this license, the Licensor grants you a worldwide, royalty-free,
+non-exclusive, non-transferable and revocable license to:
+
+1. **use and run** the Software for Noncommercial purposes;
+2. **study and inspect** the source code and documentation;
+3. **modify** the Software for Noncommercial purposes;
+4. **reproduce and redistribute** the source code, with this license and all
+   notices, for Noncommercial purposes; and
+5. **build and share unmodified APKs** for Noncommercial purposes, with
+   attribution and all notices, provided no fee is charged, the build is not
+   published through an App Store, and it is not presented as an official
+   release unless it is one.
+
+You may distribute a Modified Version only in source form, under this license,
+with a prominent statement that the version was modified, the date of
+modification, and a complete copy of the corresponding source. You may not
+distribute a Modified Version as an APK or other installable application.
+
+The Licensor retains all rights not expressly granted, including the right to
+distribute the Software through any channel.
+
+## 4. Conditions
+
+You must:
+
+1. retain this license, copyright notices, attribution notices and
+   `docs/licensing/THIRD_PARTY_NOTICES.md` in all copies and substantial
+   portions;
+2. not remove, obscure or alter any copyright, license, trademark or
+   attribution notice;
+3. not use the Licensor's names, logos, icons or application identity in a way
+   that suggests endorsement or official status; and
+4. comply with all Third-Party Component licenses, which continue to govern
+   those components.
+
+## 5. Commercial use
+
+**5.1** Commercial Use is not permitted under this license.
+
+**5.2** The Licensor does not offer a commercial license, a dual license, or a
+commercial application process for this version. No commercial rights are
+granted by implication, estoppel or otherwise.
+
+**5.3** Prohibited Commercial Use includes: selling the Software or a Modified
+Version; charging for downloads, updates, support or access; monetizing through
+advertising, in-app purchases or subscriptions; distributing a rebranded or
+white-labelled build for a commercial entity; and including the Software in a
+paid product or service.
+
+**5.4** The Licensor may use, license and distribute the Software itself on any
+terms for future versions. A future version may carry different terms; this
+version remains governed by this license.
+
+## 6. App store distribution
+
+**6.1** You may not publish, upload or distribute the Software or a Modified
+Version, or any rebranded APK derived from it, through an App Store.
+
+**6.2** This restriction does not prohibit personal sideloading, private
+Noncommercial sharing of an unmodified build, or distribution of source code as
+permitted by Section 3. Official releases are published only by the Licensor.
+
+## 7. Contributions
+
+**7.1** By submitting a Contribution for inclusion in the Software, you grant
+the Licensor a perpetual, worldwide, non-exclusive, royalty-free, irrevocable,
+sublicensable and transferable license to use, reproduce, modify, distribute,
+publicly display, make available and sublicense the Contribution as part of the
+Software under this license or a later version of it.
+
+**7.2** You represent that you have the legal right to grant that license and
+that the Contribution does not knowingly infringe another party's rights. You
+retain copyright in your Contribution.
+
+**7.3** Contributions submitted before this license took effect remain subject
+to the terms under which they were submitted. This license applies to the
+combined work only to the extent those terms permit.
+
+**7.4** The Licensor is not obligated to accept or use a Contribution. Signing
+off a commit with `Signed-off-by` confirms your representation in Section 7.2.
+
+## 8. Third-Party Components and Model Files
+
+**8.1** Third-Party Components are not licensed under this document. Their own
+licenses control, and nothing here restricts rights granted by those licenses.
+
+**8.2** Model Files are not distributed with the Software. Their publishers'
+licenses control download, use, redistribution and commercial deployment.
+
+**8.3** If this license conflicts with a Third-Party Component license for that
+component, the Third-Party Component license controls for that component.
+
+## 9. Trademarks
+
+This license grants no right to use the "LittleBit Chat" name, logo, icon,
+package identity or other trademarks except for factual, nominative
+attribution. Forks and Modified Versions must use a different name and visual
+identity.
+
+## 10. Termination
+
+**10.1** This license terminates automatically if you breach it.
+
+**10.2** For a breach other than Commercial Use or App Store distribution, the
+termination is suspended if you cure the breach within 30 days after receiving
+written notice and thereafter comply.
+
+**10.3** A Commercial Use breach or an App Store breach is not curable and
+terminates the license immediately.
+
+**10.4** On termination you must stop using and distributing the Software and
+destroy or remove copies you control, except that you may retain one archival
+copy for legal compliance. Sections 2.2, 7, 8, 9, 11, 12 and 13 survive
+termination.
+
+## 11. Disclaimer of warranty
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+IMPLIED, INCLUDING WITHOUT LIMITATION ANY WARRANTY OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE, TITLE OR NON-INFRINGEMENT. YOU BEAR THE ENTIRE RISK
+OF USING THE SOFTWARE. MODEL OUTPUTS MAY BE INACCURATE, AND ON-DEVICE
+PERFORMANCE VARIES BY HARDWARE.
+
+## 12. Limitation of liability
+
+TO THE MAXIMUM EXTENT PERMITTED BY LAW, THE LICENSOR IS NOT LIABLE FOR ANY
+INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL OR PUNITIVE DAMAGES, OR FOR LOSS
+OF DATA, PROFITS, REVENUE OR GOODWILL, ARISING FROM OR RELATED TO THE SOFTWARE,
+EVEN IF ADVISED OF THE POSSIBILITY. THE LICENSOR'S TOTAL AGGREGATE LIABILITY
+WILL NOT EXCEED THE AMOUNT YOU PAID FOR THE SOFTWARE, WHICH FOR A FREE COPY IS
+ZERO.
+
+Some jurisdictions do not allow certain exclusions or limitations. In those
+jurisdictions, the exclusions and limitations apply to the greatest extent
+permitted.
+
+## 13. General
+
+**13.1** This document is the entire agreement about the Software and supersedes
+prior discussions on the same subject. It does not supersede the MIT License
+for releases distributed under MIT.
+
+**13.2** If a provision is unenforceable, it is modified to the minimum extent
+needed to make it enforceable, and the remaining provisions stay in effect.
+
+**13.3** Failure to enforce a provision is not a waiver.
+
+**13.4** You may not assign this license without the Licensor's written
+consent. The Licensor may assign it with the Software.
+
+**13.5** This license is governed by the laws applicable at the Licensor's
+principal place of business, without regard to conflict-of-law rules, and the
+courts at that place have exclusive jurisdiction.
+
+**13.6** There are no third-party beneficiaries.
+
+**13.7** A later version of this license applies only to releases that carry
+it. It does not replace the terms of this version for copies already
+distributed under this version.

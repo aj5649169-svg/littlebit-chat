@@ -68,29 +68,40 @@ changing behavior. APK size after the change is recorded in section 5.
 
 ## 4. Licensing transition
 
-- [x] Current `LICENSE` remains MIT; it was not edited.
-- [x] `LICENSE-PROPOSED.md` — draft source-available license: free personal use, study,
-      modification and community contributions; written permission required for
-      commercial use, monetized clones, rebranded store APKs; prior MIT releases stay
-      MIT. Clearly marked **not effective** and pending owner/legal review.
-- [x] `docs/licensing/THIRD_PARTY_NOTICES.md` — component/model license audit,
-      redistribution obligations, contributor ownership audit and limitations.
-- [x] README licensing section links both documents and does not claim adoption.
-- [ ] Final license adoption requires the owner: governing law/venue, legal review,
-      ownership confirmation for agent-authored commits, and a CLA/DCO decision for
-      future external contributors. This is intentionally not finalized.
+- [x] Owner approved the noncommercial transition on 2 December 2026, subject to the
+      completed ownership and dependency audit.
+- [x] `LICENSE` replaced with the effective **LittleBit Chat Noncommercial
+      Source-Available License v1.0**. Personal/noncommercial use, study, modification
+      and community contributions are permitted; commercial use, monetized clones and
+      app-store distribution of rebranded or modified APKs are prohibited.
+- [x] No commercial license, dual license or commercial application process is offered
+      for this version.
+- [x] Historical MIT text preserved verbatim in `licenses/MIT-historical.txt`; releases
+      published before 2 December 2026 remain under MIT.
+- [x] `LICENSE-PROPOSED.md` removed after adoption; its history remains in git.
+- [x] `docs/licensing/THIRD_PARTY_NOTICES.md` records component/model licenses,
+      redistribution obligations, contributor ownership and limitations.
+- [x] README licensing section describes the effective license and the historical MIT
+      grant.
+- [ ] External-contributor CLA/DCO remains an operational decision for future pull
+      requests; the inbound contribution grant is already in `LICENSE` section 7.
 
 ## 5. Verification after changes
 
-- [ ] `git diff --check`, protected-path review and JNI parity re-check.
-- [ ] Static Analysis, Qodana and Android APK dispatched concurrently on the new SHA.
-- [ ] Record final run IDs, conclusions and post-change APK artifact size.
+- [x] `git diff --check`, protected-path review and JNI parity re-check on the
+      documentation/cleanup commit (`72a0a86`).
+- [ ] Static Analysis, Qodana and Android APK dispatched concurrently on the final
+      license SHA after the previous in-flight runs finish.
+- [ ] Final run IDs, conclusions and post-change APK artifact size are recorded in the
+      completion report; the branch tip stays at the tested SHA.
 
 ## 6. Limitations
 
 - No Android device or emulator is available in this workspace. Runtime speech,
   Vision, image generation, Vulkan fallback and gallery save remain device-unverified
   here; CI proves compilation, unit tests and packaging contracts only.
-- The MNN and llama.cpp submodules are not checked out locally, so the native license
-  audit relies on pinned upstream metadata rather than a file-by-file scan.
-- The license draft is an engineering proposal, not a reviewed legal agreement.
+- The MNN submodule is not checked out locally, so its license audit relies on the
+  pinned upstream metadata; llama.cpp was checked against the pinned upstream tree. The
+  native audit is still not a file-by-file legal review.
+- The license was adopted by the owner without independent legal review. It is an
+  engineering/owner decision, not legal advice.

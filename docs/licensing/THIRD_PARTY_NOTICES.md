@@ -63,7 +63,9 @@ license they download.
 4. Do not remove copyright, attribution or license files from the APK or its
    accompanying distribution archive.
 5. Keep the source-available license and this notice with source distributions.
-6. Model files downloaded by the user are not redistributed by the project; if that
+6. Preserve `licenses/MIT-historical.txt`; it records the MIT terms that continue to
+   apply to releases published before 2 December 2026.
+7. Model files downloaded by the user are not redistributed by the project; if that
    ever changes, the model licenses must be audited separately.
 
 ## 5. Contributor ownership audit
@@ -95,9 +97,12 @@ Findings:
   should confirm that agent-authored commits are covered by the intended ownership and
   contribution terms.
 - There is no `CLA`, `CONTRIBUTING`, `DCO` or `AUTHORS` file in the repository.
-- Git history alone does not establish copyright ownership. Before accepting external
-  pull requests under the proposed license, adopt a signed CLA or a DCO plus the
-  inbound contribution grant in `LICENSE-PROPOSED.md` section 7.
+- Git history alone does not establish copyright ownership. The owner approved this
+  noncommercial license on 2 December 2026 based on this audit. Before accepting
+  external pull requests, use a signed CLA or a DCO plus the inbound contribution
+  grant in `LICENSE` section 7.
+- No commercial license, dual license or commercial application process is offered for
+  this version.
 
 ## 6. Audit limitations
 

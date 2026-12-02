@@ -123,9 +123,11 @@ Release variants require the signing environment variables `ANDROID_RELEASE_STOR
 
 ## License
 
-LittleBit Chat is currently distributed under the **MIT License** in [LICENSE](LICENSE). A draft **source-available** license is under review in [LICENSE-PROPOSED.md](LICENSE-PROPOSED.md); it is **not in effect** until the owner adopts it. Releases already published under MIT remain available under MIT, and their permissions cannot be revoked retroactively.
+LittleBit Chat is source-available under the **LittleBit Chat Noncommercial Source-Available License** in [LICENSE](LICENSE). It permits personal and other noncommercial use, source study, personal modification and community contributions. Commercial use, monetized clones, and app-store distribution of rebranded or modified APKs are not permitted. No commercial or dual license is offered for this version.
 
-Third-party components, model licences and redistribution obligations are listed in [docs/licensing/THIRD_PARTY_NOTICES.md](docs/licensing/THIRD_PARTY_NOTICES.md). The proposed license does not override any upstream license.
+Releases published before 2 December 2026 were distributed under the MIT License. Those grants remain in effect for those copies; the exact text is preserved in [licenses/MIT-historical.txt](licenses/MIT-historical.txt).
+
+Third-party components, model licenses and redistribution obligations are listed in [docs/licensing/THIRD_PARTY_NOTICES.md](docs/licensing/THIRD_PARTY_NOTICES.md). This license does not override any upstream license.
 
 ## Credits
 
