@@ -4,7 +4,7 @@
 > Bring your own `.gguf` models and generate text or images offline — zero accounts, zero tracking, zero cloud dependency.
 
 ![Android 9+ ARM64](https://img.shields.io/badge/Android_9%2B-ARM64-326149?style=for-the-badge)
-![llama.cpp + stable-diffusion.cpp](https://img.shields.io/badge/llama.cpp_%2B_stable--diffusion.cpp-On--Device-344861?style=for-the-badge)
+![llama.cpp + MNN](https://img.shields.io/badge/llama.cpp_%2B_MNN-On--Device-344861?style=for-the-badge)
 ![Offline Zero Network](https://img.shields.io/badge/Offline-Zero_Network_Permissions-2E7D32?style=for-the-badge)
 ![Obsidian-Amber UI](https://img.shields.io/badge/v1.4.0-Obsidian--Amber-F59E0B?style=for-the-badge)
 
@@ -46,9 +46,10 @@ All release APKs, per-version changelogs, and known error advisories live in **[
 - **Prefix & Disk KV-Cache Resume:** Multi-turn conversations keep live KV prefix state intact while persisting disk caches (`>= 1,024` tokens) keyed by the assembled prompt SHA-256 hash.
 - **Full 22-Slot Sampler Suite & Chat Templates:** Tune temperature, top-k, top-p, min-p, DRY, XTC, Top-N-Sigma, Typical-p, DynaTemp, Mirostat v2 (with mutual exclusions), full uint32 seeds (`0xFFFFFFFF` supported), built-in/custom chat templates, and configurable stop strings.
 
-### 3. On-Device Image Studio (`stable-diffusion.cpp`)
-- **Multiple Pipelines:** Segmented controls for **SD 1.5 / Turbo** and **Qwen Image**, plus photo + freehand mask **inpainting** with lag-free drawing.
-- **Background Continuity & Guards:** Real-time TAESD preview toggle, monotonic phase-aware progress (`Preparing…` → steps → `Decoding VAE…`), persistent `StudioState` across back-navigation, safe cancellation, and `ImageModelGuard` validation before generation starts.
+### 3. On-Device Image Studio (Alibaba MNN)
+- **In-process MNN 3.6.2 engine:** CLIP text conditioning, UNet classifier-free guidance sampling and VAE decoding run on-device, with an OpenCL GPU path and an automatic CPU retry.
+- **Bring your own bundle:** import an MNN Stable Diffusion 1.5 bundle as a ZIP or SAF folder. The copy is traversal-checked, size-limited and validated before use. Text-to-image works with the standard bundle; photo img2img/inpainting requires a bundle that also ships `vae_encoder.mnn`.
+- **Background Continuity & Guards:** monotonic phase-aware progress (`Preparing…` → steps → `Decoding VAE…`), persistent `StudioState` across back-navigation, cancellation checked between sampler steps, sequential weight staging so only one module is resident, and PNDM (standard) or LCM (turbo) scheduling.
 
 ### 4. Rich Roleplay, Memory & Storage Architecture
 - **SQLite WAL & Ghost-Draft Prevention:** Fast indexed `chats`, `messages`, `variants`, `sources`, and `lorebooks` tables with 50-message history pagination, swipe variants (`< 1 / N >`), inline message edit, resend, continue, fork, and `DraftChatPolicy` (empty `"New chat"` tabs stay transient and deleting chats never leaves ghost rows).
@@ -73,8 +74,8 @@ cd littlebit-chat
 bash scripts/apply-patches.sh
 ```
 
-GitHub Actions CI (`.github/workflows/build-android-apk.yml`) compiles native `llama.cpp` and `stable-diffusion.cpp` ARM64 libraries, runs dual-flavor pure-JVM unit tests (`offline` + `standard`), checks zero-network manifest compliance on Offline builds, verifies 16 KiB ELF alignment, and produces signed release APKs.
+GitHub Actions CI (`.github/workflows/build-android-apk.yml`) compiles native `llama.cpp` and `MNN 3.6.2` ARM64 libraries, runs dual-flavor pure-JVM unit tests (`offline` + `standard`), checks zero-network manifest compliance on Offline builds, verifies 16 KiB ELF alignment, and produces signed release APKs.
 
 ## Credits
 
-Built with [llama.cpp](https://github.com/ggml-org/llama.cpp), [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), and [Arm KleidiAI](https://github.com/ARM-software/kleidiai).
+Built with [llama.cpp](https://github.com/ggml-org/llama.cpp), [Alibaba MNN](https://github.com/alibaba/MNN) (Apache-2.0), and [Arm KleidiAI](https://github.com/ARM-software/kleidiai).

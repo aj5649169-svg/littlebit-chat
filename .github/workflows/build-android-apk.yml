@@ -46,8 +46,11 @@ jobs:
 
       - name: Checkout pinned inference engines
         run: |
-          git submodule update --init --depth 1 third_party/llama.cpp third_party/stable-diffusion.cpp
-          git -C third_party/stable-diffusion.cpp submodule update --init --depth 1 ggml
+          git submodule update --init --depth 1 third_party/llama.cpp
+          # MNN 3.6.2 (7e3c6fb5225d3ccf22807ee641332669df34650d) is fetched without
+          # a shallow limit so the pinned tag commit is always available.
+          git submodule update --init third_party/MNN
+          test -f third_party/MNN/CMakeLists.txt
 
       - name: Cache native objects with ccache
         uses: hendrikmuhs/ccache-action@v1.2

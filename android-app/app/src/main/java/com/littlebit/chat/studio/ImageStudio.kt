@@ -42,7 +42,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -56,14 +55,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -105,37 +102,59 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<Weight?>(null) }
-    var pendingSlot by remember { mutableIntStateOf(0) }
     var staging by remember { mutableStateOf(false) }
+    var folderStaging by remember { mutableStateOf(false) }
     var stageProgress by remember { mutableFloatStateOf(0f) }
-    var taesdError by remember { mutableStateOf("") }
 
     // Persisted studio state lives on the ViewModel so navigating back never
     // wipes the prompt or kills an active run.
     val st = vm.studioState
-    var qwen by remember { mutableStateOf(st.qwen) }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    fun publish(weight: Weight) {
+        st.bundle = weight
+        SdNative.setBackend(st.backendChoice)
+        error = ""
+    }
+
+    val zipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
-            val index = st.slot
-            catchingCancellation { withContext(Dispatchers.IO) { inspectWeight(resolver, uri) } }
+            catchingCancellation { withContext(Dispatchers.IO) { inspectBundleArchive(resolver, uri) } }
                 .onSuccess { weight ->
                     error = ""
                     val existing = withContext(Dispatchers.IO) {
-                        ImageModelStaging.findStaged(ImageModelStaging.directory(context), weight.name, weight.bytes)
+                        ImageModelStaging.findBundle(context, weight.name)
                     }
                     if (existing != null) {
-                        st.slots[index] = weight.copy(file = existing)
-                        if (index == 0 && weight.name.contains("turbo", true) && !qwen) {
-                            st.fastPreset = true
-                            st.steps = 4
-                        }
+                        publish(weight.copy(file = existing))
                     } else {
-                        pendingSlot = index
                         pending = weight
                     }
                 }
                 .onFailure { error = it.message.orEmpty() }
+        }
+    }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) scope.launch {
+            folderStaging = true
+            stageProgress = 0f
+            catchingCancellation {
+                withContext(Dispatchers.IO) {
+                    ImageModelStaging.stageTree(
+                        context = context,
+                        treeUri = uri,
+                        cancelled = { !folderStaging },
+                        onProgress = { copied, total ->
+                            stageProgress = if (total > 0) copied.toFloat() / total else 0f
+                        },
+                    )
+                }
+            }.onSuccess { dir ->
+                publish(Weight(uri, dir.name.removeSuffix(".bundle"), ImageBundleModel.totalBytes(dir), dir))
+            }.onFailure {
+                if (it !is CancellationException) error = it.message.orEmpty()
+            }
+            folderStaging = false
+            stageProgress = 0f
         }
     }
     val photoPick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -148,32 +167,6 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                     st.shape = align64((it.width * scale).toInt()) to align64((it.height * scale).toInt())
                 }
                 .onFailure { error = it.message.orEmpty() }
-        }
-    }
-    val taesdPick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            catchingCancellation {
-                withContext(Dispatchers.IO) {
-                    val name = resolver.query(
-                        uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null, null,
-                    )?.use { if (it.moveToFirst()) it.getString(0) else null }.orEmpty()
-                    val bytes = resolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
-                    // Validate the SafeTensors header, not the filename: a browser
-                    // download lands as `diffusion_pytorch_model (1).safetensors`.
-                    // Probe even when the provider cannot report a size: readHeader
-                    // tolerates fileSize <= 0 and keeps its own allocation cap.
-                    val header = runCatching {
-                        resolver.openInputStream(uri)?.use { TaesdModel.readHeader(it, bytes) }
-                    }.getOrNull()
-                    TaesdModel.validate(name, bytes, header, headerRead = true)
-                        ?.let { throw IllegalArgumentException(it) }
-                    ImageModelStaging.stage(context, uri, TaesdModel.FILE_NAME, bytes)
-                }
-            }.onSuccess { file ->
-                st.taesd = file
-                vm.settings.taesdEnabled = true
-                taesdError = ""
-            }.onFailure { taesdError = it.message.orEmpty() }
         }
     }
     val saveAs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
@@ -191,12 +184,12 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
         AlertDialog(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             onDismissRequest = { if (!staging) pending = null },
-            title = { Text("Stage this model?") },
+            title = { Text("Stage this MNN bundle?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${weight.name} · ${ImageModelStaging.formatBytes(weight.bytes)}")
                     Text(
-                        "stable-diffusion.cpp needs a real app-private path. The file is copied once into Image Studio storage and reused while the name and size still match.",
+                        "The ZIP is extracted into app-private storage and validated (text encoder, UNet, VAE decoder, CLIP vocab). Model files are never loaded from /proc/self/fd.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -214,7 +207,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
             },
             confirmButton = {
                 TonalPillButton(
-                    text = if (staging) "Copying…" else "Stage ${ImageModelStaging.formatBytes(weight.bytes)}",
+                    text = if (staging) "Extracting…" else "Stage ${ImageModelStaging.formatBytes(weight.bytes)}",
                     primary = true,
                     enabled = !staging,
                     onClick = {
@@ -223,7 +216,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                         scope.launch {
                             catchingCancellation {
                                 withContext(Dispatchers.IO) {
-                                    ImageModelStaging.stage(
+                                    ImageModelStaging.stageZip(
                                         context = context,
                                         uri = weight.uri,
                                         displayName = weight.name,
@@ -234,14 +227,9 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                                         },
                                     )
                                 }
-                            }.onSuccess { file ->
-                                st.slots[pendingSlot] = weight.copy(file = file)
-                                if (pendingSlot == 0 && weight.name.contains("turbo", true) && !qwen) {
-                                    st.fastPreset = true
-                                    st.steps = 4
-                                }
+                            }.onSuccess { dir ->
+                                publish(Weight(weight.uri, dir.name.removeSuffix(".bundle"), ImageBundleModel.totalBytes(dir), dir))
                                 pending = null
-                                error = ""
                             }.onFailure {
                                 if (it !is CancellationException) error = it.message.orEmpty()
                             }
@@ -253,7 +241,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
             },
             dismissButton = {
                 TonalPillButton(
-                    text = if (staging) "Cancel copy" else "Cancel",
+                    text = if (staging) "Cancel extract" else "Cancel",
                     onClick = { if (staging) staging = false else pending = null },
                 )
             },
@@ -285,86 +273,8 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            SegmentedSelector(
-                options = listOf(false to "SD 1.5 / Turbo", true to "Qwen Image"),
-                selected = qwen,
-                enabled = !vm.busy,
-                onSelect = { mode ->
-                    // IMG-01: keep each pipeline's staged slots instead of
-                    // discarding gigabytes on an accidental toggle.
-                    st.usePipeline(mode)
-                    qwen = mode
-                    st.fastPreset = false
-                    st.steps = if (mode) 8 else 15
-                },
-            )
-
-            for (i in 0 until if (qwen) 4 else 1) {
-                val label = listOf("Image model", "Text encoder", "VAE", "Vision projector (photo edits)")[i]
-                val weight = st.slots[i]
-                Card(
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = CrispShapes.card,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                ) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (weight?.staged == true) {
-                                        BadgeChip("Ready", ObsidianAmber.success)
-                                    }
-                                }
-                                Text(
-                                    weight?.name ?: "Not selected",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (weight != null) {
-                                    Text(
-                                        (if (weight.staged) "Staged · " else "Needs staging · ") +
-                                            ImageModelStaging.formatBytes(weight.bytes),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (weight.staged) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                            TonalPillButton(
-                                text = if (weight == null) "Select" else "Replace",
-                                enabled = !vm.busy && !staging,
-                                onClick = {
-                                    st.slot = i
-                                    picker.launch(arrayOf("*/*"))
-                                },
-                            )
-                        }
-                        if (weight != null && weight.file != null) {
-                            TonalPillButton(
-                                text = "Delete staged copy",
-                                icon = Icons.Default.Delete,
-                                destructive = true,
-                                enabled = !vm.busy,
-                                onClick = {
-                                    ImageModelStaging.delete(requireNotNull(weight.file))
-                                    st.slots[i] = weight.copy(file = null)
-                                    error = "Staged copy deleted."
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-
+            val bundle = st.bundle
+            val stagedDir = bundle?.file
             Card(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 shape = CrispShapes.card,
@@ -376,76 +286,107 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Fast VAE (TAESD)", style = MaterialTheme.typography.titleSmall)
-                                BadgeChip(
-                                    text = if (st.taesd != null) "Ready" else "Optional",
-                                    color = if (st.taesd != null) ObsidianAmber.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "MNN image bundle",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
                                 )
+                                if (bundle?.staged == true) BadgeChip("Ready", ObsidianAmber.success)
                             }
                             Text(
-                                st.taesd?.let { "${ImageModelStaging.formatBytes(it.length())} · 1–3 s decode" }
-                                    ?: "Not staged · ${TaesdModel.DISPLAY_SIZE}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                bundle?.name ?: "Not selected",
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
+                            if (bundle != null) {
+                                val names = stagedDir?.let { ImageBundleModel.fileNames(it) }.orEmpty()
+                                Text(
+                                    (if (bundle.staged) "Staged · " else "Needs staging · ") +
+                                        ImageModelStaging.formatBytes(bundle.bytes) +
+                                        if (names.isEmpty()) "" else " · ${names.size} files",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (bundle.staged) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    if (ImageBundleModel.hasEncoder(names)) {
+                                        "Photo edits enabled (vae_encoder.mnn present)."
+                                    } else {
+                                        "Text-to-image only: this bundle has no vae_encoder.mnn."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
-                        Switch(
-                            checked = vm.settings.taesdEnabled,
-                            onCheckedChange = { vm.settings.taesdEnabled = it; taesdError = "" },
-                        )
                     }
                     Text(
-                        "Full madebyollin/taesd encoder+decoder (~9.8 MB) accelerates VAE decoding. Photo edits fall back to tiled full VAE when decoder-only is staged.",
+                        "Stable Diffusion 1.5 exported for MNN (text_encoder, unet, vae_decoder, CLIP vocab). Import a ZIP or a SAF folder.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (vm.settings.taesdEnabled && st.taesd == null) {
-                        Text(
-                            "No ${TaesdModel.FILE_NAME} staged — falling back to tiled full VAE.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         TonalPillButton(
-                            text = if (st.taesd == null) "Select TAESD" else "Replace TAESD",
-                            enabled = !vm.busy,
-                            onClick = { taesdPick.launch(arrayOf("*/*")) },
+                            text = if (bundle == null) "Import ZIP" else "Replace ZIP",
+                            enabled = !vm.busy && !staging && !folderStaging,
+                            onClick = { zipPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
                         )
                         TonalPillButton(
-                            text = "Download TAESD",
-                            icon = Icons.Default.Download,
-                            enabled = !vm.busy,
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TaesdModel.URL)))
-                                }.onFailure {
-                                    taesdError = "No browser app available. Download TAESD elsewhere and select it here."
-                                }
-                            },
+                            text = "Import folder",
+                            enabled = !vm.busy && !staging && !folderStaging,
+                            onClick = { folderPicker.launch(null) },
                         )
-                        if (st.taesd != null) {
+                        if (stagedDir != null) {
                             TonalPillButton(
-                                text = "Delete",
+                                text = "Delete bundle",
+                                icon = Icons.Default.Delete,
                                 destructive = true,
-                                enabled = !vm.busy,
+                                enabled = !vm.busy && !staging && !folderStaging,
                                 onClick = {
-                                    ImageModelStaging.delete(requireNotNull(st.taesd))
-                                    st.taesd = null
-                                    vm.settings.taesdEnabled = false
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            ImageModelStaging.deleteRecursively(stagedDir)
+                                        }
+                                        st.bundle = bundle?.copy(file = null)
+                                        error = "Staged bundle deleted."
+                                    }
                                 },
                             )
                         }
                     }
-                    if (taesdError.isNotEmpty()) {
-                        Text(taesdError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    if (folderStaging) {
+                        LinearProgressIndicator(
+                            progress = { stageProgress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "Copying folder… ${ImageModelStaging.formatBytes((stageProgress * 1_000_000_000L).toLong())}",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                 }
             }
+
+            Text("Backend", style = MaterialTheme.typography.titleSmall)
+            SegmentedSelector(
+                options = listOf("auto" to "Auto", "cpu" to "CPU", "gpu" to "OpenCL GPU"),
+                selected = st.backendChoice,
+                enabled = !vm.busy,
+                onSelect = { choice ->
+                    st.backendChoice = choice
+                    SdNative.setBackend(choice)
+                },
+            )
+            Text(
+                "Auto tries the OpenCL backend and retries on CPU if it fails. Weights are staged sequentially so only one module is resident.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TonalPillButton(
@@ -477,93 +418,89 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                                 .clip(RoundedCornerShape(14.dp)),
                         ) {
                             Image(image.asImageBitmap(), "Input photo", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
-                            if (!qwen) {
-                                // Pure Canvas mask painting — zero animation overlays for zero drag lag.
-                                Canvas(
-                                    Modifier.fillMaxSize().pointerInput(st.brush, vm.busy) {
-                                        if (vm.busy) return@pointerInput
-                                        // IMG-02: claim every pointer event in the
-                                        // Initial pass, so the parent verticalScroll
-                                        // can never steal a vertical stroke.
-                                        awaitEachGesture {
-                                            val down = awaitFirstDown(
-                                                requireUnconsumed = false,
-                                                pass = PointerEventPass.Initial,
-                                            )
-                                            down.consume()
-                                            st.painting = true
-                                            st.strokes.add(
-                                                listOf(
-                                                    Dab(
-                                                        down.position.x / size.width,
-                                                        down.position.y / size.height,
-                                                        st.brush,
-                                                    ),
+                            // Pure Canvas mask painting — zero animation overlays for zero drag lag.
+                            Canvas(
+                                Modifier.fillMaxSize().pointerInput(st.brush, vm.busy) {
+                                    if (vm.busy) return@pointerInput
+                                    // IMG-02: claim every pointer event in the
+                                    // Initial pass, so the parent verticalScroll
+                                    // can never steal a vertical stroke.
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(
+                                            requireUnconsumed = false,
+                                            pass = PointerEventPass.Initial,
+                                        )
+                                        down.consume()
+                                        st.painting = true
+                                        st.strokes.add(
+                                            listOf(
+                                                Dab(
+                                                    down.position.x / size.width,
+                                                    down.position.y / size.height,
+                                                    st.brush,
                                                 ),
-                                            )
-                                            try {
-                                                while (true) {
-                                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                                    for (change in event.changes) {
-                                                        if (!change.pressed) continue
-                                                        change.consume()
-                                                        val stroke = st.strokes.lastOrNull() ?: continue
-                                                        st.strokes[st.strokes.lastIndex] = stroke +
-                                                            Dab(
-                                                                change.position.x / size.width,
-                                                                change.position.y / size.height,
-                                                                st.brush,
-                                                            )
-                                                    }
-                                                    if (event.changes.none { it.pressed }) break
+                                            ),
+                                        )
+                                        try {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                for (change in event.changes) {
+                                                    if (!change.pressed) continue
+                                                    change.consume()
+                                                    val stroke = st.strokes.lastOrNull() ?: continue
+                                                    st.strokes[st.strokes.lastIndex] = stroke +
+                                                        Dab(
+                                                            change.position.x / size.width,
+                                                            change.position.y / size.height,
+                                                            st.brush,
+                                                        )
                                                 }
-                                            } finally {
-                                                st.painting = false
+                                                if (event.changes.none { it.pressed }) break
                                             }
+                                        } finally {
+                                            st.painting = false
                                         }
-                                    },
-                                ) {
-                                    for (stroke in st.strokes) {
-                                        for ((i, p) in stroke.withIndex()) {
-                                            val center = Offset(p.x * size.width, p.y * size.height)
-                                            val red = Color.Red.copy(alpha = .5f)
-                                            drawCircle(red, p.radius * size.width, center)
-                                            if (i > 0) {
-                                                drawLine(
-                                                    red,
-                                                    Offset(stroke[i - 1].x * size.width, stroke[i - 1].y * size.height),
-                                                    center,
-                                                    2 * p.radius * size.width,
-                                                )
-                                            }
+                                    }
+                                },
+                            ) {
+                                for (stroke in st.strokes) {
+                                    for ((i, p) in stroke.withIndex()) {
+                                        val center = Offset(p.x * size.width, p.y * size.height)
+                                        val red = Color.Red.copy(alpha = .5f)
+                                        drawCircle(red, p.radius * size.width, center)
+                                        if (i > 0) {
+                                            drawLine(
+                                                red,
+                                                Offset(stroke[i - 1].x * size.width, stroke[i - 1].y * size.height),
+                                                center,
+                                                2 * p.radius * size.width,
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
-                        if (!qwen) {
-                            Text("Brush size", style = MaterialTheme.typography.labelLarge)
-                            LittleBitSlider(
-                                value = st.brush,
-                                onValueChange = { st.brush = it },
-                                valueRange = .005f..0.14f,
-                                display = "%.3f".format(st.brush),
-                                contentDescription = "Brush size",
+                        Text("Brush size", style = MaterialTheme.typography.labelLarge)
+                        LittleBitSlider(
+                            value = st.brush,
+                            onValueChange = { st.brush = it },
+                            valueRange = .005f..0.14f,
+                            display = "%.3f".format(st.brush),
+                            contentDescription = "Brush size",
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TonalPillButton(
+                                text = "Undo",
+                                enabled = st.strokes.isNotEmpty(),
+                                onClick = { if (st.strokes.isNotEmpty()) st.strokes.removeAt(st.strokes.lastIndex) },
+                                modifier = Modifier.weight(1f),
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TonalPillButton(
-                                    text = "Undo",
-                                    enabled = st.strokes.isNotEmpty(),
-                                    onClick = { if (st.strokes.isNotEmpty()) st.strokes.removeAt(st.strokes.lastIndex) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TonalPillButton(
-                                    text = "Clear",
-                                    enabled = st.strokes.isNotEmpty(),
-                                    onClick = st.strokes::clear,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
+                            TonalPillButton(
+                                text = "Clear",
+                                enabled = st.strokes.isNotEmpty(),
+                                onClick = st.strokes::clear,
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }
@@ -599,22 +536,20 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                     }
                 }
             }
-            if (!qwen) {
-                SegmentedSelector(
-                    options = listOf(false to "Standard SD 1.5 · 15", true to "SD-Turbo / LCM · 4"),
-                    selected = st.fastPreset,
-                    enabled = !vm.busy,
-                    onSelect = { turbo ->
-                        st.fastPreset = turbo
-                        st.steps = if (turbo) 4 else 15
-                    },
-                )
-                Text(
-                    if (st.fastPreset) "Fast preset · 4 steps · CFG 1.5" else "Standard preset · ${st.steps} steps · CFG 7.0",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            SegmentedSelector(
+                options = listOf(false to "Standard SD 1.5 · 15", true to "SD-Turbo / LCM · 4"),
+                selected = st.fastPreset,
+                enabled = !vm.busy,
+                onSelect = { turbo ->
+                    st.fastPreset = turbo
+                    st.steps = if (turbo) 4 else 15
+                },
+            )
+            Text(
+                if (st.fastPreset) "Fast preset · 4 steps · CFG 1.5 · LCM scheduler" else "Standard preset · ${st.steps} steps · CFG 7.0 · PNDM",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Text("Steps · ${st.steps}", style = MaterialTheme.typography.titleSmall)
             LittleBitSlider(
                 value = st.steps.toFloat(),
@@ -625,7 +560,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                 display = st.steps.toString(),
                 contentDescription = "Steps",
             )
-            ImageStepHint.forModel(st.slots.getOrNull(0)?.name.orEmpty(), st.steps)?.let { hint ->
+            ImageStepHint.forModel(bundle?.name.orEmpty(), st.steps)?.let { hint ->
                 Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Text("Denoise · %.2f".format(st.strength), style = MaterialTheme.typography.titleSmall)
@@ -661,11 +596,11 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                     onCancel = vm::cancelImage,
                 )
             } else {
-                val baseName = st.slots.getOrNull(0)?.name.orEmpty()
-                val needsInpaint = ImageModelGuard.requiresPhotoAndMask(baseName, qwen) && (!st.hasPhoto || !st.hasMask)
-                val ready = st.slots.getOrNull(0)?.file != null &&
-                    ImageModelGuard.canGenerate(baseName, qwen, st.hasPhoto, st.hasMask) &&
-                    (!qwen || (st.slots.getOrNull(1)?.file != null && st.slots.getOrNull(2)?.file != null && (st.source == null || st.slots.getOrNull(3)?.file != null)))
+                val names = stagedDir?.let { ImageBundleModel.fileNames(it) }.orEmpty()
+                val hasEncoder = ImageBundleModel.hasEncoder(names)
+                val needsInpaint = st.hasPhoto && hasEncoder && !st.hasMask
+                val ready = stagedDir != null &&
+                    (!st.hasPhoto || (hasEncoder && st.hasMask))
                 if (needsInpaint) {
                     Card(
                         shape = CrispShapes.studio,
@@ -673,7 +608,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
                     ) {
                         Text(
-                            ImageModelGuard.INPAINTING_MESSAGE,
+                            "Photo edits need a painted mask and a bundle that includes vae_encoder.mnn.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.padding(12.dp),
@@ -686,7 +621,7 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                     enabled = !vm.busy && ready && st.prompt.isNotBlank() && st.seed.toLongOrNull() != null,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
-                        val paths = List(4) { st.slots.getOrNull(it)?.file?.absolutePath }
+                        val dir = stagedDir ?: return@TonalPillButton
                         val input = st.source
                         val mask = st.strokes.toList()
                         val p = st.prompt
@@ -695,21 +630,9 @@ fun ImageStudio(vm: ChatViewModel, onBack: () -> Unit) {
                         val count = st.steps
                         val denoise = st.strength
                         val number = st.seed.toLongOrNull() ?: -1L
-                        val taesdDecision = TaesdGuard.evaluate(
-                            sizeBytes = st.taesd?.length(),
-                            hasInitImage = st.source != null,
-                            enabled = vm.settings.taesdEnabled,
-                        )
-                        val taesdPath = st.taesd?.absolutePath?.takeIf {
-                            vm.settings.taesdEnabled && taesdDecision.useTaesd
-                        }
-                        val turbo = !qwen && st.fastPreset
-                        vm.renderImage(taesdDecision.notice) {
-                            generate(
-                                paths, input, mask, p, n, w, h, count, denoise, number,
-                                turbo = turbo,
-                                taesdPath = taesdPath,
-                            )
+                        val turbo = st.fastPreset
+                        vm.renderImage(null) {
+                            generateBundle(dir, input, mask, p, n, w, h, count, denoise, number, turbo)
                         }
                     },
                 )
@@ -933,7 +856,7 @@ private fun StudioProgressPreview(
                             append(elapsedSeconds).append("s elapsed")
                             if (stalledSeconds >= 10) append(" · no progress ").append(stalledSeconds).append('s')
                             if (attempt > 0) append(" · CPU fallback attempt ").append(attempt + 1)
-                            // Actual resolved backend and RAM-validated profile,
+                            // Actual resolved backend and staging profile,
                             // not the requested one.
                             if (backend.isNotBlank()) append(" · ").append(backend)
                             if (profile.isNotBlank()) append(" · ").append(profile)

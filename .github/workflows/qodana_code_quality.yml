@@ -29,8 +29,9 @@ jobs:
       # during Qodana's Gradle import, so pinned submodules must be present.
       - name: Checkout pinned inference submodules
         run: |
-          git submodule update --init --depth 1 third_party/llama.cpp third_party/stable-diffusion.cpp
-          git -C third_party/stable-diffusion.cpp submodule update --init --depth 1 ggml
+          git submodule update --init --depth 1 third_party/llama.cpp
+          git submodule update --init third_party/MNN
+          test -f third_party/MNN/CMakeLists.txt
 
       # Stage LunarG Vulkan SDK + SPIRV-Headers outside the workspace and mount
       # them into Qodana's Docker container so NativeModelBuilder finds glslc,
@@ -110,7 +111,7 @@ jobs:
         with:
           pr-mode: false
           upload-result: true
-          args: -v ${{ runner.temp }}/vulkan-sdk:/opt/vulkan-sdk -v ${{ env.HOST_JDK_17 }}:/usr/lib/jvm/temurin-17-jdk -e JAVA_HOME=/usr/lib/jvm/temurin-17-jdk -e IDEA_JDK=/opt/idea/jbr -e VULKAN_SDK=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64 -e VULKAN_INCLUDE_DIR=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/include -e VULKAN_GLSLC_EXECUTABLE=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/bin/glslc -e CMAKE_PREFIX_PATH=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64:/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/lib/VulkanLoader -e ANDROID_NDK_HOME=/opt/android-sdk/ndk/${{ env.NDK_VERSION }}
+          args: -v ${{ runner.temp }}/vulkan-sdk:/opt/vulkan-sdk -v ${{ runner.temp }}/jdk17:/usr/lib/jvm/temurin-17-jdk -e JAVA_HOME=/usr/lib/jvm/temurin-17-jdk -e IDEA_JDK=/opt/idea/jbr -e VULKAN_SDK=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64 -e VULKAN_INCLUDE_DIR=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/include -e VULKAN_GLSLC_EXECUTABLE=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/bin/glslc -e CMAKE_PREFIX_PATH=/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64:/opt/vulkan-sdk/${{ env.VULKAN_SDK_VERSION }}/x86_64/lib/VulkanLoader -e ANDROID_NDK_HOME=/opt/android-sdk/ndk/${{ env.NDK_VERSION }}
         env:
           QODANA_TOKEN: ${{ secrets.QODANA_TOKEN_1208363899 }}
           QODANA_ENDPOINT: 'https://qodana.cloud'

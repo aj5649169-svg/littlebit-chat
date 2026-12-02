@@ -454,7 +454,7 @@ fun ModelHubScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        for (name in listOf("All", "3B–4B Fast", "8B Heavy", "Vision")) {
+                        for (name in listOf("All", "3B–4B Fast", "8B Heavy")) {
                             FilterChip(
                                 selected = crispFilter == name,
                                 onClick = { crispFilter = name },
@@ -477,7 +477,6 @@ fun ModelHubScreen(
                         val matchesCrisp = when (crispFilter) {
                             "3B–4B Fast" -> it.tier == "Compact" || it.tier == "0.55-Bit (LittleBit)"
                             "8B Heavy" -> it.tier == "8B spotlight" || it.tier == "Large 2-bit"
-                            "Vision" -> it.tier == "Image"
                             else -> true
                         }
                         it.tier == tier && matchesCrisp
@@ -497,12 +496,6 @@ fun ModelHubScreen(
                                     expanded = showQ1Info,
                                     onToggle = { showQ1Info = !showQ1Info },
                                     body = "Q1_0 is an experimental conversion-only quantization with no prebuilt checkpoint. It fits 8B in ~1.2 GiB RAM; keep a 2-bit or Q4_0 model for daily tasks.",
-                                )
-                            } else if (tier == "Image") {
-                                Text(
-                                    "Verified weights for Image Studio (stable-diffusion.cpp).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }

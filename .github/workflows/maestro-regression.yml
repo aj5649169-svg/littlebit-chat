@@ -1,17 +1,12 @@
 name: Maestro device regression
 
-# On-device regression against the APK produced by "Build Android APK".
+# On-device regression against an APK produced by "Build Android APK".
 #
 # Security: this workflow can read repository contents and its own artifacts,
-# so it must never run untrusted pull-request code. `workflow_run` is limited
-# to `main`, the source run must have succeeded, and the checked-out tree is
-# the base repository's default branch (not the triggering ref). Manual runs
-# are restricted to users with write access by GitHub itself.
+# so it must never run untrusted pull-request code. It is manual-only: the
+# emulator needs a KVM-capable arm64 runner pool that repository maintainers
+# configure. Supply the run id of a successful "Build Android APK" run.
 on:
-  workflow_run:
-    workflows: ["Build Android APK"]
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
     inputs:
       edition:
@@ -29,20 +24,18 @@ permissions:
   actions: read
 
 concurrency:
-  group: maestro-${{ github.event.workflow_run.id || inputs.build_run_id }}-${{ inputs.edition || 'offline' }}
+  group: maestro-${{ inputs.build_run_id }}-${{ inputs.edition }}
   cancel-in-progress: false
 
 jobs:
   emulator:
     name: Maestro on arm64 emulator
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      github.event.workflow_run.conclusion == 'success'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 75
     env:
-      EDITION: ${{ inputs.edition || 'offline' }}
-      BUILD_RUN_ID: ${{ inputs.build_run_id || github.event.workflow_run.id }}
+      EDITION: ${{ inputs.edition }}
+      BUILD_RUN_ID: ${{ inputs.build_run_id }}
       MAESTRO_VERSION: "1.39.0"
       MODEL_URL: "https://huggingface.co/bartowski/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/Qwen2.5-0.5B-Instruct-Q4_0.gguf"
       MODEL_SHA256: "c8cd5f37dd1235fb010c45316d4ff8af875e1a4e0ff368b4bf6cacb9053d4919"

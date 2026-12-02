@@ -1,13 +1,12 @@
 package com.littlebit.chat.studio
 
 /**
- * Client-side mirror of the native inpainting guard in `sd_jni.cpp`.
+ * Legacy inpainting guard kept for callers that still pass a diffusion filename.
  *
- * An `-inpainting` checkpoint has no unconditional generation path: without a
- * photo and a mask it loads every weight, then stalls in the encoder. The
- * native guard is the authority (it also protects against a stale UI), and this
- * object exists so the Generate button can explain the requirement *before* the
- * user waits for a 2 GB load.
+ * The MNN bundle flow decides photo-edit support from the presence of
+ * `vae_encoder.mnn` (see [ImageBundleModel.hasEncoder]); this object remains a
+ * pure, unit-tested description of the old checkpoint rule so no caller that
+ * still asks the question accepts an inpainting model without a photo + mask.
  *
  * Pure Kotlin: unit-testable on the JVM.
  */
