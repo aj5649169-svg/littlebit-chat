@@ -135,15 +135,13 @@ target_include_directories(llama_jni PRIVATE
     ${LLAMA_CPP_DIR}/ggml/include
     ${LLAMA_CPP_DIR}/tools/mtmd)
 
-# `log` resolves the Run #2 linker error (__android_log_print from
-# logToAndroid); `android` is linked for future native glue. The previous
-# mobile edit left a stray `log)` line outside the call, which made CMake
-# configure fail with a parse error (Runs #3-#6).
+# `log` resolves __android_log_print from logToAndroid. This bridge uses no
+# libandroid symbols (no ANativeWindow/AAssetManager), so the platform
+# `android` library is not linked; keep it out until native glue needs it.
 target_link_libraries(llama_jni PRIVATE
     llama
     mtmd
     log
-    android
     ${ANDROID_VULKAN_LIBRARY})
 
 target_compile_options(llama_jni PRIVATE -O3)
