@@ -103,7 +103,7 @@ class ChatSqlVariantTest {
 
     @Test
     fun `the schema declares the v2 tables and columns`() {
-        assertEquals(2, ChatSql.DATABASE_VERSION)
+        assertEquals(3, ChatSql.DATABASE_VERSION)
         assertTrue(ChatSql.CREATE_VARIANTS.contains("variants"))
         assertTrue(ChatSql.CREATE_VARIANTS.contains("ON DELETE CASCADE"))
         assertTrue(ChatSql.CREATE_VARIANTS_INDEX.contains("idx_variants_message_ordinal"))

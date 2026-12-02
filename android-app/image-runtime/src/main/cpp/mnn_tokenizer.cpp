@@ -173,6 +173,7 @@ const std::unordered_map<unsigned char, std::string>& byteMap() {
 }  // namespace
 
 bool ClipTokenizer::load(const std::string& dir, std::string* error) {
+    mLoaded = false;
     mVocab.clear();
     mRanks.clear();
     const std::string vocabText = readFile(dir + "/vocab.json");
@@ -183,6 +184,12 @@ bool ClipTokenizer::load(const std::string& dir, std::string* error) {
     if (!parseVocab(vocabText, &mVocab) || mVocab.empty()) {
         if (error) *error = "vocab.json is not a valid CLIP vocabulary.";
         return false;
+    }
+    for (const auto& token : mVocab) {
+        if (token.second < 0 || token.second >= 49408) {
+            if (error) *error = "CLIP vocabulary ID exceeds the SD 1.5 embedding table.";
+            return false;
+        }
     }
     const std::string mergesText = readFile(dir + "/merges.txt");
     if (mergesText.empty()) {

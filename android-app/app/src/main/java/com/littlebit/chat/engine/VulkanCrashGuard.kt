@@ -1,7 +1,6 @@
 package com.littlebit.chat.engine
 
 import java.io.File
-import java.io.FileOutputStream
 
 /**
  * Last-resort guard for a Vulkan driver that terminates the process instead of
@@ -12,46 +11,25 @@ import java.io.FileOutputStream
  * process the marker survives; the next launch consumes it, forces the CPU
  * backend for this app process, and shows a non-fatal notice.
  *
- * Pure file operations so the recovery decision is JVM-testable.
+ * The marker mechanics live in [InFlightMarker]; this object only names the
+ * Vulkan marker so the existing call sites and tests stay unchanged.
  */
 object VulkanCrashGuard {
 
     const val FILE_NAME = "vulkan-inflight.marker"
 
-    fun marker(directory: File): File = File(directory, FILE_NAME)
+    fun marker(directory: File): File = InFlightMarker.file(directory, FILE_NAME)
 
     /** Atomically writes and fsyncs the in-flight marker. */
-    fun arm(directory: File, detail: String) {
-        runCatching {
-            directory.mkdirs()
-            val target = marker(directory)
-            val temp = File(directory, "$FILE_NAME.tmp")
-            FileOutputStream(temp).use { out ->
-                out.write(detail.toByteArray(Charsets.UTF_8))
-                out.flush()
-                out.fd.sync()
-            }
-            if (!temp.renameTo(target)) {
-                temp.copyTo(target, overwrite = true)
-                temp.delete()
-            }
-        }
-    }
+    fun arm(directory: File, detail: String) = InFlightMarker.arm(directory, FILE_NAME, detail)
 
     /** Removes the marker after a clean native return. */
-    fun clear(directory: File) {
-        runCatching { marker(directory).delete() }
-    }
+    fun clear(directory: File) = InFlightMarker.clear(directory, FILE_NAME)
 
     /**
      * Returns the previous marker text and removes it. Null means the last
      * process did not leave a Vulkan call in flight.
      */
-    fun consume(directory: File): String? {
-        val file = marker(directory)
-        if (!file.isFile) return null
-        val detail = runCatching { file.readText() }.getOrNull()
-        file.delete()
-        return detail?.takeIf { it.isNotBlank() } ?: "Vulkan call did not return"
-    }
+    fun consume(directory: File): String? =
+        InFlightMarker.consume(directory, FILE_NAME, "Vulkan call did not return")
 }

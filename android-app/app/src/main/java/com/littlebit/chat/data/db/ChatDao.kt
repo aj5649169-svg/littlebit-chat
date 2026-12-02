@@ -337,6 +337,7 @@ class ChatDao(private val helper: ChatDb) {
                     searchQuery = cursor.getString(cursor.getColumnIndexOrThrow(ChatSql.Messages.SEARCH_QUERY)),
                     timingJson = cursor.getString(cursor.getColumnIndexOrThrow(ChatSql.Messages.TIMING_JSON)),
                     createdAt = cursor.getLong(cursor.getColumnIndexOrThrow(ChatSql.Messages.CREATED_AT)),
+                    imagePath = cursor.getString(cursor.getColumnIndexOrThrow(ChatSql.Messages.IMAGE_PATH)),
                     activeVariant = cursor.getInt(cursor.getColumnIndexOrThrow(ChatSql.Messages.ACTIVE_VARIANT)),
                 ),
             )
@@ -406,6 +407,7 @@ class ChatDao(private val helper: ChatDb) {
         ChatSql.Messages.TIMING_JSON,
         ChatSql.Messages.CREATED_AT,
         ChatSql.Messages.ACTIVE_VARIANT,
+        ChatSql.Messages.IMAGE_PATH,
     )
 
     /**
@@ -444,6 +446,8 @@ class ChatDao(private val helper: ChatDb) {
         else put(ChatSql.Messages.TIMING_JSON, message.timingJson)
         put(ChatSql.Messages.CREATED_AT, message.createdAt)
         put(ChatSql.Messages.ACTIVE_VARIANT, message.activeVariant.coerceAtLeast(0))
+        if (message.imagePath.isNullOrBlank()) putNull(ChatSql.Messages.IMAGE_PATH)
+        else put(ChatSql.Messages.IMAGE_PATH, message.imagePath)
     }
 
     private fun variantValues(variant: VariantRecord): ContentValues = ContentValues().apply {
@@ -515,6 +519,8 @@ class ChatDao(private val helper: ChatDb) {
                 if (message.timingJson == null) putNull(ChatSql.Messages.TIMING_JSON)
                 else put(ChatSql.Messages.TIMING_JSON, message.timingJson)
                 put(ChatSql.Messages.CREATED_AT, message.createdAt)
+                if (message.imagePath.isNullOrBlank()) putNull(ChatSql.Messages.IMAGE_PATH)
+                else put(ChatSql.Messages.IMAGE_PATH, message.imagePath)
             }
             db.insertOrThrow(ChatSql.Messages.TABLE, null, values)
         }

@@ -1,0 +1,19 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+      MediaPipe tasks-core (pulled in by com.google.mediapipe:tasks-audio for
+      neural read-aloud and dictation) depends on
+      com.google.android.datatransport:transport-backend-cct, whose AAR declares
+      INTERNET and ACCESS_NETWORK_STATE for its anonymous usage-stats uploader.
+      The Offline edition promises the installed app declares no network
+      permission at all, so both are removed here. With the permissions gone the
+      uploader cannot open a socket even though its classes are present, the
+      same way the app already relies on the absence of INTERNET elsewhere.
+      verifyOfflineReleaseManifest / verifyOfflineDebugManifest fail the build
+      if a dependency ever merges either permission back in.
+    -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
+
+</manifest>

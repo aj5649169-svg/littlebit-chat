@@ -1,8 +1,21 @@
 package com.littlebit.chat
 
 import com.littlebit.chat.engine.TtsTextSanitizer
+import com.littlebit.chat.engine.speech.TtsVoice
+import com.littlebit.chat.engine.speech.resolveVoiceId
 import org.junit.Assert.*
 import org.junit.Test
+
+/** Two installed neural voices, one of them the bundle default. */
+private val KOKORO = listOf(
+    TtsVoice(id = "af_heart", label = "Heart", locale = "en-us", neural = true),
+    TtsVoice(id = "am_michael", label = "Michael", locale = "en-us", neural = true),
+)
+
+/** A bundle that ships neither the requested voice nor `af_heart`. */
+private val ONLY_MICHAEL = listOf(
+    TtsVoice(id = "am_michael", label = "Michael", locale = "en-us", neural = true),
+)
 
 class TtsTest {
 
@@ -34,6 +47,23 @@ class TtsTest {
     @Test fun unclosedThoughtIsNarrationFree() {
         val clean = TtsTextSanitizer.sanitize("Answer text <thinking>still going")
         assertEquals("Answer text", clean)
+    }
+
+    @Test fun requestedVoiceIsUsedWhenTheBundleHasIt() {
+        assertEquals("am_michael", resolveVoiceId(KOKORO, "am_michael", "af_heart"))
+    }
+
+    @Test fun unknownRequestedVoiceFallsBackToTheDefault() {
+        assertEquals("af_heart", resolveVoiceId(KOKORO, "deleted_voice", "af_heart"))
+    }
+
+    @Test fun bundleWithoutTheDefaultUsesItsFirstVoice() {
+        assertEquals("am_michael", resolveVoiceId(ONLY_MICHAEL, null, "af_heart"))
+    }
+
+    @Test fun anUnenumerableCataloguePassesTheRequestThrough() {
+        assertNull(resolveVoiceId(emptyList(), null, "af_heart"))
+        assertEquals("custom", resolveVoiceId(emptyList(), "custom", "af_heart"))
     }
 
     @Test fun chunksRespectThePlatformLimit() {

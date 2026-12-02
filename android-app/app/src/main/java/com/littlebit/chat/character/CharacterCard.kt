@@ -6,7 +6,7 @@ import java.util.UUID
  * One character card, in the SillyTavern `chara_card_v2` field layout.
  *
  * A v1 (flat) card is lifted into the same shape at parse time so the rest of
- * the app only ever sees v2 fields. [SystemPrompt] and
+ * the app only ever sees v2 fields. [systemPrompt] and
  * [postHistoryInstructions] are null for v1 cards, which never had them, so a
  * "is this card explicit?" check can tell "absent" from "empty".
  */

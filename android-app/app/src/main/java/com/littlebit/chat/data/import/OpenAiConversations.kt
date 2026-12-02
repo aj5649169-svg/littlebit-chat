@@ -10,7 +10,7 @@ import com.littlebit.chat.character.MiniJson
  * The export is a list of conversations, each a `mapping` of node id to node.
  * Every node points at its `parent`, and the newest node is named by
  * `current_node`, so the conversation is recovered by walking parents backward
- * from [current_node] and reversing — not by trusting key order.
+ * from `current_node` and reversing — not by trusting key order.
  *
  * The walk is cycle-safe (a visited set) and depth-capped, so a hand-edited or
  * corrupt export produces a shorter log instead of hanging the app.

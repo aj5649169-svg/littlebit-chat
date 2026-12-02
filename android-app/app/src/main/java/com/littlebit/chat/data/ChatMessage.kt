@@ -7,7 +7,7 @@ import java.util.UUID
  * One alternative reply for a swiped assistant turn.
  *
  * A message with no swipes stores its text in [ChatMessage.content] and keeps
- * [variants] empty, so every pre-swipe export, import and database row stays
+ * `variants` empty, so every pre-swipe export, import and database row stays
  * byte-identical. The first swipe renames the existing reply to variant 0 and
  * appends the new one, which keeps `activeVariant` mapping stable across
  * reloads.
@@ -40,6 +40,11 @@ data class ChatMessage(
     val createdAt: Long = 0L,
     /** Stable row identity; survives list reordering and page loads. */
     val id: String = UUID.randomUUID().toString(),
+    /**
+     * App-private attachment file name (relative to `filesDir/attachments/`)
+     * for a user turn that sent an image. Null for plain text turns.
+     */
+    val imagePath: String? = null,
     /** Swipe replies, empty until the reply is regenerated at least once. */
     val variants: List<ReplyVariant> = emptyList(),
     /** Index into [variants], always 0 while [variants] is empty. */
