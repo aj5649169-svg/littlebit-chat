@@ -47,6 +47,7 @@ add_subdirectory("${MNN_ROOT}" mnn EXCLUDE_FROM_ALL)
 add_library(sd_jni SHARED
     sd_jni.cpp
     mnn_engine.cpp
+    mnn_diagnostics.cpp
     mnn_tokenizer.cpp)
 target_compile_features(sd_jni PRIVATE cxx_std_17)
 target_include_directories(sd_jni PRIVATE
@@ -56,6 +57,7 @@ target_link_libraries(sd_jni PRIVATE MNN android log)
 # Android 15+ runs on 16 KiB-page devices; every shipped arm64 library must
 # carry 16 KiB ELF LOAD alignment even when the NDK default changes.
 target_link_options(sd_jni PRIVATE
+    "-Wl,--wrap=__android_log_print"
     "-Wl,-z,max-page-size=16384"
     "-Wl,-z,common-page-size=16384"
     "-Wl,--exclude-libs,ALL"
