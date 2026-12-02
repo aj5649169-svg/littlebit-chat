@@ -187,8 +187,9 @@ public:
     }
 
     ErrorCode onResize(const std::vector<Tensor*>& inputs, const std::vector<Tensor*>& outputs) override {
-        if (inputs.empty() || outputs.empty() || inputs[0]->dimensions() != 4) {
-            MNN_ERROR("CPU GroupNorm expects a 4D input.\n");
+        if (inputs.empty() || outputs.empty() || inputs[0]->dimensions() < 2 ||
+            inputs[0]->dimensions() > 4 || outputs[0]->dimensions() != inputs[0]->dimensions()) {
+            MNN_ERROR("CPU GroupNorm expects a 2D-4D input and matching output.\n");
             return INVALID_VALUE;
         }
         if (mInvalid) {
@@ -241,12 +242,21 @@ public:
         }
         unpackToFloat(inputs[0], in, core, values);
 
-        // Optional per-channel prefix add (upstream `DOUBLE_INPUTS`).
-        if (inputs.size() > 1 && inputs[1]->getType().bytes() == 4) {
-            const float* bias = inputs[1]->host<float>();
+        // Optional per-channel prefix add (upstream `DOUBLE_INPUTS`). Every
+        // float tensor in the CPU backend is stored `core->bytes` wide, so
+        // under Precision_Low this input is FP16 and must be widened first.
+        if (inputs.size() > 1 && inputs[1]->getType().code == halide_type_float) {
             const int64_t biasCount = inputs[1]->elementSize();
+            const uint8_t* biasData = inputs[1]->host<uint8_t>();
             const int64_t spatial = static_cast<int64_t>(in.h) * in.w;
-            if (bias && (biasCount >= static_cast<int64_t>(in.n) * in.c || biasCount >= in.c)) {
+            if (biasData && (biasCount >= static_cast<int64_t>(in.n) * in.c || biasCount >= in.c)) {
+                std::vector<float> bias(static_cast<size_t>(biasCount));
+                if (core->bytes == 4) {
+                    std::memcpy(bias.data(), biasData, static_cast<size_t>(biasCount) * sizeof(float));
+                } else {
+                    core->MNNLowpToFp32(reinterpret_cast<const int16_t*>(biasData), bias.data(),
+                                        static_cast<size_t>(biasCount));
+                }
                 for (int n = 0; n < in.n; ++n) {
                     for (int c = 0; c < in.c; ++c) {
                         const int64_t index = biasCount >= static_cast<int64_t>(in.n) * in.c
@@ -379,9 +389,21 @@ public:
             return OUT_OF_MEMORY;
         }
         const float* bias = nullptr;
-        if (inputs.size() > 1 && inputs[1]->getType().bytes() == 4 &&
+        std::vector<float> biasValues;
+        if (inputs.size() > 1 && inputs[1]->getType().code == halide_type_float &&
             inputs[1]->elementSize() >= mLast) {
-            bias = inputs[1]->host<float>();
+            const int64_t count = inputs[1]->elementSize();
+            const uint8_t* data = inputs[1]->host<uint8_t>();
+            if (data) {
+                biasValues.resize(static_cast<size_t>(count));
+                if (core->bytes == 4) {
+                    std::memcpy(biasValues.data(), data, static_cast<size_t>(count) * sizeof(float));
+                } else {
+                    core->MNNLowpToFp32(reinterpret_cast<const int16_t*>(data), biasValues.data(),
+                                        static_cast<size_t>(count));
+                }
+                bias = biasValues.data();
+            }
         }
 
         if (!packed) {
