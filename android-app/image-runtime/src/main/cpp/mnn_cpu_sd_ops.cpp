@@ -1,6 +1,6 @@
 // mnn_cpu_sd_ops.cpp
 //
-// CPU executions for the two transformer-fused Stable Diffusion operators that
+// CPU executions for the transformer-fused Stable Diffusion operators that
 // MNN 3.6.2 only ships for OpenCL/CUDA:
 //
 //   * GroupNorm  (OpType 304) - see upstream
@@ -9,6 +9,9 @@
 //   * SplitGeLU  (OpType_SplitGeLU) - see upstream
 //     source/backend/opencl/execution/buffer/SplitGeluBufExecution.cpp and
 //     source/backend/opencl/execution/cl/splitgelu_buf.cl
+//   * FmhaV2     (OpType_FmhaV2) - see upstream
+//     source/backend/opencl/execution/buffer/SelfAttentionBufExecution.cpp and
+//     source/backend/opencl/execution/cl/self_attention_buf.cl
 //
 // The mathematics below is a direct port of those kernels, including the
 // optional per-channel prefix add, the optional SiLU tail on GroupNorm and the
@@ -25,10 +28,12 @@
 #include <MNN/MNNDefine.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include "MNN_generated.h"
@@ -497,6 +502,222 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// FmhaV2 (OpType_FmhaV2)
+// ---------------------------------------------------------------------------
+
+// Upstream ships FmhaV2 only for OpenCL buffer mode
+// (source/backend/opencl/execution/buffer/SelfAttentionBufExecution.cpp and
+// execution/cl/self_attention_buf.cl) and as a CUDA plugin, so a CPU retry of
+// the -opencl bundle fails with "Don't support type [FmhaV2]" once GroupNorm is
+// available. The converter (tools/converter/source/onnx/onnx_model_graph_opt.py,
+// fuse_qkv) builds the single input as np.dstack of Q/K/V reshaped to
+// [batch, seq, heads * 3 * dim], so the fused vector of each head is
+// [Q(dim), K(dim), V(dim)] and the output is [batch, seq, heads * dim].
+// Attention is softmax(Q * K^T / sqrt(dim)) * V per batch/head pair.
+// FmhaV2Param only carries `heads`: there is no mask, bias or grouped-KV
+// variant of this operator to support.
+class CpuFmhaV2 : public Execution {
+public:
+    CpuFmhaV2(Backend* backend, const Op* op) : Execution(backend) {
+        auto* param = op->main_as_FmhaV2Param();
+        mHeads = param ? param->heads() : 0;
+    }
+
+    ErrorCode onResize(const std::vector<Tensor*>& inputs, const std::vector<Tensor*>& outputs) override {
+        mCore = static_cast<CPUBackend*>(this->backend())->functions();
+        if (inputs.size() != 1 || outputs.size() != 1 || inputs[0] == nullptr || outputs[0] == nullptr) {
+            MNN_ERROR("CPU FmhaV2 expects one input and one output.\n");
+            return INVALID_VALUE;
+        }
+        Tensor* input = inputs[0];
+        Tensor* output = outputs[0];
+        if (input->dimensions() != 3 || output->dimensions() != 3 || mHeads <= 0) {
+            MNN_ERROR("CPU FmhaV2 expects 3D tensors and a positive head count.\n");
+            return INVALID_VALUE;
+        }
+        mIn = viewOf(input);
+        mOut = viewOf(output);
+        mBatch = input->length(0);
+        mSeq = input->length(1);
+        const int fused = input->length(2);
+        if (mBatch <= 0 || mSeq <= 0 || fused <= 0 || fused % (3 * mHeads) != 0) {
+            MNN_ERROR("CPU FmhaV2 fused feature size is not heads * 3 * dim.\n");
+            return INVALID_VALUE;
+        }
+        mDim = fused / (3 * mHeads);
+        if (output->length(0) != mBatch || output->length(1) != mSeq ||
+            output->length(2) != mHeads * mDim) {
+            MNN_ERROR("CPU FmhaV2 output shape does not match its input.\n");
+            return INVALID_VALUE;
+        }
+        mScale = 1.f / std::sqrt(static_cast<float>(mDim));
+        return NO_ERROR;
+    }
+
+    ErrorCode onExecute(const std::vector<Tensor*>& inputs, const std::vector<Tensor*>& outputs) override {
+        const CoreFunctions* core = mCore ? mCore : static_cast<CPUBackend*>(this->backend())->functions();
+        if (core == nullptr || (core->bytes != 4 && core->bytes != 2) ||
+            (core->bytes == 2 && (core->MNNLowpToFp32 == nullptr || core->MNNFp32ToLowp == nullptr))) {
+            MNN_ERROR("CPU FmhaV2 does not support this element width.\n");
+            return NOT_SUPPORT;
+        }
+        if (inputs[0]->host<uint8_t>() == nullptr || outputs[0]->host<uint8_t>() == nullptr) {
+            MNN_ERROR("CPU FmhaV2 has no tensor storage.\n");
+            return OUT_OF_MEMORY;
+        }
+
+        const int batch = mBatch;
+        const int seq = mSeq;
+        const int heads = mHeads;
+        const int dim = mDim;
+        const int fused = 3 * heads * dim;
+        const int merged = heads * dim;
+        const int64_t inputCount = static_cast<int64_t>(batch) * seq * fused;
+        const int64_t outputCount = static_cast<int64_t>(batch) * seq * merged;
+        std::vector<float> source;
+        std::vector<float> target;
+        try {
+            source.resize(static_cast<size_t>(inputCount));
+            target.resize(static_cast<size_t>(outputCount));
+        } catch (const std::exception&) {
+            MNN_ERROR("CPU FmhaV2 could not allocate its fp32 workspace.\n");
+            return OUT_OF_MEMORY;
+        }
+        // Both buffers are planar [batch, seq, feature] from here on; the layout
+        // and element width of the real tensors are handled by the conversion.
+        unpackToFloat(inputs[0], mIn, core, source.data());
+
+        const int tasks = batch * heads;
+        std::atomic<bool> failed(false);
+        auto runTask = [&](int task) {
+            const int b = task / heads;
+            const int h = task % heads;
+            const int64_t srcRow = fused;
+            std::vector<float> q(static_cast<size_t>(seq) * dim);
+            std::vector<float> k(static_cast<size_t>(seq) * dim);
+            std::vector<float> vt(static_cast<size_t>(seq) * dim);
+            std::vector<float> v(static_cast<size_t>(seq) * dim);
+            for (int s = 0; s < seq; ++s) {
+                const float* row = &source[(static_cast<int64_t>(b) * seq + s) * srcRow];
+                const int base = h * 3 * dim;
+                for (int d = 0; d < dim; ++d) {
+                    q[static_cast<size_t>(s) * dim + d] = row[base + d];
+                    k[static_cast<size_t>(s) * dim + d] = row[base + dim + d];
+                    v[static_cast<size_t>(s) * dim + d] = row[base + 2 * dim + d];
+                }
+            }
+            // V transposed to [dim, seq] keeps the value accumulation contiguous.
+            for (int s = 0; s < seq; ++s) {
+                for (int d = 0; d < dim; ++d) {
+                    vt[static_cast<size_t>(d) * seq + s] = v[static_cast<size_t>(s) * dim + d];
+                }
+            }
+            // Tiling over query rows bounds the score buffer at block * seq.
+            const int block = 64;
+            std::vector<float> scores(static_cast<size_t>(block) * seq);
+            for (int q0 = 0; q0 < seq; q0 += block) {
+                const int rows = std::min(block, seq - q0);
+                for (int i = 0; i < rows; ++i) {
+                    const float* qi = &q[static_cast<size_t>(q0 + i) * dim];
+                    float* row = &scores[static_cast<size_t>(i) * seq];
+                    for (int j = 0; j < seq; ++j) {
+                        const float* kj = &k[static_cast<size_t>(j) * dim];
+                        float acc0 = 0.f;
+                        float acc1 = 0.f;
+                        float acc2 = 0.f;
+                        float acc3 = 0.f;
+                        int d = 0;
+                        for (; d + 3 < dim; d += 4) {
+                            acc0 += qi[d] * kj[d];
+                            acc1 += qi[d + 1] * kj[d + 1];
+                            acc2 += qi[d + 2] * kj[d + 2];
+                            acc3 += qi[d + 3] * kj[d + 3];
+                        }
+                        for (; d < dim; ++d) acc0 += qi[d] * kj[d];
+                        row[j] = (acc0 + acc1 + acc2 + acc3) * mScale;
+                    }
+                    // Stable softmax over the key axis, as softmax_inside.cl.
+                    float maxValue = row[0];
+                    for (int j = 1; j < seq; ++j) maxValue = std::max(maxValue, row[j]);
+                    float sum = 0.f;
+                    for (int j = 0; j < seq; ++j) {
+                        row[j] = std::exp(row[j] - maxValue);
+                        sum += row[j];
+                    }
+                    const float inv = sum > 0.f ? 1.f / sum : 0.f;
+                    for (int j = 0; j < seq; ++j) row[j] *= inv;
+                }
+                for (int i = 0; i < rows; ++i) {
+                    const float* row = &scores[static_cast<size_t>(i) * seq];
+                    float* dst = &target[(static_cast<int64_t>(b) * seq + q0 + i) * merged + h * dim];
+                    for (int d = 0; d < dim; ++d) {
+                        const float* vd = &vt[static_cast<size_t>(d) * seq];
+                        float acc0 = 0.f;
+                        float acc1 = 0.f;
+                        float acc2 = 0.f;
+                        float acc3 = 0.f;
+                        int j = 0;
+                        for (; j + 3 < seq; j += 4) {
+                            acc0 += row[j] * vd[j];
+                            acc1 += row[j + 1] * vd[j + 1];
+                            acc2 += row[j + 2] * vd[j + 2];
+                            acc3 += row[j + 3] * vd[j + 3];
+                        }
+                        for (; j < seq; ++j) acc0 += row[j] * vd[j];
+                        dst[d] = acc0 + acc1 + acc2 + acc3;
+                    }
+                }
+            }
+        };
+
+        // One task per batch/head pair, spread over a small fixed pool. MNN has
+        // already split the operators that can use its own thread count, so the
+        // cap avoids nested oversubscription on phone CPUs.
+        const int workers = std::min(tasks, 8);
+        if (workers <= 1) {
+            try {
+                runTask(0);
+            } catch (const std::exception&) {
+                failed.store(true);
+            }
+        } else {
+            std::vector<std::thread> pool;
+            pool.reserve(static_cast<size_t>(workers));
+            for (int w = 0; w < workers; ++w) {
+                pool.emplace_back([&, w]() {
+                    for (int task = w; task < tasks; task += workers) {
+                        if (failed.load()) return;
+                        try {
+                            runTask(task);
+                        } catch (const std::exception&) {
+                            failed.store(true);
+                            return;
+                        }
+                    }
+                });
+            }
+            for (auto& thread : pool) thread.join();
+        }
+        if (failed.load()) {
+            MNN_ERROR("CPU FmhaV2 could not allocate a worker workspace.\n");
+            return OUT_OF_MEMORY;
+        }
+        packFromFloat(target.data(), outputs[0], mOut, core);
+        return NO_ERROR;
+    }
+
+private:
+    int mHeads = 0;
+    int mBatch = 0;
+    int mSeq = 0;
+    int mDim = 0;
+    float mScale = 1.f;
+    View mIn;
+    View mOut;
+    const CoreFunctions* mCore = nullptr;
+};
+
+// ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
 
@@ -516,6 +737,14 @@ public:
     }
 };
 
+class FmhaV2Creator : public CPUBackend::Creator {
+public:
+    Execution* onCreate(const std::vector<Tensor*>&, const std::vector<Tensor*>&, const Op* op,
+                        Backend* backend) const override {
+        return new CpuFmhaV2(backend, op);
+    }
+};
+
 }  // namespace
 
 void registerCpuSdOps() {
@@ -527,6 +756,7 @@ void registerCpuSdOps() {
         MNNGetExtraRuntimeCreator(MNN_FORWARD_CPU);
         CPUBackend::addCreator(OpType_GroupNorm, new GroupNormCreator());
         CPUBackend::addCreator(OpType_SplitGeLU, new SplitGeluCreator());
+        CPUBackend::addCreator(OpType_FmhaV2, new FmhaV2Creator());
     });
 }
 
