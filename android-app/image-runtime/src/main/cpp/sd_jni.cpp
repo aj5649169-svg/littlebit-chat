@@ -313,11 +313,10 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
             std::lock_guard<std::mutex> guard(progress_lock);
             progress_state.profile = "staged";
         }
-        cancelled.store(false);
-
         std::string finalError;
         for (int attempt = 0; attempt < attempts && !cancelled.load(); ++attempt) {
             const bool useGpu = wantsGpu && attempt == 0;
+            request.useGpu = useGpu;
             const std::string backend = useGpu ? "OpenCL GPU" : "CPU";
             begin_attempt(attempt, backend, effective);
             std::vector<uint8_t> output;

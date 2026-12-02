@@ -1,6 +1,7 @@
 #include "mnn_engine.h"
 
 #include "mnn_tokenizer.h"
+#include "mnn_forward.h"
 
 #include <MNN/Interpreter.hpp>
 #include <MNN/MNNForwardType.h>
@@ -12,6 +13,7 @@
 #include <MNN/expr/NeuralNetWorkOp.hpp>
 
 #include <algorithm>
+#include <android/log.h>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -143,7 +145,10 @@ ModuleHandle loadModule(
     const std::shared_ptr<MX::Executor::RuntimeManager>& runtime) {
     MX::Module::Config config;
     config.shapeMutable = false;
-    return ModuleHandle(MX::Module::load(inputs, outputs, path.c_str(), runtime, &config));
+    __android_log_print(ANDROID_LOG_INFO, "LittleBitMNN", "load begin %s", path.c_str());
+    auto* module = MX::Module::load(inputs, outputs, path.c_str(), runtime, &config);
+    __android_log_print(ANDROID_LOG_INFO, "LittleBitMNN", "load end %s module=%p", path.c_str(), module);
+    return ModuleHandle(module);
 }
 
 int inputDimension(MX::Module* module, const std::string& name, int dim, int fallback) {
@@ -206,18 +211,23 @@ VARP constFloat(const std::vector<float>& values, const std::vector<int>& shape)
 
 struct PreparedModule {
     MX::Module* module = nullptr;
-    bool prepared = false;
 
     std::vector<VARP> run(const std::vector<VARP>& inputs) {
-        if (!prepared) {
-            prepared = true;
-            const int code = module->traceOrOptimize(MNN::Interpreter::Session_Resize_Check);
-            if (code == 0) {
-                module->onForward(inputs);
-                module->traceOrOptimize(MNN::Interpreter::Session_Resize_Fix);
+        if (!module) throw std::runtime_error("MNN module is missing.");
+        for (const auto& input : inputs) {
+            if (!input.get() || !input->getInfo()) {
+                throw std::runtime_error("MNN module input is invalid.");
             }
         }
-        return module->onForward(inputs);
+        // Ordinary upstream onForward propagates resize/execute failures as an
+        // empty vector. Do not enable the optional resize cache: its pinned
+        // StaticModule/Pipeline implementation discards allocation errors.
+        __android_log_print(ANDROID_LOG_INFO, "LittleBitMNN", "forward begin module=%p inputs=%zu", module, inputs.size());
+        auto outputs = checkedForward(module, inputs, [](const VARP& output) {
+            return output.get() && output->getInfo() && output->readMap<float>();
+        });
+        __android_log_print(ANDROID_LOG_INFO, "LittleBitMNN", "forward end module=%p outputs=%zu", module, outputs.size());
+        return outputs;
     }
 };
 
@@ -241,9 +251,9 @@ std::shared_ptr<MX::Executor::RuntimeManager> makeRuntime(
     config.numThread = std::max(1, threads);
     if (gpu) config.mode = MNN_GPU_MEMORY_BUFFER | MNN_GPU_TUNING_FAST;
     MNN::BackendConfig backendConfig;
-    backendConfig.precision = MNN::BackendConfig::Precision_Normal;
+    backendConfig.precision = MNN::BackendConfig::Precision_Low;
     backendConfig.power = MNN::BackendConfig::Power_High;
-    backendConfig.memory = MNN::BackendConfig::Memory_Normal;
+    backendConfig.memory = MNN::BackendConfig::Memory_Low;
     config.backendConfig = &backendConfig;
 
     auto executor = MX::ExecutorScope::Current();
@@ -253,6 +263,7 @@ std::shared_ptr<MX::Executor::RuntimeManager> makeRuntime(
     }
     auto runtime = std::shared_ptr<MX::Executor::RuntimeManager>(
         MX::Executor::RuntimeManager::createRuntimeManager(config));
+    __android_log_print(ANDROID_LOG_INFO, "LittleBitMNN", "runtime backend=%s threads=%d", gpu ? "OpenCL" : "CPU", config.numThread);
     if (!runtime) return nullptr;
     if (gpu && !cache.empty()) runtime->setCache(cache);
     runtime->setHint(MNN::Interpreter::WINOGRAD_MEMORY_LEVEL, 0);
@@ -360,7 +371,7 @@ bool MnnEngine::generate(
                 if (outputs.empty() || outputs[0].get() == nullptr) throw std::runtime_error("MNN text encoder returned no output.");
                 std::vector<int> shape;
                 std::vector<float> values = readNchw(outputs[0], &shape);
-                if (shape.size() != 3) throw std::runtime_error("MNN text encoder returned an unexpected shape.");
+                if (shape.size() != 3 || shape[0] != batch || shape[1] != kTextLen || shape[2] <= 0) throw std::runtime_error("MNN text encoder returned an unexpected shape.");
                 if (shape[0] == 2) {
                     embeddings = std::move(values);
                 } else {
@@ -476,6 +487,9 @@ bool MnnEngine::generate(
                 throw std::runtime_error("MNN UNet expects an unsupported input channel count.");
             }
             const bool inpainting = unetChannels == 9 && hasPhoto && hasMask && !maskedLatent.empty();
+            if (unetChannels == 9 && !inpainting) {
+                throw std::runtime_error("MNN inpainting UNet requires a photo, mask and VAE encoder.");
+            }
             PreparedModule prepared{unet.get()};
 
             latent.assign(static_cast<size_t>(4) * latentH * latentW, 0.f);
@@ -509,8 +523,16 @@ bool MnnEngine::generate(
             if (inpainting) maskedConst = constFloat(maskedLatent, {1, 4, latentH, latentW});
 
             std::vector<VARP> ets;
+            // Keep the input allocation alive across forwards, as in upstream
+            // StableDiffusion::load/unet; only its contents change each step.
+            VARP latentInput = floatInput(latent, {1, 4, latentH, latentW});
+            VARP timeInput = intInput({0}, {1});
             auto buildSample = [&](const std::vector<float>& values) {
-                VARP base = floatInput(values, {1, 4, latentH, latentW});
+                requireElements(values.size(), {1, 4, latentH, latentW});
+                float* data = latentInput->writeMap<float>();
+                if (!data) throw std::runtime_error("MNN could not map the latent input.");
+                std::memcpy(data, values.data(), values.size() * sizeof(float));
+                VARP base = latentInput;
                 if (inpainting) {
                     VARP concat = _Concat({base, maskConst, maskedConst}, 1);
                     if (unetBatch == 2) concat = _Concat({concat, concat}, 0);
@@ -535,7 +557,10 @@ bool MnnEngine::generate(
             // fail to allocate it under memory pressure, so never write through
             // the raw writeMap pointer unchecked.
             auto timestepInput = [&](int timestep) {
-                return intInput({timestep}, {1});
+                int* data = timeInput->writeMap<int>();
+                if (!data) throw std::runtime_error("MNN could not map the timestep input.");
+                data[0] = timestep;
+                return timeInput;
             };
             auto predict = [&](const std::vector<float>& values, int timestep) {
                 std::vector<VARP> outputs;
@@ -545,11 +570,16 @@ bool MnnEngine::generate(
                 } else {
                     auto uncond = prepared.run(
                         {buildSample(values), timestepInput(timestep), uncondEmbedding});
+                    // A subsequent forward may reuse the module's output
+                    // storage. Materialize the unconditional prediction first.
+                    std::vector<int> uncondShape;
+                    auto uncondValues = readNchw(uncond[0], &uncondShape);
+                    VARP uncondSnapshot = constFloat(uncondValues, uncondShape);
                     auto cond = prepared.run(
                         {buildSample(values), timestepInput(timestep), condEmbedding});
                     if (uncond.empty() || cond.empty()) throw std::runtime_error("MNN UNet returned no output.");
-                    VARP difference = _Subtract(cond[0], uncond[0]);
-                    outputs = {_Add(uncond[0], _Multiply(_Const(cfg), difference))};
+                    VARP difference = _Subtract(_Convert(cond[0], NCHW), uncondSnapshot);
+                    outputs = {_Add(uncondSnapshot, _Multiply(_Const(cfg), difference))};
                 }
                 if (outputs.empty() || outputs[0].get() == nullptr) throw std::runtime_error("MNN UNet returned no output.");
                 // Pipeline modules may return NC4HW4; channel/batch splits and
@@ -583,7 +613,7 @@ bool MnnEngine::generate(
             const auto pndmStep = [&](VARP sample, VARP modelOutput, int index, VARP* keep) {
                 int timestep = timesteps[index];
                 int previous = 0;
-                float alphaPrev = 1.f;
+                float alphaPrev = alphas[0];
                 if (index + 1 < effective) {
                     previous = timesteps[index + 1];
                     alphaPrev = alphas[std::clamp(previous, 0, 999)];
@@ -644,16 +674,21 @@ bool MnnEngine::generate(
             VARP keep;
             for (int i = 0; i < effective; ++i) {
                 ensureNotCancelled(cancelled);
+                __android_log_print(ANDROID_LOG_INFO, "LittleBitMNN", "sample begin step=%d timestep=%d", i, timesteps[i]);
                 VARP predicted = predict(latent, timesteps[i]);
+                std::vector<int> predictionShape;
+                auto predictionValues = readNchw(predicted, &predictionShape);
+                predicted = constFloat(predictionValues, predictionShape);
+                __android_log_print(ANDROID_LOG_INFO, "LittleBitMNN", "scheduler begin step=%d", i);
                 VARP next = turbo ? lcmStep(sample, predicted, i, &keep)
                                   : pndmStep(sample, predicted, i, &keep);
                 if (blendMask) {
                     VARP mask3 = _Concat({maskConst, maskConst, maskConst, maskConst}, 1);
-                    next = _Add(_Multiply(mask3, initConst), _Multiply(_Subtract(_Const(1.f), mask3), next));
+                    next = _Add(_Multiply(mask3, next), _Multiply(_Subtract(_Const(1.f), mask3), initConst));
                 }
-                sample = next;
                 std::vector<int> shape;
-                latent = readNchw(sample, &shape);
+                latent = readNchw(next, &shape);
+                sample = constFloat(latent, {1, 4, latentH, latentW});
                 // Validate before the next iteration feeds this latent back into
                 // floatInput: a mismatched shape would otherwise copy the host
                 // vector past the tensor it was allocated for.
@@ -701,11 +736,13 @@ bool MnnEngine::generate(
             }
         }
         if (progress) progress(kPhaseVae, 1, 1);
+        ensureNotCancelled(cancelled);
         return true;
     } catch (const Cancelled&) {
         if (error) *error = "Cancelled";
         return false;
     } catch (const std::exception& exception) {
+        __android_log_print(ANDROID_LOG_ERROR, "LittleBitMNN", "failed stage=%s error=%s", stage.c_str(), exception.what());
         if (error) {
             const std::string message = exception.what();
             // Messages that already name their module stay as they are; the rest
