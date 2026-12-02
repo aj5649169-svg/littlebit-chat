@@ -5,7 +5,6 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import java.util.Locale
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -49,7 +48,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import com.littlebit.chat.BuildConfig
 import com.littlebit.chat.data.ResumableModelDownloader
@@ -66,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,7 +76,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.littlebit.chat.data.ChatQuantization
 import com.littlebit.chat.data.ModelEntry
+import com.littlebit.chat.data.ModelHubCatalog
+import com.littlebit.chat.data.catalogueFileSize
+import com.littlebit.chat.data.catalogueParameters
 import com.littlebit.chat.data.ModelsCatalog
 import com.littlebit.chat.data.RamBudgetEstimator
 import com.littlebit.chat.ui.theme.CrispShapes
@@ -88,8 +91,9 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val RecommendedColor = ObsidianAmber.success
-private val ExperimentalColor = ObsidianAmber.experimental
+private enum class CatalogSection(val label: String) {
+    CHAT("Chat Models"), VISION("Vision Models"), IMAGE("Image Generation"),
+}
 
 /**
  * Model Hub: RAM-fit overview, staged/linked local GGUFs, and grouped catalog
@@ -104,9 +108,13 @@ fun ModelHubScreen(
     onMenu: () -> Unit = onBack,
 ) {
     val context = LocalContext.current
-    var models by remember { mutableStateOf<List<ModelEntry>?>(null) }
+    var models by remember { mutableStateOf<ModelHubCatalog?>(null) }
     var confirmHeavy by remember { mutableStateOf<ModelEntry?>(null) }
-    var crispFilter by remember { mutableStateOf("All") }
+    var section by rememberSaveable { mutableStateOf(CatalogSection.CHAT) }
+    var quantFilter by rememberSaveable { mutableStateOf<ChatQuantization?>(null) }
+    var parameterFilter by rememberSaveable { mutableStateOf<Double?>(null) }
+    var showVisionSetup by rememberSaveable { mutableStateOf(false) }
+    var showImageSetup by rememberSaveable { mutableStateOf(false) }
     var showArmInfo by remember { mutableStateOf(false) }
     var showQ1Info by remember { mutableStateOf(false) }
 
@@ -454,85 +462,130 @@ fun ModelHubScreen(
                     )
                 }
             } else {
-                item(key = "arm-disclosure") {
-                    TechnicalDisclosureCard(
-                        title = "Q4_0 · ARM online repacking",
-                        expanded = showArmInfo,
-                        onToggle = { showArmInfo = !showArmInfo },
-                        body = "On modern ARM phones, llama.cpp repacks Q4_0 weights for NEON SIMD at load time, giving roughly 2–3× faster prompt prefill than un-repacked quants.",
-                    )
-                }
-                item(key = "filters") {
-                    // UI-01: the last chip was clipped to "Visior" on 390 dp.
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        for (name in listOf("All", "3B–4B Fast", "8B Heavy")) {
+                item(key = "catalogue-sections", contentType = "catalogue-navigation") {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (choice in CatalogSection.entries) {
                             FilterChip(
-                                selected = crispFilter == name,
-                                onClick = { crispFilter = name },
-                                shape = CrispShapes.pill,
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                ),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (crispFilter == name) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                ),
-                                label = { Text(name, maxLines = 1, softWrap = false) },
+                                selected = section == choice,
+                                onClick = { section = choice },
+                                label = { Text(choice.label, maxLines = 1, softWrap = false) },
                             )
                         }
                     }
                 }
-                for (tier in ModelsCatalog.TIER_ORDER) {
-                    val group = catalog.filter {
-                        val matchesCrisp = when (crispFilter) {
-                            "3B–4B Fast" -> it.tier == "Compact" || it.tier == "0.55-Bit (LittleBit)"
-                            "8B Heavy" -> it.tier == "8B spotlight" || it.tier == "Large 2-bit"
-                            else -> true
-                        }
-                        it.tier == tier && matchesCrisp
-                    }
-                    if (group.isEmpty()) continue
-                    item(key = "tier-$tier") {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                group.first().tierLabel,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                when (section) {
+                    CatalogSection.CHAT -> {
+                        item(key = "arm-disclosure") {
+                            TechnicalDisclosureCard(
+                                title = "Q4_0 · ARM online repacking",
+                                expanded = showArmInfo,
+                                onToggle = { showArmInfo = !showArmInfo },
+                                body = "On supported ARM phones, llama.cpp can repack Q4_0 weights for faster prefill. Different quantization formats use their compatible kernels.",
                             )
-                            if (tier == "0.55-Bit (LittleBit)") {
-                                TechnicalDisclosureCard(
-                                    title = "0.55-Bit (Q1_0) · Advanced conversion",
-                                    expanded = showQ1Info,
-                                    onToggle = { showQ1Info = !showQ1Info },
-                                    body = "Q1_0 is an experimental conversion-only quantization with no prebuilt checkpoint. It fits 8B in ~1.2 GiB RAM; keep a 2-bit or Q4_0 model for daily tasks.",
+                        }
+                        item(key = "catalogue-filters", contentType = "catalogue-navigation") {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                CatalogFilter(
+                                    title = "Quantization",
+                                    entries = ChatQuantization.entries,
+                                    selected = quantFilter,
+                                    label = { it.label },
+                                    onSelect = { quantFilter = it },
+                                )
+                                CatalogFilter(
+                                    title = "Parameter count",
+                                    entries = catalog.chat.map { it.parametersB }.distinct().sorted(),
+                                    selected = parameterFilter,
+                                    label = ::catalogueParameters,
+                                    onSelect = { parameterFilter = it },
+                                )
+                            }
+                        }
+                        val matches = catalog.chat.filter { ModelsCatalog.matches(it, quantFilter, parameterFilter) }
+                        if (matches.isEmpty()) {
+                            item(key = "catalogue-empty") {
+                                Text("No chat models match both filters.", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        for (category in ChatQuantization.entries) {
+                            val group = matches.filter { it.category == category }
+                            if (group.isEmpty()) continue
+                            item(key = "quantization-${category.name}", contentType = "catalogue-heading") {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("${category.label} · ${category.description}", style = MaterialTheme.typography.titleSmall)
+                                    if (category == ChatQuantization.LITTLEBIT) {
+                                        TechnicalDisclosureCard(
+                                            title = "LittleBit conversion",
+                                            expanded = showQ1Info,
+                                            onToggle = { showQ1Info = !showQ1Info },
+                                            body = "LittleBit’s factorized Q1_0 conversion is experimental. The guide explains how to build a checkpoint. Low-bit weights can reduce answer quality.",
+                                        )
+                                    } else if (category == ChatQuantization.TWO) {
+                                        Text(
+                                            "Smaller files and lower memory use. Expect some quality loss compared with 4-bit.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                            items(group, key = { "catalog-${it.id}" }, contentType = { "chat-model" }) { entry ->
+                                ModelCard(
+                                    entry = entry,
+                                    fit = fit(entry),
+                                    download = vm.modelDownload?.takeIf { it.modelId == entry.id },
+                                    onDownload = {
+                                        when {
+                                            !entry.downloadable -> openInChrome(entry.url)
+                                            fit(entry) == "May OOM" -> confirmHeavy = entry
+                                            BuildConfig.WEB_SEARCH -> vm.startModelDownload(entry)
+                                            else -> openInChrome(entry.url)
+                                        }
+                                    },
+                                    onOpenLink = ::openInChrome,
+                                    onPause = vm::pauseModelDownload,
+                                    onResume = vm::resumeModelDownload,
+                                    onCancel = vm::cancelModelDownload,
                                 )
                             }
                         }
                     }
-                    items(group, key = { it.id }) { entry ->
-                        ModelCard(
-                            entry = entry,
-                            fit = fit(entry),
-                            download = vm.modelDownload?.takeIf { it.modelId == entry.id },
-                            onDownload = {
-                                when {
-                                    fit(entry) == "May OOM" -> confirmHeavy = entry
-                                    // FEAT-04: standard downloads in-app and resumes;
-                                    // offline keeps the zero-network browser hand-off.
-                                    BuildConfig.WEB_SEARCH -> vm.startModelDownload(entry)
-                                    else -> openInChrome(entry.url)
-                                }
-                            },
-                            onPause = vm::pauseModelDownload,
-                            onResume = vm::resumeModelDownload,
-                            onCancel = vm::cancelModelDownload,
-                        )
+                    CatalogSection.VISION -> {
+                        item(key = "vision-setup", contentType = "catalogue-guide") {
+                            TechnicalDisclosureCard(
+                                title = "Quick Setup · Vision",
+                                expanded = showVisionSetup,
+                                onToggle = { showVisionSetup = !showVisionSetup },
+                                body = "1. Download the Vision GGUF.\n" +
+                                    "2. Download the matching mmproj from the same card.\n" +
+                                    "3. Select Import in Model Hub and pick the language model.\n" +
+                                    "4. Open its model actions and choose Import vision projector.\n" +
+                                    "5. Load or reload the model, attach a photo in Chat, and ask a question.\n\n" +
+                                    "A text-only GGUF cannot understand images. A projector must match the corresponding model and size.",
+                            )
+                        }
+                        items(catalog.vision, key = { "vision-${it.id}" }, contentType = { "vision-model" }) { entry ->
+                            VisionCatalogCard(entry, ::openInChrome)
+                        }
+                    }
+                    CatalogSection.IMAGE -> {
+                        item(key = "image-setup", contentType = "catalogue-guide") {
+                            TechnicalDisclosureCard(
+                                title = "Quick Setup · Image Generation",
+                                expanded = showImageSetup,
+                                onToggle = { showImageSetup = !showImageSetup },
+                                body = "1. Open Bundle files and download them into one folder, keeping their names.\n" +
+                                    "2. Open Image Studio and tap Import folder. If you already have a ZIP of that bundle, use Import ZIP and confirm staging.\n" +
+                                    "3. Enter a prompt and tap Generate.\n" +
+                                    "4. Tap Save or Share on the result.",
+                            )
+                        }
+                        item(key = "catalogue-open-studio") {
+                            TonalPillButton(text = "Open Image Studio", onClick = onOpenStudio)
+                        }
+                        items(catalog.images, key = { "image-${it.id}" }, contentType = { "image-bundle" }) { entry ->
+                            ImageCatalogCard(entry, ::openInChrome)
+                        }
                     }
                 }
                 item(key = "footer") { Spacer(Modifier.height(20.dp)) }
@@ -549,7 +602,7 @@ fun ModelHubScreen(
             title = { Text("Model may exceed available RAM") },
             text = {
                 Text(
-                    "${entry.name} (${"%.1f".format(entry.sizeGB)} GB) is a heavyweight model. On phones with less RAM it may fail to load or close other apps. Continue?",
+                    "${entry.name} (${catalogueFileSize(entry.fileBytes)} file) may exceed usable device RAM. Context and backend overhead are additional. Continue downloading?",
                 )
             },
             confirmButton = {
@@ -907,6 +960,7 @@ private fun ModelCard(
     fit: String,
     download: ResumableModelDownloader.Progress?,
     onDownload: () -> Unit,
+    onOpenLink: (String) -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
@@ -917,46 +971,37 @@ private fun ModelCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Column(Modifier.weight(1f)) {
-                    Text(entry.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        "${String.format(Locale.US, "%.1f", entry.sizeGB)} GB · ${entry.quant} · Download",
-                        style = MonoTelemetry.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                BadgeChip(entry.quant, MaterialTheme.colorScheme.primary)
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(entry.name, style = MaterialTheme.typography.titleSmall)
+            val fileInfo = if (entry.downloadable) "${catalogueFileSize(entry.fileBytes)} download" else "Conversion only"
+            Text(
+                "${entry.quant} · $fileInfo · ${entry.publisher}",
+                style = MonoTelemetry.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+            )
+            Text("${catalogueParameters(entry.parametersB)} · ${entry.intendedUse}", style = MaterialTheme.typography.bodySmall)
+            Text(entry.compatibility, style = MaterialTheme.typography.bodySmall)
+            if (entry.downloadable) {
+                val estimate = if (entry.experimental) "" else " · $fit"
                 Text(
-                    fit,
+                    "Estimated device RAM: ${entry.recommendedRamGb} GB+$estimate",
                     style = MaterialTheme.typography.labelMedium,
-                    color = when (fit) {
-                        "Great fit" -> ObsidianAmber.successBright
-                        "May OOM" -> MaterialTheme.colorScheme.error
-                        else -> MaterialTheme.colorScheme.primary
-                    },
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    color = if (fit == "May OOM") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TonalPillButton(
-                    text = "Download",
-                    icon = Icons.Default.Download,
+                    text = if (entry.downloadable) "Download" else "Conversion guide",
+                    icon = if (entry.downloadable) Icons.Default.Download else null,
                     onClick = onDownload,
                 )
-            }
-            download?.let { state -> DownloadRow(state, onPause, onResume, onCancel) }
-            if (entry.recommended || entry.experimental || entry.tier == "0.55-Bit (LittleBit)") {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (entry.recommended) BadgeChip("Recommended", RecommendedColor)
-                    if (entry.tier == "0.55-Bit (LittleBit)") BadgeChip("Advanced · conversion", ExperimentalColor)
-                    if (entry.experimental) BadgeChip("Experimental", ExperimentalColor)
+                if (BuildConfig.WEB_SEARCH && entry.downloadable) {
+                    TonalPillButton(text = "Open download link", onClick = { onOpenLink(entry.url) })
+                }
+                val licenseUrl = entry.licenseUrl
+                if (entry.license != null && licenseUrl != null) {
+                    TonalPillButton(text = entry.license, onClick = { onOpenLink(licenseUrl) })
                 }
             }
+            download?.let { state -> DownloadRow(state, onPause, onResume, onCancel) }
             entry.ramWarning?.let { warning ->
                 Text(
                     warning,
