@@ -83,6 +83,7 @@ internal object LlamaJni {
     external fun nativeArchitecture(handle: Long): String
     external fun nativeModelDesc(handle: Long): String
     external fun nativeModelGpuLayers(handle: Long): Int
+    external fun nativeBackendDetail(handle: Long): String
     external fun nativeModelSizeBytes(handle: Long): Long
     external fun nativeModelFtype(handle: Long): String
 

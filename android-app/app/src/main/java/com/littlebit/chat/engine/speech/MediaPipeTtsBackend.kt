@@ -58,6 +58,9 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
     /** A release timed out while a clause was synthesising; that call closes. */
     @Volatile private var deferredClose = false
 
+    /** True only once the native task and player are actually released. */
+    @Volatile private var closed = true
+
     /** Threads inside [speak]; read and written under [lifecycle]. */
     private var inFlight = 0
 
@@ -92,6 +95,7 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
         }
         engine = created
         loadedStamp = stamp
+        closed = false
         return true
     }
 
@@ -210,7 +214,7 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
         player.stop()
     }
 
-    override fun release() {
+    override fun release(): Boolean {
         closing = true
         stop()
         val deadline = System.currentTimeMillis() + RELEASE_WAIT_MS
@@ -225,16 +229,37 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
             // so the model is never abandoned for the life of the process.
             deferredClose = true
             Log.w(TAG, "Kokoro still busy; closing when the clause returns")
-            return
+            return false
         }
         closeNow()
+        return closed
     }
+
+    /**
+     * Waits (bounded) for a deferred close to finish.
+     *
+     * The engine hand-off calls this before letting another model allocate: a
+     * release that was reported as complete while the native task was still
+     * alive let a GGUF load race Kokoro for the same memory.
+     */
+    fun awaitClosed(timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!closed && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        return closed
+    }
+
+    /** True while a release is still waiting for an in-flight clause. */
+    fun isClosing(): Boolean = closing && !closed
 
     /** Closes the native task and releases the player; only with nothing in flight. */
     private fun closeNow() {
+        if (closed) return
         deferredClose = false
         closeEngine()
         runCatching { player.release() }
+        closed = true
+        // Fully released: a later speak/prepare may open the bundle again.
+        closing = false
     }
 
     private fun closeEngine() {

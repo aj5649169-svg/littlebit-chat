@@ -15,9 +15,9 @@ import org.junit.Test
 class VersionMetadataTest {
 
     @Test
-    fun `version code and name identify 3_0_1`() {
-        assertEquals(301, BuildConfig.VERSION_CODE)
-        assertEquals("3.0.1", BuildConfig.VERSION_NAME)
+    fun `version code and name identify the repair release`() {
+        assertEquals(320, BuildConfig.VERSION_CODE)
+        assertEquals("3.2.0", BuildConfig.VERSION_NAME)
     }
 
     @Test

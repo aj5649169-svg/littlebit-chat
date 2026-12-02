@@ -397,6 +397,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var localModels by mutableStateOf<List<File>>(emptyList())
         private set
+
+    /** Imported mmproj GGUF projectors, listed apart from the chat models. */
+    var localProjectors by mutableStateOf<List<File>>(emptyList())
+        private set
     var loadError by mutableStateOf<String?>(null)
         private set
     var isCopyingModel by mutableStateOf(false)
@@ -1682,6 +1686,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshLocalModels() {
         viewModelScope.launch(Dispatchers.IO) {
             localModels = ModelFiles.listLocalModels(getApplication())
+            localProjectors = ModelFiles.listProjectors(getApplication())
         }
     }
 
@@ -1714,6 +1719,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         settings.linkedModelNames = docs.toString()
         if (settings.lastModelPath == source) settings.lastModelPath = null
         if (lastDirectUri?.toString() == source) lastDirectUri = null
+        // The projector is stored under the document URI; drop it with the link.
+        settings.setProjectorFor(source, null)
         copyFallbackAvailable = false
         runCatching { getApplication<Application>().contentResolver.releasePersistableUriPermission(
             Uri.parse(source), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
@@ -2011,6 +2018,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     throw IllegalStateException("Could not delete ${file.name}.")
                 }
                 localModels = ModelFiles.listLocalModels(getApplication())
+                localProjectors = ModelFiles.listProjectors(getApplication())
                 loadError = null
                 loadStatus = "Deleted ${file.name}."
             } catch (t: CancellationException) {
@@ -2033,6 +2041,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
             require(name.endsWith(".gguf", ignoreCase = true)) {
                 "Only .gguf model files can be loaded."
+            }
+            require(!ModelFiles.isVisionProjector(file)) {
+                "This GGUF is a CLIP vision projector (mmproj), not a language model. " +
+                    "Attach it to its model from Model Hub → model actions → Import vision projector."
             }
 
             // symmetric auto-unload: a running or stalled Image Studio job is
@@ -2104,6 +2116,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (vulkanLoad) VulkanCrashGuard.clear(getApplication<Application>().filesDir)
             }
             cacheSession = null
+            Diagnostics.record("model", "BACKEND_EFFECTIVE", engine.backendDetail())
             attachProjector(source)
             if (gpuLayers > 0 && info.gpuLayers == 0) {
                 ui { chatError = "Vulkan unavailable for this load. Using CPU · KleidiAI." }
@@ -4686,8 +4699,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // of native memory that the device counted as free only because nothing
         // else asked for it. A GGUF load or an image generation is exactly that
         // ask, so hand the memory back before it starts; both re-open lazily.
-        ttsController?.releaseModel()
-        asrController?.releaseModel()
+        val ttsReleased = ttsController?.releaseModel() ?: true
+        val asrReleased = asrController?.releaseModel() ?: true
+        if (!ttsReleased || !asrReleased) {
+            // Never report a speech release that has not happened: the native
+            // bundles are still draining, and the next engine allocation will
+            // race them for the same memory.
+            Diagnostics.record(
+                "speech", "SPEECH_RELEASE_PENDING",
+                "tts=$ttsReleased asr=$asrReleased",
+            )
+            ui { chatError = "A speech model is still closing. Wait a moment before loading another engine." }
+        }
     }
 
     // --------------------------------------------------------------- KV cache

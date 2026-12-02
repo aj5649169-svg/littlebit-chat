@@ -80,10 +80,31 @@ object ModelFiles {
         }
     }
 
+    /**
+     * True when [file] is a CLIP mmproj vision projector.
+     *
+     * The GGUF architecture is the only reliable classifier: a projector is a
+     * normal `.gguf` in the same directory as the models, so listing by
+     * extension alone presented it as a loadable language model.
+     */
+    fun isVisionProjector(file: File): Boolean = runCatching {
+        file.inputStream().use { GgufHeader.read(it.channel).arch == "clip" }
+    }.getOrDefault(false)
+
+    /** Chat models only; projector files are returned by [listProjectors]. */
     fun listLocalModels(context: Context): List<File> {
         val modelsDir = File(context.filesDir, "models")
         return modelsDir.listFiles()
-            ?.filter { it.isFile && it.extension.equals("gguf", ignoreCase = true) }
+            ?.filter { it.isFile && it.extension.equals("gguf", ignoreCase = true) && !isVisionProjector(it) }
+            ?.sortedBy { it.name.lowercase() }
+            ?: emptyList()
+    }
+
+    /** Imported mmproj projectors, shown separately from the language models. */
+    fun listProjectors(context: Context): List<File> {
+        val modelsDir = File(context.filesDir, "models")
+        return modelsDir.listFiles()
+            ?.filter { it.isFile && it.extension.equals("gguf", ignoreCase = true) && isVisionProjector(it) }
             ?.sortedBy { it.name.lowercase() }
             ?: emptyList()
     }

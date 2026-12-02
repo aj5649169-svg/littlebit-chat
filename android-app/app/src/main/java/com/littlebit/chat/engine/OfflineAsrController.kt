@@ -107,7 +107,7 @@ class OfflineAsrController(context: Context) {
      * call returns only once the native model is really gone. The next start
      * prepares the model again.
      */
-    suspend fun releaseModel() {
+    suspend fun releaseModel(): Boolean {
         val engine = withContext(Dispatchers.Main.immediate) {
             val released = neural ?: return@withContext null
             neural = null
@@ -118,8 +118,11 @@ class OfflineAsrController(context: Context) {
             finish()
             _partial.value = ""
             released
-        } ?: return
-        withContext(Dispatchers.IO) { engine.release() }
+        } ?: return true
+        // The transcriber closes only after its worker has left inference. A
+        // false result means it is still draining, which the caller must not
+        // report as released.
+        return withContext(Dispatchers.IO) { engine.release() }
     }
 
     private fun startOnMain() {

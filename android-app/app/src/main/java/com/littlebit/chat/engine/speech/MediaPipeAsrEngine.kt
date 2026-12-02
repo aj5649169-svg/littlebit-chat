@@ -65,6 +65,13 @@ class MediaPipeAsrEngine(private val context: Context) {
     /** Non-null when the reader thread could not keep capturing. */
     @Volatile private var failure: String? = null
 
+    /**
+     * Last interim hypothesis published by [consume]. A stop can land while the
+     * decoder still has the last words as an interim segment; that text is the
+     * user's utterance and must survive a failed final flush.
+     */
+    @Volatile private var lastPreview = ""
+
     private var queue: ArrayBlockingQueue<FloatArray>? = null
 
     private var reader: Thread? = null
@@ -115,6 +122,7 @@ class MediaPipeAsrEngine(private val context: Context) {
             val chunks = ArrayBlockingQueue<FloatArray>(QUEUE_CHUNKS)
             committed = ""
             committedSegments.clear()
+            lastPreview = ""
             failure = null
             if (!runCatching { input.startRecording() }.isSuccess) {
                 input.release()
@@ -188,7 +196,13 @@ class MediaPipeAsrEngine(private val context: Context) {
             while (mode != MODE_IDLE && mode != MODE_CANCEL) {
                 val read = input.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
                 if (read < 0) {
-                    failReader("The microphone returned an error ($read).")
+                    // AudioRecord.stop() makes a blocking read return
+                    // ERROR_INVALID_OPERATION (-3). That is the expected end of
+                    // an intentional stop, not a capture failure: reporting it
+                    // as one replaced the final transcript with an error.
+                    if (mode == MODE_RUNNING) {
+                        failReader("The microphone returned an error ($read).")
+                    }
                     return
                 }
                 if (read == 0) {
@@ -260,9 +274,14 @@ class MediaPipeAsrEngine(private val context: Context) {
                     runCatching { audio.finishStream() }
                 } else {
                     val tail = runCatching { audio.finishStream() }.getOrNull()
+                    consume(id, tail)
+                    // A stop that raced the decoder, or a microphone error after
+                    // the user had already spoken, must not discard the words
+                    // that were transcribed before it.
                     if (report == null) {
-                        consume(id, tail)
                         deliverFinal(id)
+                    } else {
+                        deliverRecovered(id)
                     }
                 }
                 // Keep the decoder warm for an immediate re-tap.
@@ -312,12 +331,28 @@ class MediaPipeAsrEngine(private val context: Context) {
             interim.isEmpty() -> committed
             else -> "$committed $interim"
         }
-        if (preview.isNotEmpty()) onPartial?.invoke(id, preview)
+        if (preview.isNotEmpty()) {
+            lastPreview = preview
+            onPartial?.invoke(id, preview)
+        }
     }
 
     private fun deliverFinal(id: Long) {
-        val text = committed.trim()
+        val text = committed.trim().ifEmpty { lastPreview.trim() }
         committed = ""
+        lastPreview = ""
+        if (text.isNotEmpty()) onFinal?.invoke(id, text)
+    }
+
+    /**
+     * Delivers what was heard before a stop/capture failure. The error itself
+     * is reported by the caller (report != null); this only rescues the text so
+     * a late AudioRecord error cannot make the owner's sentence disappear.
+     */
+    private fun deliverRecovered(id: Long) {
+        val text = committed.trim().ifEmpty { lastPreview.trim() }
+        committed = ""
+        lastPreview = ""
         if (text.isNotEmpty()) onFinal?.invoke(id, text)
     }
 

@@ -402,7 +402,7 @@ fun ModelHubScreen(
             item(key = "my-local-header") {
                 Column {
                     Text("My Local Models", style = MaterialTheme.typography.titleMedium)
-                    if (vm.localModels.isEmpty() && vm.linkedModels.isEmpty()) {
+                    if (vm.localModels.isEmpty() && vm.linkedModels.isEmpty() && vm.localProjectors.isEmpty()) {
                         Text(
                             "Linked or imported .gguf models appear here for 1-tap loading.",
                             style = MaterialTheme.typography.bodySmall,
@@ -430,6 +430,18 @@ fun ModelHubScreen(
                     onLoad = { vm.loadModelFromUri(Uri.parse(uri)) },
                     onUnlink = { vm.forgetDocument(uri) },
                 )
+            }
+            if (vm.localProjectors.isNotEmpty()) {
+                item(key = "my-projector-header") {
+                    Text("Vision projectors", style = MaterialTheme.typography.titleMedium)
+                }
+                items(vm.localProjectors, key = { "projector-${it.absolutePath}" }) { file ->
+                    ProjectorFileCard(
+                        file = file,
+                        enabled = !vm.busy,
+                        onDelete = { vm.deleteLocalModel(file) },
+                    )
+                }
             }
 
             val catalog = models
@@ -727,6 +739,38 @@ private fun LinkedModelCard(
     onUnlink: () -> Unit,
 ) {
     var menuOpen by remember(uri) { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // A directly linked SAF model is keyed by its document URI, the same key
+    // ChatViewModel loads the projector under after this card registers it.
+    var projector by remember(uri) { mutableStateOf(vm.projectorForModel(uri)) }
+    var importingProjector by remember(uri) { mutableStateOf(false) }
+    val pickProjector = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { picked ->
+        if (picked == null) return@rememberLauncherForActivityResult
+        importingProjector = true
+        scope.launch {
+            val imported = runCatching {
+                withContext(Dispatchers.IO) {
+                    val path = com.littlebit.chat.data.ModelFiles
+                        .copyModelToAppStorage(context, picked).absolutePath
+                    val arch = java.io.File(path).inputStream().use {
+                        com.littlebit.chat.data.GgufHeader.read(it.channel).arch
+                    }
+                    require(arch == "clip") {
+                        "this GGUF is '$arch', not a CLIP mmproj vision projector"
+                    }
+                    path
+                }
+            }
+            importingProjector = false
+            imported.onSuccess { path ->
+                vm.registerProjector(uri, path)
+                projector = path
+            }.onFailure { vm.reportError("Projector import failed: ${it.message}") }
+        }
+    }
     Card(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shape = CrispShapes.card,
@@ -737,6 +781,15 @@ private fun LinkedModelCard(
                 Column(Modifier.weight(1f)) {
                     Text(modelTitle(name), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("Direct SAF · 0 B copied", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        when {
+                            importingProjector -> "Importing vision projector…"
+                            projector != null -> "Vision · mmproj imported"
+                            else -> "Text only · no projector"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 TonalPillButton(text = "Load", primary = true, enabled = enabled, onClick = onLoad)
                 Box {
@@ -744,6 +797,23 @@ private fun LinkedModelCard(
                         Icon(Icons.Default.MoreVert, contentDescription = "Linked model actions")
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (projector == null) "Import vision projector" else "Replace vision projector") },
+                            leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                            enabled = !importingProjector,
+                            onClick = { menuOpen = false; pickProjector.launch(arrayOf("*/*")) },
+                        )
+                        if (projector != null) {
+                            DropdownMenuItem(
+                                text = { Text("Remove vision projector") },
+                                enabled = !importingProjector,
+                                onClick = {
+                                    menuOpen = false
+                                    vm.registerProjectorRemoval(uri)
+                                    projector = null
+                                },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Unlink") },
                             enabled = enabled,
@@ -753,6 +823,34 @@ private fun LinkedModelCard(
                 }
             }
             HeaderSummary(vm, uri)
+        }
+    }
+}
+
+@Composable
+private fun ProjectorFileCard(
+    file: File,
+    enabled: Boolean,
+    onDelete: () -> Unit,
+) {
+    Card(
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = CrispShapes.card,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(modelTitle(file.name), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "CLIP mmproj · %.2f GB".format(file.length() / 1e9),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TonalPillButton(text = "Delete", enabled = enabled, onClick = onDelete)
         }
     }
 }
