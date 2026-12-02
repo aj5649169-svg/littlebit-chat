@@ -134,3 +134,41 @@ remain uncontrolled (quantization, thermal state, background load). `ctx_init` /
 names the ARM64 features actually present; `prompt_reuse` names the KV prefix reuse. A
 single device log can now separate CPU fallback, quantization/kernel choice and context
 resets instead of guessing from tokens/sec.
+
+## CI verification on the perf branch
+
+- `5fc6474`: Static analysis #61 passed. APK #178 and Qodana #66 were dispatched on the
+  same SHA; Qodana #66 failed after 74 s with `qodana scan failed with exit code 1`.
+  The job log shows Gradle dependency resolution failing inside the Qodana container, not
+  a code finding: `Could not find org.ow2.asm:asm-commons:9.6`, `org.jdom:jdom2:2.0.6`,
+  `commons-codec:commons-codec:1.10`, `com.squareup:javawriter:2.5.0`,
+  `com.google.code.findbugs:jsr305:3.0.2` for the root `com.android.library:8.7.3`
+  classpath, searched on google, Maven Central and plugins.gradle.org. Qodana #65 passed
+  on the repair branch with the same build files, so this is a transient
+  repository/network failure in the scan container. No CI configuration was changed.
+- `8a6c169` (final implementation SHA): Static analysis #62, Qodana #67 and APK #179
+  dispatched together. Results are reported in the handoff below.
+
+## Device verification matrix
+
+One log per run, `adb logcat -s LittleBitJNI` plus the in-app diagnostics export, on a
+matched model file (record the SHA-256, quantization and file size):
+
+| Field | Source | Why it matters |
+| --- | --- | --- |
+| `backend=`, `effective=`, `requested=` | `BACKEND_EFFECTIVE` | Separates a GPU run from a silent CPU fallback |
+| `reason=vulkan_init_failed` / `no_vulkan_device` | `BACKEND_EFFECTIVE` | Names why the requested offload did not happen |
+| `ftype=`, `kv=` | `BACKEND_EFFECTIVE` | Confirms which quantization kernels and KV type were used |
+| `neon/dotprod/i8mm/sve` | `cpu_caps` | Shows whether ARM64 SIMD paths exist on the device |
+| `ctx_init_attempt ... layers=N` | native load | Which rung of the full → half → CPU ladder won |
+| `prefill_decode arch= layers= ctx= batch= ubatch=` | native generate | Confirms the Mali 32-token cap and effective batch |
+| `prompt_reuse cached= lcp= prompt=` | native generate | Distinguishes a real prefill from a context reset |
+| `prompt_tokenize_reused tokens=` | native generate | Confirms the duplicate tokenizer pass was removed |
+| TTFT / prefill tok/s / decode tok/s | `ReplyTiming` (m[0..7]) | The three numbers that must be compared like-for-like |
+
+Protocol for the 1.1–1.3 vs 4–5 tok/s question: same model hash and quantization, same
+context size (2048), same thread count, cold app start, airplane mode, 3 trials per
+configuration, report the median; capture `BACKEND_EFFECTIVE` for each trial. If the slow
+trial says `backend=cpu` while the fast one says `backend=vulkan`, the cause is the silent
+fallback, not the kernels. Only if both say `backend=vulkan effective=<same>` should
+kernel or thermal causes be investigated further.
