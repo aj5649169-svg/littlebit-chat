@@ -112,8 +112,8 @@ class OfflineTtsController(context: Context) {
      * down the controller, so a GGUF load or an image generation is not
      * competing with a resident speech model. The next [speak] re-opens it.
      *
-     * [MediaPipeTtsBackend.release] waits up to 3 s for an in-flight synthesise
-     * call, so the close runs on IO and never on Main. The caller *awaits* it:
+     * An in-flight synthesis closes the task when it returns. The close and
+     * bounded wait run on IO. The caller *awaits* it:
      * the next heavyweight engine must not allocate beside a speech model that
      * is still closing its native task.
      */
@@ -139,9 +139,15 @@ class OfflineTtsController(context: Context) {
 
     fun shutdown() = onMain {
         stopOnMain()
-        scope.cancel()
-        neuralBackend?.release()
+        val backend = neuralBackend
         neuralBackend = null
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { backend?.release() }
+            } finally {
+                scope.cancel()
+            }
+        }
         ready = false
         initFailed = false
         val tts = engine.getAndSet(null)
@@ -205,7 +211,7 @@ class OfflineTtsController(context: Context) {
                 // A previous engine hand-off may still be closing this task;
                 // opening or falling back while it drains would run two
                 // engines at once, so wait for the close first.
-                backend.awaitClosed(RELEASE_GRACE_MS) && backend.prepare()
+                (!backend.isClosing() || backend.awaitClosed(RELEASE_GRACE_MS)) && backend.prepare()
             }
             if (current != session) return@launch
             if (!loaded) {
@@ -213,7 +219,11 @@ class OfflineTtsController(context: Context) {
                 if (backend.isClosing()) {
                     fail(RELEASE_PENDING)
                 } else {
+                    val diagnostic = backend.diagnostic
                     startPlatform(current)
+                    if (_message.value == null && diagnostic != null) {
+                        _message.value = "$diagnostic Trying the device's offline voice."
+                    }
                 }
                 return@launch
             }
@@ -263,7 +273,7 @@ class OfflineTtsController(context: Context) {
             )
             if (current != session) return
             if (!spoken) {
-                fail(READ_FAILED)
+                fail(backend.diagnostic ?: READ_FAILED)
                 return
             }
             // A pause can land just as a clause ends, and a paused queue refuses

@@ -22,3 +22,19 @@
 # STAB-04: last_crash.txt must keep real file names and line numbers, so a
 # release report points at the failing frame instead of "Unknown Source".
 -keepattributes SourceFile,LineNumberTable,Exceptions
+
+# tasks-audio 1.2.0 has no consumer rules. The native audio library resolves
+# these entry points and Java result factories/constructors by their binary names.
+-keepclasseswithmembers,includedescriptorclasses class com.google.mediapipe.tasks.audio.audiotranscriber.AudioTranscriber { native <methods>; }
+-keepclasseswithmembers,includedescriptorclasses class com.google.mediapipe.tasks.audio.texttospeech.MediaPipeTtsJni { native <methods>; }
+-keep class com.google.mediapipe.tasks.audio.audiotranscriber.AudioTranscriberResult { *; }
+-keep class com.google.mediapipe.tasks.audio.audiotranscriber.AudioTranscriberResult$Segment { *; }
+-keep class com.google.mediapipe.tasks.audio.texttospeech.AudioChunk { public <init>(...); }
+-keep class com.google.mediapipe.tasks.audio.texttospeech.AudioResult { public <init>(...); }
+-keep class com.google.mediapipe.tasks.audio.texttospeech.VoiceInfo { public <init>(...); }
+-keep class com.google.mediapipe.tasks.audio.texttospeech.WordTimestamp { public <init>(...); }
+
+# Both speech tasks build MediaPipe option messages before entering JNI.
+# Protobuf Lite looks up schema fields by their original names, including
+# fields unused by the app (for example ExternalFile.fileContent_).
+-keep class com.google.mediapipe.** extends com.google.protobuf.GeneratedMessageLite { *; }

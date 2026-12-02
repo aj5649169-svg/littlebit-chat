@@ -17,20 +17,24 @@ import kotlin.math.roundToInt
 class SettingsStore(context: Context) {
 
     companion object {
-        /**
-         * Calm, accurate offline clause. The old text ("You cannot search the web
-         * or check live weather or news") made small 1B models refuse ordinary
-         * static questions such as "what is the highest building?".
-         */
-        const val OFFLINE =
-            "Answer general knowledge, coding, math, and creative questions directly using your training knowledge. " +
-                "Only mention that you are offline if the user specifically asks for live, real-time data " +
-                "(such as today's weather, live scores, or breaking news)."
         /** Warm luminous amber is the first impression; other swatches stay available. */
         const val DEFAULT_ACCENT = "Amber"
 
         const val DEFAULT_SYSTEM_PROMPT =
-            "You are LittleBit Chat, a helpful on-device AI assistant. Be concise and accurate. $OFFLINE"
+            "You are LittleBit Chat, a helpful and knowledgeable AI assistant. Provide accurate, clear and relevant answers. " +
+                "Follow the user's instructions, be concise when appropriate, and acknowledge uncertainty rather than inventing information."
+
+        private const val LEGACY_SYSTEM_PROMPT =
+            "You are LittleBit Chat, a helpful on-device AI assistant. Be concise and accurate. " +
+                "Answer general knowledge, coding, math, and creative questions directly using your training knowledge. " +
+                "Only mention that you are offline if the user specifically asks for live, real-time data " +
+                "(such as today's weather, live scores, or breaking news)."
+
+        internal fun resolveSystemPrompt(stored: String?, persona: String?): String = when {
+            stored == null -> DEFAULT_SYSTEM_PROMPT
+            stored == LEGACY_SYSTEM_PROMPT && persona != "Custom" -> DEFAULT_SYSTEM_PROMPT
+            else -> stored
+        }
 
         private const val PROJECTOR_KEY_PREFIX = "vision_projector:"
 
@@ -223,7 +227,7 @@ class SettingsStore(context: Context) {
         set(value) { samplerConfig = samplerConfig.copy(dryMultiplier = value) }
 
     var systemPrompt: String
-        get() = prefs.getString("system_prompt", DEFAULT_SYSTEM_PROMPT) ?: DEFAULT_SYSTEM_PROMPT
+        get() = resolveSystemPrompt(prefs.getString("system_prompt", null), prefs.getString("persona", null))
         set(v) { prefs.edit().putString("system_prompt", v).apply() }
 
     /** Selected chat template id; MODEL_DEFAULT keeps the GGUF template. */

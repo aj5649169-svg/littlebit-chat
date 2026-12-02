@@ -361,6 +361,7 @@ private fun RootScaffold(vm: ChatViewModel = viewModel()) {
                 onMenu = { hideIme(); scope.launch { drawerState.open() } },
                 onOpenModelHub = { hideIme(); screen = AppScreen.MODEL_HUB },
                 onOpenSettings = { hideIme(); screen = AppScreen.SETTINGS },
+                onOpenSearchSettings = { hideIme(); screen = AppScreen.PLUGINS },
                 onOpenImageStudio = { hideIme(); screen = AppScreen.IMAGE_STUDIO },
             )
             AppScreen.MODEL_HUB -> ModelHubScreen(

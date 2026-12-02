@@ -272,7 +272,7 @@ class ChatDao(private val helper: ChatDb) {
                     db.insertWithOnConflict(
                         ChatSql.Sources.TABLE,
                         null,
-                        sourceValues(record.id, source),
+                        sourceValues(record.id, source, record.sourceTitles[source]),
                         SQLiteDatabase.CONFLICT_IGNORE,
                     )
                 }
@@ -348,18 +348,24 @@ class ChatDao(private val helper: ChatDb) {
     private fun attachSources(rows: List<MessageRecord>): List<MessageRecord> {
         if (rows.isEmpty()) return rows
         val byMessage = linkedMapOf<String, MutableList<String>>()
+        val titlesByMessage = mutableMapOf<String, MutableMap<String, String>>()
         val placeholders = rows.joinToString(",") { "?" }
         db.rawQuery(
-            "SELECT ${ChatSql.Sources.MESSAGE_ID}, ${ChatSql.Sources.URL} " +
+            "SELECT ${ChatSql.Sources.MESSAGE_ID}, ${ChatSql.Sources.URL}, ${ChatSql.Sources.TITLE} " +
                 "FROM ${ChatSql.Sources.TABLE} WHERE ${ChatSql.Sources.MESSAGE_ID} IN ($placeholders) ORDER BY rowid ASC",
             rows.map { it.id }.toTypedArray(),
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val messageId = cursor.getString(0)
-                byMessage.getOrPut(messageId) { mutableListOf() }.add(cursor.getString(1))
+                val url = cursor.getString(1)
+                byMessage.getOrPut(messageId) { mutableListOf() }.add(url)
+                val title = cursor.getString(2)
+                if (!title.isNullOrBlank()) titlesByMessage.getOrPut(messageId) { mutableMapOf() }[url] = title
             }
         }
-        return attachVariants(rows.map { row -> row.copy(sources = byMessage[row.id].orEmpty()) })
+        return attachVariants(rows.map { row ->
+            row.copy(sources = byMessage[row.id].orEmpty(), sourceTitles = titlesByMessage[row.id].orEmpty())
+        })
     }
 
     /** Loads swipes for [rows] in one query, ordered by swipe ordinal. */
@@ -474,9 +480,10 @@ class ChatDao(private val helper: ChatDb) {
         )
     }
 
-    private fun sourceValues(messageId: String, url: String): ContentValues = ContentValues().apply {
+    private fun sourceValues(messageId: String, url: String, title: String?): ContentValues = ContentValues().apply {
         put(ChatSql.Sources.MESSAGE_ID, messageId)
         put(ChatSql.Sources.URL, url)
+        put(ChatSql.Sources.TITLE, title)
     }
 
     private class DaoSink(private val db: SQLiteDatabase) : JsonToDb.Sink {

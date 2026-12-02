@@ -23,6 +23,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -41,6 +42,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -128,6 +130,11 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -147,6 +154,7 @@ import com.littlebit.chat.ui.theme.LocalReduceMotion
 import com.littlebit.chat.ui.theme.MonoTelemetry
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.Dispatchers
+import com.littlebit.chat.web.SearchResult
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -166,6 +174,7 @@ fun ChatScreen(
     onOpenModelHub: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenImageStudio: () -> Unit = {},
+    onOpenSearchSettings: () -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     var autoScrollEnabled by remember(vm.currentSession?.id) { mutableStateOf(true) }
@@ -363,7 +372,7 @@ fun ChatScreen(
                 // composer. The old banner was the first LazyColumn item, so
                 // auto-scroll could move it outside the viewport entirely.
                 ChatErrorBanner(vm = vm, onDiagnostics = { showDiagnostics = true })
-                InputBar(vm = vm, onOpenModelHub = onOpenModelHub)
+                InputBar(vm = vm, onOpenModelHub = onOpenModelHub, onOpenSearchSettings = onOpenSearchSettings)
             }
         },
     ) { padding ->
@@ -534,7 +543,9 @@ fun ChatScreen(
                     index = index,
                     vm = vm,
                 )
-                if (message.sources.isNotEmpty() || message.searchQuery.isNotBlank()) {
+                if (BuildConfig.WEB_SEARCH && message.role == "assistant" &&
+                    (message.sources.isNotEmpty() || message.searchQuery.isNotBlank())
+                ) {
                     var expanded by remember(message) { mutableStateOf(false) }
                     QuietOutlinePill(
                         text = if (message.sources.isEmpty()) "Searched · ${message.searchQuery}" else "Sources · ${message.sources.size}",
@@ -994,29 +1005,51 @@ private fun ThinkAccordion(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SourcesSheet(message: ChatMessage, onDismiss: () -> Unit) {
+    val uriHandler = LocalUriHandler.current
+    var openError by remember { mutableStateOf(false) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+            modifier = Modifier.fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("Sources", style = MaterialTheme.typography.titleMedium)
             if (message.searchQuery.isNotBlank()) {
                 Text(
-                    "Searched: \"${message.searchQuery}\"",
+                    message.searchQuery,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            for (url in message.sources) MarkdownText(url)
-            if (message.sources.isEmpty()) {
+            for (url in message.sources) {
+                val link = remember(url) { SearchResult.https(url) }
+                val domain = link?.host.orEmpty().removePrefix("www.")
+                val title = message.sourceTitles[url].orEmpty().ifBlank { domain.ifBlank { url } }
+                Column(
+                    modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(
+                            enabled = link != null, role = Role.Button, onClickLabel = "Open source link",
+                        ) {
+                            if (link != null) {
+                                openError = runCatching { uriHandler.openUri(link.toString()) }.isFailure
+                            }
+                        }
+                        .padding(vertical = 8.dp),
+                ) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                    if (domain.isNotEmpty() && title != domain) {
+                        Text(domain, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            if (message.sources.isEmpty() || openError) {
                 Text(
-                    "No source links were attached for this turn.",
+                    if (openError) "Could not open the source link." else "No source links were attached for this turn.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1169,7 +1202,7 @@ private fun EmptyState(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
+private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit, onOpenSearchSettings: () -> Unit) {
     var showSheet by remember { mutableStateOf(false) }
     var showAuthorNoteDialog by remember { mutableStateOf(false) }
     val ttsMessage by vm.tts.message.collectAsState()
@@ -1359,6 +1392,22 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
         if (vm.settings.showContextBar && vm.isLoaded && vm.capacity > 0 && !vm.cloudMode) {
             ContextUsageBar(vm.used, vm.capacity)
         }
+        if (BuildConfig.WEB_SEARCH && !vm.cloudMode && vm.searchOnce) {
+            Row(
+                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Search on · ${vm.settings.searchProvider}",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                androidx.compose.material3.TextButton(onClick = onOpenSearchSettings) {
+                    Text("Search settings")
+                }
+            }
+        }
         val composerBorder = if (vm.input.isNotEmpty() || vm.isGenerating) {
             MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
         } else {
@@ -1508,7 +1557,11 @@ private fun InputBar(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
                             enabled = !vm.busy,
                             onCheckedChange = { vm.searchOnce = it; vm.invalidateDraft() },
                         ) {
-                            Icon(Icons.Default.Language, contentDescription = "Search the web for this message")
+                            Icon(
+                                Icons.Default.Language,
+                                contentDescription = "Search the web for this message",
+                                tint = if (vm.searchOnce) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                     var estimatedTokens by remember { mutableIntStateOf(0) }

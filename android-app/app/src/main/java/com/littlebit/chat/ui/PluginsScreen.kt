@@ -90,7 +90,7 @@ fun PluginsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         if (com.littlebit.chat.BuildConfig.WEB_SEARCH) {
                             Text("Web search", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Only the query you enable in the composer is sent to the selected provider.",
+                                "Enable Search in the composer to send that turn’s query to this provider. LittleBit uses up to three results with usable excerpts.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

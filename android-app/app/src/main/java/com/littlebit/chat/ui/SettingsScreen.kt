@@ -16,6 +16,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.focus.onFocusChanged
 import android.app.ActivityManager
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
@@ -83,7 +90,7 @@ private fun queryRam(context: Context): RamInfo {
     return RamInfo(info.totalMem, info.availMem)
 }
 
-@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -163,6 +170,8 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .consumeWindowInsets(padding)
+                .then(if (onSubPage("prompt")) Modifier.imePadding() else Modifier)
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -504,7 +513,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     ) { settings.reduceMotion = it }
                     Choices("Performance caption", listOf("Off", "Minimal", "Detailed"), settings.captionMode) { settings.captionMode = it }
             } }
-            if (onSubPage("prompt")) item { SettingPanel("Persona & Prompt") {
+            if (onSubPage("prompt")) item(key = "prompt-presets", contentType = "prompt-settings") { SettingPanel("Persona & Prompt") {
                 val presets = mapOf("Concise" to SettingsStore.DEFAULT_SYSTEM_PROMPT,
                     "Coder" to "Write correct code. Explain choices briefly.",
                     "Study Tutor" to "Teach step by step, with examples and checks for understanding.",
@@ -552,9 +561,15 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         )
                     }
                 }
-                Column {
-                    Text("System Prompt", style = MaterialTheme.typography.titleSmall)
-                    Spacer(Modifier.height(6.dp))
+            } }
+            if (onSubPage("prompt")) item(key = "system-prompt-editor", contentType = "prompt-editor") {
+                val editor = remember { BringIntoViewRequester() }
+                var focused by remember { mutableStateOf(false) }
+                val keyboardVisible = WindowInsets.isImeVisible
+                LaunchedEffect(focused, keyboardVisible) {
+                    if (focused && keyboardVisible) editor.bringIntoView()
+                }
+                SettingPanel("System Prompt") {
                     OutlinedTextField(
                         value = systemPrompt,
                         onValueChange = {
@@ -564,11 +579,14 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                             settings.systemPrompt = it
                             vm.invalidateDraft()
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth()
+                            .bringIntoViewRequester(editor)
+                            .onFocusChanged { focused = it.isFocused }
+                            .semantics { contentDescription = "System prompt" },
                         minLines = 3,
+                        maxLines = 8,
                     )
                 }
-            }
             }
             if (onSubPage("model") && (vm.isLoaded || settings.benchmarkHistory != "[]")) item {
                 SettingPanel("Quick benchmark") {

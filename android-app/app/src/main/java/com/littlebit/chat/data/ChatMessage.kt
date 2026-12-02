@@ -49,6 +49,7 @@ data class ChatMessage(
     val variants: List<ReplyVariant> = emptyList(),
     /** Index into [variants], always 0 while [variants] is empty. */
     val activeVariant: Int = 0,
+    val sourceTitles: Map<String, String> = emptyMap(),
 ) {
     /** Number of swipe positions offered to the user. */
     val variantCount: Int get() = if (variants.isEmpty()) 1 else variants.size

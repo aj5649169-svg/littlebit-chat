@@ -68,6 +68,13 @@ class ChatDbSchemaTest {
     }
 
     @Test
+    fun `v4 adds a nullable title without changing existing source links`() {
+        assertEquals("ALTER TABLE sources ADD COLUMN title TEXT", ChatSql.ADD_SOURCE_TITLE)
+        assertTrue(ChatSql.CREATE_SOURCES.contains("title TEXT,"))
+        assertTrue(ChatSql.CREATE_SOURCES.contains("PRIMARY KEY (message_id, url)"))
+    }
+
+    @Test
     fun `no column is added twice and nothing is dropped`() {
         val columns = ChatSql.V2_STEPS.filterIsInstance<ChatSql.Step.AddColumn>().map { it.column }
         assertEquals(columns.size, columns.toSet().size)

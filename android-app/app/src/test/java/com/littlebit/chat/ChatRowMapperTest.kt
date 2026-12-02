@@ -22,6 +22,7 @@ class ChatRowMapperTest {
             backend = "GPU · Vulkan",
             sources = listOf("https://one.example", "https://two.example"),
             searchQuery = "query",
+            sourceTitles = mapOf("https://one.example" to "A source title"),
             createdAt = 1_700_000_000_000L,
             // A non-derived id: the fixture must fail if the mapper replaces a
             // message's own UUID with `chatId#ordinal`.
