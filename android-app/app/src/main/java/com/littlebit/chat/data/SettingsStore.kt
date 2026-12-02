@@ -32,6 +32,8 @@ class SettingsStore(context: Context) {
         const val DEFAULT_SYSTEM_PROMPT =
             "You are LittleBit Chat, a helpful on-device AI assistant. Be concise and accurate. $OFFLINE"
 
+        private const val PROJECTOR_KEY_PREFIX = "vision_projector:"
+
         private const val KEY_TEMPERATURE = "temperature"
         private const val KEY_TOP_K = "top_k"
         private const val KEY_TOP_P_PERCENT = "top_p_percent"
@@ -243,6 +245,22 @@ class SettingsStore(context: Context) {
     var fastMode: Boolean
         get() = prefs.getBoolean("fast_mode", true)
         set(v) { prefs.edit().putBoolean("fast_mode", v).apply() }
+
+    /**
+     * mmproj vision projector imported for [modelPath], or null when the model
+     * has none. Stored as a separate preference key per model so a multi-gigabyte
+     * model path never has to be re-encoded inside one JSON blob.
+     */
+    fun projectorFor(modelPath: String): String? =
+        prefs.getString(PROJECTOR_KEY_PREFIX + modelPath, null)
+
+    /** Replaces or clears the projector registered for [modelPath]. */
+    fun setProjectorFor(modelPath: String, projectorPath: String?) {
+        val editor = prefs.edit()
+        val key = PROJECTOR_KEY_PREFIX + modelPath
+        if (projectorPath == null) editor.remove(key) else editor.putString(key, projectorPath)
+        editor.apply()
+    }
 
     /** Last successfully loaded local GGUF for one-tap reload. */
     var lastModelPath: String?

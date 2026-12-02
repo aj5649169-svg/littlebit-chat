@@ -1,6 +1,19 @@
 import com.android.build.api.artifact.SingleArtifact
 import java.io.File
+import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
+import org.gradle.api.file.Directory
+import org.gradle.api.file.RegularFile
+import org.gradle.api.provider.Provider
+
+// CI exports GITHUB_SHA for every workflow run; PR runs set it to the temporary
+// merge commit, so GITHUB_HEAD_SHA (the branch revision actually built) wins
+// when present. Local builds fall back to a literal so BuildConfig always has a
+// value.
+val sourceCommit = providers.environmentVariable("GITHUB_HEAD_SHA")
+    .orElse(providers.environmentVariable("GITHUB_SHA"))
+    .map { it.take(12) }
+    .orElse("local")
 
 plugins {
     id("com.android.application")
@@ -43,16 +56,29 @@ android {
 
     flavorDimensions += "network"
     productFlavors {
-        create("offline") { dimension = "network"; buildConfigField("boolean", "WEB_SEARCH", "false") }
-        create("standard") { dimension = "network"; applicationIdSuffix = ".standard"; buildConfigField("boolean", "WEB_SEARCH", "true") }
+        create("offline") {
+            dimension = "network"
+            buildConfigField("boolean", "WEB_SEARCH", "false")
+            buildConfigField("boolean", "OFFLINE", "true")
+        }
+        create("standard") {
+            dimension = "network"
+            applicationIdSuffix = ".standard"
+            buildConfigField("boolean", "WEB_SEARCH", "true")
+            buildConfigField("boolean", "OFFLINE", "false")
+        }
     }
 
     defaultConfig {
         applicationId = "com.littlebit.chat"
         minSdk = 28          // matches -DANDROID_PLATFORM=android-28 in scripts/build-android.sh
         targetSdk = 35
-        versionCode = 24
-        versionName = "2.0.0-alpha.1"
+        // v3.0.1: monotonic bump (24 -> 301) and the shipped name. The source
+        // commit is baked in so a crash report or an exported diagnostics block
+        // names the exact revision that produced it.
+        versionCode = 301
+        versionName = "3.0.1"
+        buildConfigField("String", "SOURCE_COMMIT", "\"${sourceCommit.get()}\"")
 
         ndk {
             // Native engine is arm64-only: KleidiAI kernels + LittleBit path are built for arm64-v8a.
@@ -169,11 +195,23 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.core:core-ktx:1.15.0")
+    // Neural read-aloud (Kokoro) and dictation (Parakeet) through MediaPipe's
+    // audio tasks, approved under AGENTS.md section 4. Models are imported by
+    // the user as local .litertlm files; nothing is downloaded at runtime.
+    // The AAR ships arm64-v8a JNI built for 16 KiB pages, and its
+    // datatransport transitive merges network permissions that the offline
+    // flavor manifest removes (see src/offline/AndroidManifest.xml).
+    implementation("com.google.mediapipe:tasks-audio:1.2.0")
 }
 
-androidComponents.onVariants(androidComponents.selector().withBuildType("release").withFlavor("network" to "offline")) { variant ->
-    val manifest = variant.artifacts.get(SingleArtifact.MERGED_MANIFEST)
-    val offlineCheck = tasks.register("verifyOfflineReleaseManifest") {
+/**
+ * Fails the build when a dependency merges a network permission into the
+ * Offline edition. MediaPipe's tasks-core pulls
+ * com.google.android.datatransport:transport-backend-cct, which declares
+ * INTERNET and ACCESS_NETWORK_STATE; the offline flavor manifest removes both.
+ */
+fun registerOfflineNetworkPermissionCheck(taskName: String, manifest: Provider<RegularFile>) =
+    tasks.register(taskName) {
         inputs.file(manifest)
         doLast {
             val document = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
@@ -184,11 +222,88 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("release
                 if (node.nodeName.startsWith("uses-permission")) {
                     val name = node.attributes.getNamedItemNS("http://schemas.android.com/apk/res/android", "name")?.nodeValue
                     check(name !in setOf("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE")) {
-                        "Forbidden network permission in merged release manifest: $name"
+                        "Forbidden network permission in merged manifest: $name"
                     }
                 }
             }
         }
     }
+
+/** Returns the p_align of every PT_LOAD segment in an ELF64 shared object. */
+fun elfLoadAlignments(so: File): List<Long> {
+    val bytes = so.readBytes()
+    check(bytes.size >= 64 && bytes[0] == 0x7f.toByte() && bytes[1] == 'E'.code.toByte() &&
+        bytes[2] == 'L'.code.toByte() && bytes[3] == 'F'.code.toByte() && bytes[4] == 2.toByte()) {
+        "${so.name} is not an ELF64 shared object"
+    }
+    fun u16(offset: Int): Int = (bytes[offset].toInt() and 0xff) or ((bytes[offset + 1].toInt() and 0xff) shl 8)
+    fun u32(offset: Int): Long = u16(offset).toLong() or (u16(offset + 2).toLong() shl 16)
+    fun u64(offset: Int): Long = u32(offset) or (u32(offset + 4) shl 32)
+    val phoff = u64(0x20)
+    val phentsize = u16(0x36)
+    val phnum = u16(0x38)
+    return (0 until phnum).mapNotNull { index ->
+        val base = (phoff + index.toLong() * phentsize).toInt()
+        check(base >= 0 && base + 56 <= bytes.size) { "${so.name} has a truncated program header table" }
+        if (u32(base) == 1L) u64(base + 48) else null
+    }
+}
+
+/**
+ * Checks the packaged Offline APK for the native speech payload: arm64-only
+ * libraries, both MediaPipe JNI libraries and 16 KiB page alignment on every
+ * PT_LOAD segment. The APK workflow runs this for the debug build as well, so a
+ * pull request catches packaging regressions before a signed build exists.
+ */
+fun registerOfflineSpeechPackagingCheck(apkDirectory: Provider<Directory>) =
+    tasks.register("verifyOfflineSpeechPackaging") {
+        inputs.dir(apkDirectory)
+        doLast {
+            val apk = apkDirectory.get().asFile.listFiles()
+                ?.singleOrNull { it.isFile && it.name.endsWith(".apk") }
+                ?: error("Expected exactly one APK in ${apkDirectory.get().asFile}")
+            ZipFile(apk).use { zip ->
+                val names = zip.entries().asSequence().map { it.name }.toList()
+                val libs = names.filter { it.startsWith("lib/") }
+                check(libs.isNotEmpty()) { "${apk.name} contains no native libraries" }
+                val foreign = libs.filterNot { it.startsWith("lib/arm64-v8a/") }
+                check(foreign.isEmpty()) { "${apk.name} ships non-arm64 libraries: $foreign" }
+                listOf("libmediapipe_tasks_audio_jni.so", "libmediapipe_tasks_jni.so").forEach { lib ->
+                    check("lib/arm64-v8a/$lib" in names) { "${apk.name} is missing lib/arm64-v8a/$lib" }
+                }
+                libs.filter { it.endsWith(".so") }.forEach { entry ->
+                    val copy = File.createTempFile("elf", ".so")
+                    try {
+                        zip.getInputStream(zip.getEntry(entry)).use { input -> copy.outputStream().use(input::copyTo) }
+                        val aligns = elfLoadAlignments(copy)
+                        check(aligns.isNotEmpty()) { "$entry has no PT_LOAD segment" }
+                        check(aligns.all { it >= 0x4000 }) { "$entry is not 16 KiB aligned (p_align=$aligns)" }
+                    } finally {
+                        copy.delete()
+                    }
+                }
+            }
+        }
+    }
+
+androidComponents.onVariants(androidComponents.selector().withBuildType("release").withFlavor("network" to "offline")) { variant ->
+    val offlineCheck = registerOfflineNetworkPermissionCheck(
+        "verifyOfflineReleaseManifest",
+        variant.artifacts.get(SingleArtifact.MERGED_MANIFEST),
+    )
     tasks.matching { it.name.endsWith("Release") && it.name.startsWith("assemble") }.configureEach { dependsOn(offlineCheck) }
+}
+
+// The pull-request workflow assembles the debug APK only, so the permission and
+// packaging guarantees are enforced there too: debug output is what reviewers
+// install, and it must match the release contract.
+androidComponents.onVariants(androidComponents.selector().withBuildType("debug").withFlavor("network" to "offline")) { variant ->
+    val manifestCheck = registerOfflineNetworkPermissionCheck(
+        "verifyOfflineDebugManifest",
+        variant.artifacts.get(SingleArtifact.MERGED_MANIFEST),
+    )
+    val packagingCheck = registerOfflineSpeechPackagingCheck(variant.artifacts.get(SingleArtifact.APK))
+    tasks.matching { it.name == "assembleOfflineDebug" }.configureEach {
+        dependsOn(manifestCheck, packagingCheck)
+    }
 }

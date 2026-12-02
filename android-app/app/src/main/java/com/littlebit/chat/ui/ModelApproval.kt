@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.littlebit.chat.data.GgufHeader
 import com.littlebit.chat.util.catchingCancellation
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -25,7 +26,7 @@ fun freeMemory(): Long {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         while (true) {
             available = ActivityManager.MemoryInfo().also(am::getMemoryInfo).availMem
-            kotlinx.coroutines.delay(4000)
+            kotlinx.coroutines.delay(4000.milliseconds)
         }
     }
     return available

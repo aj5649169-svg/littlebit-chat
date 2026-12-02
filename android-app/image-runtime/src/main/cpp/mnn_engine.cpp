@@ -1,6 +1,9 @@
 #include "mnn_engine.h"
 
+#include "mnn_cpu_sd_ops.h"
 #include "mnn_tokenizer.h"
+#include "mnn_forward.h"
+#include "mnn_diagnostics.h"
 
 #include <MNN/Interpreter.hpp>
 #include <MNN/MNNForwardType.h>
@@ -12,8 +15,10 @@
 #include <MNN/expr/NeuralNetWorkOp.hpp>
 
 #include <algorithm>
+#include <android/log.h>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <dirent.h>
 #include <fstream>
@@ -142,7 +147,10 @@ ModuleHandle loadModule(
     const std::shared_ptr<MX::Executor::RuntimeManager>& runtime) {
     MX::Module::Config config;
     config.shapeMutable = false;
-    return ModuleHandle(MX::Module::load(inputs, outputs, path.c_str(), runtime, &config));
+    __android_log_print(ANDROID_LOG_INFO, "LittleBitMNN", "load begin %s", path.c_str());
+    auto* module = MX::Module::load(inputs, outputs, path.c_str(), runtime, &config);
+    __android_log_print(ANDROID_LOG_INFO, "LittleBitMNN", "load end %s module=%p", path.c_str(), module);
+    return ModuleHandle(module);
 }
 
 int inputDimension(MX::Module* module, const std::string& name, int dim, int fallback) {
@@ -159,30 +167,84 @@ int inputDimension(MX::Module* module, const std::string& name, int dim, int fal
     return shape[dim] > 0 ? shape[dim] : fallback;
 }
 
+// Element count of a tensor shape, or 0 when any dimension is unusable.
+int64_t tensorElements(const std::vector<int>& shape) {
+    int64_t total = 1;
+    for (int dim : shape) {
+        if (dim <= 0) return 0;
+        total *= dim;
+    }
+    return total;
+}
+
+// A host vector is copied into a fresh tensor, so its element count must match
+// the declared shape exactly: a mismatch would copy past the tensor's storage.
+void requireElements(size_t actual, const std::vector<int>& shape) {
+    const int64_t expected = tensorElements(shape);
+    if (expected <= 0 || actual != static_cast<size_t>(expected)) {
+        throw std::runtime_error("MNN input data does not match the requested tensor shape.");
+    }
+}
+
 VARP floatInput(const std::vector<float>& values, const std::vector<int>& shape) {
+    requireElements(values.size(), shape);
     VARP input = _Input(shape, NCHW, halide_type_of<float>());
-    std::memcpy(input->writeMap<float>(), values.data(), values.size() * sizeof(float));
+    // writeMap returns null when MNN could not allocate the host tensor; the
+    // old code memcpy'd straight into that null pointer.
+    float* data = input->writeMap<float>();
+    if (!data) throw std::runtime_error("MNN could not allocate an input tensor.");
+    std::memcpy(data, values.data(), values.size() * sizeof(float));
+    return input;
+}
+
+VARP intInput(const std::vector<int32_t>& values, const std::vector<int>& shape) {
+    requireElements(values.size(), shape);
+    VARP input = _Input(shape, NCHW, halide_type_of<int>());
+    int* data = input->writeMap<int>();
+    if (!data) throw std::runtime_error("MNN could not allocate an integer input tensor.");
+    std::memcpy(data, values.data(), values.size() * sizeof(int32_t));
     return input;
 }
 
 VARP constFloat(const std::vector<float>& values, const std::vector<int>& shape) {
+    requireElements(values.size(), shape);
     return _Const(values.data(), shape, NCHW, halide_type_of<float>());
 }
 
 struct PreparedModule {
     MX::Module* module = nullptr;
-    bool prepared = false;
+    const char* name = "unknown";
 
     std::vector<VARP> run(const std::vector<VARP>& inputs) {
-        if (!prepared) {
-            prepared = true;
-            const int code = module->traceOrOptimize(MNN::Interpreter::Session_Resize_Check);
-            if (code == 0) {
-                module->onForward(inputs);
-                module->traceOrOptimize(MNN::Interpreter::Session_Resize_Fix);
+        if (!module) throw std::runtime_error("MNN module is missing.");
+        for (const auto& input : inputs) {
+            if (!input.get() || !input->getInfo()) {
+                throw std::runtime_error("MNN module input is invalid.");
             }
         }
-        return module->onForward(inputs);
+        // Ordinary upstream onForward propagates resize/execute failures as an
+        // empty vector. Do not enable the optional resize cache: its pinned
+        // StaticModule/Pipeline implementation discards allocation errors.
+        __android_log_print(ANDROID_LOG_INFO, "LittleBitMNN", "forward begin module=%p inputs=%zu", module, inputs.size());
+        std::ostringstream metadata;
+        metadata << name << " onForward inputs=";
+        for (const auto& input : inputs) {
+            const auto* info = input->getInfo();
+            metadata << '[';
+            for (int dim : info->dim) metadata << dim << ',';
+            metadata << "]type=" << int(info->type.code) << '/' << int(info->type.bits)
+                     << " layout=" << int(info->order) << ' ';
+        }
+        clearMnnDiagnostics();
+        try {
+        auto outputs = checkedForward(module, inputs, [](const VARP& output) {
+            return output.get() && output->getInfo() && output->readMap<float>();
+        });
+        __android_log_print(ANDROID_LOG_INFO, "LittleBitMNN", "forward end module=%p outputs=%zu", module, outputs.size());
+        return outputs;
+        } catch (const std::exception& failure) {
+            throw std::runtime_error(metadata.str() + ": " + failure.what() + " native=" + mnnDiagnostics());
+        }
     }
 };
 
@@ -206,18 +268,38 @@ std::shared_ptr<MX::Executor::RuntimeManager> makeRuntime(
     config.numThread = std::max(1, threads);
     if (gpu) config.mode = MNN_GPU_MEMORY_BUFFER | MNN_GPU_TUNING_FAST;
     MNN::BackendConfig backendConfig;
-    backendConfig.precision = MNN::BackendConfig::Precision_Normal;
+    backendConfig.precision = MNN::BackendConfig::Precision_Low;
     backendConfig.power = MNN::BackendConfig::Power_High;
-    backendConfig.memory = MNN::BackendConfig::Memory_Normal;
+    backendConfig.memory = MNN::BackendConfig::Memory_Low;
     config.backendConfig = &backendConfig;
 
     auto executor = MX::ExecutorScope::Current();
     if (executor) {
         executor->lazyEval = false;
+    }
+    // MNN's own OpenCL diagnostics explain why the runtime was rejected
+    // (dlopen failure, no GPU device, context/queue creation). Capture them so
+    // the device log names the cause instead of only our summary line.
+    clearMnnDiagnostics();
+    if (executor) {
         executor->setGlobalExecutorConfig(config.type, backendConfig, config.numThread);
+    }
+    // setGlobalExecutorConfig can silently fall back to CPU. Do not create a
+    // RuntimeManager with a null requested runtime or report it as OpenCL.
+    const auto runtimes = MX::Executor::getRuntime();
+    const auto selected = runtimes.first.find(config.type);
+    if (selected == runtimes.first.end() || !selected->second) {
+        std::ostringstream message;
+        message << (gpu ? "OpenCL runtime initialization failed." : "CPU runtime initialization failed.");
+        const std::string detail = mnnDiagnostics();
+        if (!detail.empty()) message << " native=" << detail;
+        message << " availableBackends=";
+        for (const auto& runtime : runtimes.first) message << int(runtime.first) << ',';
+        throw std::runtime_error(message.str());
     }
     auto runtime = std::shared_ptr<MX::Executor::RuntimeManager>(
         MX::Executor::RuntimeManager::createRuntimeManager(config));
+    __android_log_print(ANDROID_LOG_INFO, "LittleBitMNN", "runtime backend=%s threads=%d", gpu ? "OpenCL" : "CPU", config.numThread);
     if (!runtime) return nullptr;
     if (gpu && !cache.empty()) runtime->setCache(cache);
     runtime->setHint(MNN::Interpreter::WINOGRAD_MEMORY_LEVEL, 0);
@@ -257,6 +339,9 @@ bool MnnEngine::generate(
     const CancelFn& cancelled,
     std::string* backend,
     std::string* error) {
+    // Names the phase a failure came from, so a device-side report says which
+    // module broke instead of only quoting a generic MNN message.
+    std::string stage = "load";
     try {
         const Bundle bundle = resolve(dir);
         const std::string problem = missing(bundle);
@@ -283,10 +368,29 @@ bool MnnEngine::generate(
         if (turbo) steps = std::clamp(steps, 1, 8);
         const float cfg = turbo ? 1.5f : 7.5f;
 
+        // MNN evaluates Expr graphs lazily unless an executor scope is active on
+        // the calling thread. Without one, ExecutorScope::Current() in
+        // makeRuntime() returns null, the `lazyEval = false` there is skipped,
+        // and every sampler op stays retained in the graph until the next
+        // readMap — the stall/OOM path upstream's diffusion pipeline avoids by
+        // entering a scope for the whole run.
+        MNN::BackendConfig executorConfig;
+        executorConfig.memory = MNN::BackendConfig::Memory_Low;
+        executorConfig.precision = MNN::BackendConfig::Precision_Low;
+        const auto executor = MX::Executor::newExecutor(MNN_FORWARD_CPU, executorConfig, std::max(1, threads));
+        if (!executor) throw std::runtime_error("MNN could not create an executor.");
+        MX::ExecutorScope executorScope(executor);
+        // GroupNorm/SplitGeLU are OpenCL-only in MNN 3.6.2. Register the CPU
+        // ports before any module creates a session, so the CPU retry of this
+        // OpenCL bundle does not fail at execution creation.
+        registerCpuSdOps();
+        stage = "runtime";
+
         auto runtime = makeRuntime(request.useGpu, threads, dir + "/.mnncache", backend);
         if (!runtime) throw std::runtime_error("MNN could not create a runtime.");
 
         // ---- Text encoder -------------------------------------------------
+        stage = "text encoder";
         const std::vector<int32_t> negativeIds = tokenizer.encode(request.negative, kTextLen);
         const std::vector<int32_t> promptIds = tokenizer.encode(request.prompt, kTextLen);
         std::vector<float> embeddings;
@@ -295,8 +399,10 @@ bool MnnEngine::generate(
             ModuleHandle text = loadModule(
                 bundle.textEncoder, {"input_ids"}, {"last_hidden_state"}, runtime);
             if (!text) throw std::runtime_error("MNN could not load text_encoder.mnn.");
-            const int batch = std::clamp(inputDimension(text.get(), "input_ids", 0, 2), 1, 2);
-            PreparedModule prepared{text.get()};
+            // Official SD runner uses a negative/positive pair. Exported Input
+            // dimensions are placeholders, not an inference batch contract.
+            const int batch = 2;
+            PreparedModule prepared{text.get(), "text_encoder"};
             auto encodeBatch = [&](const std::vector<int32_t>& first,
                                    const std::vector<int32_t>& second) {
                 std::vector<int32_t> ids;
@@ -306,13 +412,11 @@ bool MnnEngine::generate(
                 } else {
                     ids = first;
                 }
-                VARP input = _Input({batch, kTextLen}, NCHW, halide_type_of<int>());
-                std::memcpy(input->writeMap<int>(), ids.data(), ids.size() * sizeof(int32_t));
-                auto outputs = prepared.run({input});
+                auto outputs = prepared.run({intInput(ids, {batch, kTextLen})});
                 if (outputs.empty() || outputs[0].get() == nullptr) throw std::runtime_error("MNN text encoder returned no output.");
                 std::vector<int> shape;
                 std::vector<float> values = readNchw(outputs[0], &shape);
-                if (shape.size() != 3) throw std::runtime_error("MNN text encoder returned an unexpected shape.");
+                if (shape.size() != 3 || shape[0] != batch || shape[1] != kTextLen || shape[2] <= 0) throw std::runtime_error("MNN text encoder returned an unexpected shape.");
                 if (shape[0] == 2) {
                     embeddings = std::move(values);
                 } else {
@@ -322,19 +426,32 @@ bool MnnEngine::generate(
             };
             if (batch == 2) {
                 encodeBatch(negativeIds, promptIds);
-                if (embeddings.size() != static_cast<size_t>(2 * kTextLen * hidden)) {
-                    throw std::runtime_error("MNN text encoder output does not match the CLIP contract.");
-                }
             } else {
+                // Batch one runs the encoder twice. Both passes must agree on the
+                // hidden size, or the unconditional/conditional slices built
+                // below are taken from a mismatched layout.
                 encodeBatch(negativeIds, {});
+                const int negativeHidden = hidden;
                 encodeBatch(promptIds, {});
+                if (negativeHidden != hidden) {
+                    throw std::runtime_error(
+                        "MNN text encoder returned inconsistent embedding sizes.");
+                }
             }
             if (hidden <= 0) throw std::runtime_error("MNN text encoder returned an empty embedding.");
+            // Both branches must leave exactly two CLIP rows: `embeddingFor`
+            // slices with begin()+per and begin()+2*per, so a short buffer would
+            // read past its end. The batch-two branch validated only inside its
+            // own `if`, which left the single-batch path unchecked.
+            if (embeddings.size() != static_cast<size_t>(2) * kTextLen * hidden) {
+                throw std::runtime_error("MNN text encoder output does not match the CLIP contract.");
+            }
             ensureNotCancelled(cancelled);
         }
         if (progress) progress(kPhaseLoading, 1, 1);
 
         // ---- Optional VAE encoder (img2img / inpainting) ------------------
+        stage = "vae encoder";
         std::vector<float> initLatent;
         std::vector<float> maskedLatent;
         const bool hasPhoto = request.photo.size() == static_cast<size_t>(request.width) * request.height * 3;
@@ -348,7 +465,7 @@ bool MnnEngine::generate(
             ModuleHandle vaeEncode = loadModule(
                 bundle.vaeEncoder, {}, {}, runtime);
             if (!vaeEncode) throw std::runtime_error("MNN could not load vae_encoder.mnn.");
-            PreparedModule prepared{vaeEncode.get()};
+            PreparedModule prepared{vaeEncode.get(), "vae_encoder"};
             auto encodeImage = [&](const std::vector<uint8_t>& pixels, bool masked) {
                 std::vector<float> input(static_cast<size_t>(3) * request.width * request.height);
                 for (int y = 0; y < request.height; ++y) {
@@ -398,6 +515,7 @@ bool MnnEngine::generate(
             timesteps[i] = 1 + (steps - 1 - (steps - effective + i)) * stride;
         }
 
+        stage = "sampler";
         int unetBatch = 1;
         int unetChannels = kUnetInputChannels;
         std::vector<float> latent;
@@ -408,13 +526,16 @@ bool MnnEngine::generate(
                 {"out_sample"},
                 runtime);
             if (!unet) throw std::runtime_error("MNN could not load unet.mnn.");
-            unetBatch = std::clamp(inputDimension(unet.get(), "sample", 0, 2), 1, 2);
+            unetBatch = 2;
             unetChannels = inputDimension(unet.get(), "sample", 1, kUnetInputChannels);
             if (unetChannels != 4 && unetChannels != 9) {
                 throw std::runtime_error("MNN UNet expects an unsupported input channel count.");
             }
             const bool inpainting = unetChannels == 9 && hasPhoto && hasMask && !maskedLatent.empty();
-            PreparedModule prepared{unet.get()};
+            if (unetChannels == 9 && !inpainting) {
+                throw std::runtime_error("MNN inpainting UNet requires a photo, mask and VAE encoder.");
+            }
+            PreparedModule prepared{unet.get(), "unet"};
 
             latent.assign(static_cast<size_t>(4) * latentH * latentW, 0.f);
             if (img2img) {
@@ -447,8 +568,16 @@ bool MnnEngine::generate(
             if (inpainting) maskedConst = constFloat(maskedLatent, {1, 4, latentH, latentW});
 
             std::vector<VARP> ets;
+            // Keep the input allocation alive across forwards, as in upstream
+            // StableDiffusion::load/unet; only its contents change each step.
+            VARP latentInput = floatInput(latent, {1, 4, latentH, latentW});
+            VARP timeInput = intInput({0}, {1});
             auto buildSample = [&](const std::vector<float>& values) {
-                VARP base = floatInput(values, {1, 4, latentH, latentW});
+                requireElements(values.size(), {1, 4, latentH, latentW});
+                float* data = latentInput->writeMap<float>();
+                if (!data) throw std::runtime_error("MNN could not map the latent input.");
+                std::memcpy(data, values.data(), values.size() * sizeof(float));
+                VARP base = latentInput;
                 if (inpainting) {
                     VARP concat = _Concat({base, maskConst, maskedConst}, 1);
                     if (unetBatch == 2) concat = _Concat({concat, concat}, 0);
@@ -469,31 +598,57 @@ bool MnnEngine::generate(
             VARP condEmbedding = embeddingFor(true);
             VARP uncondEmbedding = embeddingFor(false);
 
+            // The UNet timestep is a one-element int tensor per call; MNN may
+            // fail to allocate it under memory pressure, so never write through
+            // the raw writeMap pointer unchecked.
+            auto timestepInput = [&](int timestep) {
+                int* data = timeInput->writeMap<int>();
+                if (!data) throw std::runtime_error("MNN could not map the timestep input.");
+                data[0] = timestep;
+                return timeInput;
+            };
             auto predict = [&](const std::vector<float>& values, int timestep) {
                 std::vector<VARP> outputs;
                 if (unetBatch == 2) {
-                    VARP sample = buildSample(values);
-                    VARP ts = _Input({1}, NCHW, halide_type_of<int>());
-                    ts->writeMap<int>()[0] = timestep;
-                    outputs = prepared.run({sample, ts, condEmbedding});
+                    outputs = prepared.run(
+                        {buildSample(values), timestepInput(timestep), condEmbedding});
                 } else {
-                    VARP sample = buildSample(values);
-                    VARP ts = _Input({1}, NCHW, halide_type_of<int>());
-                    ts->writeMap<int>()[0] = timestep;
-                    auto uncond = prepared.run({sample, ts, uncondEmbedding});
-                    VARP ts2 = _Input({1}, NCHW, halide_type_of<int>());
-                    ts2->writeMap<int>()[0] = timestep;
-                    auto cond = prepared.run({buildSample(values), ts2, condEmbedding});
+                    auto uncond = prepared.run(
+                        {buildSample(values), timestepInput(timestep), uncondEmbedding});
+                    // A subsequent forward may reuse the module's output
+                    // storage. Materialize the unconditional prediction first.
+                    std::vector<int> uncondShape;
+                    auto uncondValues = readNchw(uncond[0], &uncondShape);
+                    VARP uncondSnapshot = constFloat(uncondValues, uncondShape);
+                    auto cond = prepared.run(
+                        {buildSample(values), timestepInput(timestep), condEmbedding});
                     if (uncond.empty() || cond.empty()) throw std::runtime_error("MNN UNet returned no output.");
-                    VARP difference = _Subtract(cond[0], uncond[0]);
-                    outputs = {_Add(uncond[0], _Multiply(_Const(cfg), difference))};
+                    VARP difference = _Subtract(_Convert(cond[0], NCHW), uncondSnapshot);
+                    outputs = {_Add(uncondSnapshot, _Multiply(_Const(cfg), difference))};
                 }
                 if (outputs.empty() || outputs[0].get() == nullptr) throw std::runtime_error("MNN UNet returned no output.");
                 // Pipeline modules may return NC4HW4; channel/batch splits and
                 // the sampler expect a plain NCHW tensor.
                 VARP converted = _Convert(outputs[0], NCHW);
+                // The noise prediction always has four channels, including for a
+                // nine-channel inpainting UNet. Validate it before it is combined
+                // elementwise with the sampled latent: a mismatched shape is
+                // broadcast or rejected deep inside MNN, far from this frame.
+                {
+                    const MX::Variable::Info* info = converted->getInfo();
+                    const std::vector<int> expected = {unetBatch, kUnetInputChannels, latentH, latentW};
+                    if (!info || info->dim != expected) {
+                        throw std::runtime_error("MNN UNet output does not match the sampled latent shape.");
+                    }
+                }
                 if (unetBatch == 2) {
+                    // _Split returns an empty vector (null data pointer) when the
+                    // output does not match the CFG batch; indexing it then
+                    // dereferences null. Validate before touching any element.
                     auto split = _Split(converted, {1, 1}, 0);
+                    if (split.size() != 2 || !split[0].get() || !split[1].get()) {
+                        throw std::runtime_error("MNN could not split the UNet CFG output.");
+                    }
                     VARP difference = _Subtract(split[1], split[0]);
                     return _Add(split[0], _Multiply(_Const(cfg), difference));
                 }
@@ -503,7 +658,7 @@ bool MnnEngine::generate(
             const auto pndmStep = [&](VARP sample, VARP modelOutput, int index, VARP* keep) {
                 int timestep = timesteps[index];
                 int previous = 0;
-                float alphaPrev = 1.f;
+                float alphaPrev = alphas[0];
                 if (index + 1 < effective) {
                     previous = timesteps[index + 1];
                     alphaPrev = alphas[std::clamp(previous, 0, 999)];
@@ -564,17 +719,29 @@ bool MnnEngine::generate(
             VARP keep;
             for (int i = 0; i < effective; ++i) {
                 ensureNotCancelled(cancelled);
-                if (progress) progress(kPhaseSampling, i + 1, effective);
+                __android_log_print(ANDROID_LOG_INFO, "LittleBitMNN", "sample begin step=%d timestep=%d", i, timesteps[i]);
                 VARP predicted = predict(latent, timesteps[i]);
+                std::vector<int> predictionShape;
+                auto predictionValues = readNchw(predicted, &predictionShape);
+                predicted = constFloat(predictionValues, predictionShape);
+                __android_log_print(ANDROID_LOG_INFO, "LittleBitMNN", "scheduler begin step=%d", i);
                 VARP next = turbo ? lcmStep(sample, predicted, i, &keep)
                                   : pndmStep(sample, predicted, i, &keep);
                 if (blendMask) {
                     VARP mask3 = _Concat({maskConst, maskConst, maskConst, maskConst}, 1);
-                    next = _Add(_Multiply(mask3, initConst), _Multiply(_Subtract(_Const(1.f), mask3), next));
+                    next = _Add(_Multiply(mask3, next), _Multiply(_Subtract(_Const(1.f), mask3), initConst));
                 }
-                sample = next;
                 std::vector<int> shape;
-                latent = readNchw(sample, &shape);
+                latent = readNchw(next, &shape);
+                sample = constFloat(latent, {1, 4, latentH, latentW});
+                // Validate before the next iteration feeds this latent back into
+                // floatInput: a mismatched shape would otherwise copy the host
+                // vector past the tensor it was allocated for.
+                if (shape != std::vector<int>({1, 4, latentH, latentW})) {
+                    throw std::runtime_error("MNN returned an unexpected latent shape during sampling.");
+                }
+                // Report only after this step's inference and latent read complete.
+                if (progress) progress(kPhaseSampling, i + 1, effective);
             }
             if (latent.size() != static_cast<size_t>(4) * latentH * latentW) {
                 throw std::runtime_error("MNN UNet produced an unexpected latent size.");
@@ -583,12 +750,13 @@ bool MnnEngine::generate(
         }
 
         // ---- VAE decoder --------------------------------------------------
+        stage = "vae decoder";
         if (progress) progress(kPhaseVae, 0, 1);
         {
             ModuleHandle decoder = loadModule(
                 bundle.vaeDecoder, {"latent_sample"}, {"sample"}, runtime);
             if (!decoder) throw std::runtime_error("MNN could not load vae_decoder.mnn.");
-            PreparedModule prepared{decoder.get()};
+            PreparedModule prepared{decoder.get(), "vae_decoder"};
             std::vector<float> scaled = latent;
             for (float& value : scaled) value /= kLatentScale;
             VARP input = floatInput(scaled, {1, 4, latentH, latentW});
@@ -613,12 +781,21 @@ bool MnnEngine::generate(
             }
         }
         if (progress) progress(kPhaseVae, 1, 1);
+        ensureNotCancelled(cancelled);
         return true;
     } catch (const Cancelled&) {
         if (error) *error = "Cancelled";
         return false;
     } catch (const std::exception& exception) {
-        if (error) *error = exception.what();
+        __android_log_print(ANDROID_LOG_ERROR, "LittleBitMNN", "failed stage=%s error=%s", stage.c_str(), exception.what());
+        if (error) {
+            const std::string message = exception.what();
+            // Messages that already name their module stay as they are; the rest
+            // gain the phase they failed in.
+            const bool labelled = message.rfind("MNN ", 0) == 0 || message.rfind("Image ", 0) == 0 ||
+                                  message.rfind("This MNN", 0) == 0;
+            *error = labelled || stage.empty() ? message : stage + ": " + message;
+        }
         return false;
     } catch (...) {
         if (error) *error = "MNN image generation failed unexpectedly.";

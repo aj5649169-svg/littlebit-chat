@@ -111,6 +111,8 @@ set(LLAMA_BUILD_EXAMPLES   OFF  CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_SERVER     OFF  CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_APP        OFF  CACHE BOOL "" FORCE)
 set(LLAMA_CURL             OFF  CACHE BOOL "" FORCE)
+# libmtmd: multimodal (vision) projector support for GGUF VLMs.
+set(LLAMA_BUILD_MTMD       ON   CACHE BOOL "" FORCE)
 
 # ggml/llama static libs end up inside a shared object: everything needs PIC.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
@@ -130,7 +132,8 @@ target_compile_features(llama_jni PRIVATE cxx_std_17)
 target_include_directories(llama_jni PRIVATE
     ${LLAMA_CPP_DIR}/common ${LLAMA_CPP_DIR}/vendor
     ${LLAMA_CPP_DIR}/include
-    ${LLAMA_CPP_DIR}/ggml/include)
+    ${LLAMA_CPP_DIR}/ggml/include
+    ${LLAMA_CPP_DIR}/tools/mtmd)
 
 # `log` resolves the Run #2 linker error (__android_log_print from
 # logToAndroid); `android` is linked for future native glue. The previous
@@ -138,6 +141,7 @@ target_include_directories(llama_jni PRIVATE
 # configure fail with a parse error (Runs #3-#6).
 target_link_libraries(llama_jni PRIVATE
     llama
+    mtmd
     log
     android
     ${ANDROID_VULKAN_LIBRARY})

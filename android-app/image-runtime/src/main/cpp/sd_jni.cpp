@@ -7,6 +7,7 @@
 // native implementation moves from stable-diffusion.cpp to MNN 3.6.2.
 //
 #include <jni.h>
+#include <android/log.h>
 
 #include "mnn_engine.h"
 
@@ -313,11 +314,11 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
             std::lock_guard<std::mutex> guard(progress_lock);
             progress_state.profile = "staged";
         }
-        cancelled.store(false);
-
         std::string finalError;
+        std::string attemptErrors;
         for (int attempt = 0; attempt < attempts && !cancelled.load(); ++attempt) {
             const bool useGpu = wantsGpu && attempt == 0;
+            request.useGpu = useGpu;
             const std::string backend = useGpu ? "OpenCL GPU" : "CPU";
             begin_attempt(attempt, backend, effective);
             std::vector<uint8_t> output;
@@ -338,6 +339,8 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
             }
             if (!ok) {
                 finalError = engineError.empty() ? "MNN image generation failed." : engineError;
+                attemptErrors += "attempt=" + std::to_string(attempt) + " backend=" + backend + ": " + finalError + "\n";
+                __android_log_print(ANDROID_LOG_ERROR, "LittleBitMNN", "attempt=%d backend=%s failed: %s", attempt, backend.c_str(), finalError.c_str());
                 continue;
             }
             if (output.size() != static_cast<size_t>(width) * height * 3) {
@@ -357,6 +360,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_littlebit_chat_studio_SdNative_
         }
         finish_progress(PHASE_IDLE);
         if (cancelled.load()) finalError = "Cancelled";
+        else if (!attemptErrors.empty()) finalError = attemptErrors;
         if (finalError.empty()) finalError = "Image generation failed. Check the MNN bundle or reduce resolution.";
         set_last_error(finalError);
         throw std::runtime_error(finalError);

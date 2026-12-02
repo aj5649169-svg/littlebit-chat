@@ -10,7 +10,7 @@ package com.littlebit.chat.data
  * headroom, so the model always has room to answer.
  *
  * Pure Kotlin, no engine and no Android types, so the boundary cases are
- * covered by the JVM tests in [com.littlebit.chat.PromptBudgetTest].
+ * covered by the JVM tests in `PromptBudgetTest`.
  */
 object PromptBudget {
 

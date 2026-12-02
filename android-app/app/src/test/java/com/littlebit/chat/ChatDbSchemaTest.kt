@@ -48,6 +48,26 @@ class ChatDbSchemaTest {
     }
 
     @Test
+    fun `fresh install creates image_path on messages`() {
+        assertTrue(ChatSql.CREATE_MESSAGES.contains(ChatSql.Messages.IMAGE_PATH))
+        assertTrue(ChatSql.CREATE_MESSAGES.contains("TEXT"))
+    }
+
+    @Test
+    fun `the v3 upgrade only adds the nullable image column`() {
+        val v3 = ChatSql.V3_STEPS
+        assertEquals(1, v3.size)
+        val column = v3.single() as ChatSql.Step.AddColumn
+        assertEquals(ChatSql.Messages.IMAGE_PATH, column.column)
+        assertEquals(ChatSql.Messages.TABLE, column.table)
+        // Nullable and no default: existing rows keep reading as image-less.
+        assertEquals(false, column.sql.contains("NOT NULL"))
+        assertEquals(false, column.sql.contains("DEFAULT"))
+        assertEquals(ChatSql.V3_STEPS.size, ChatSql.UPGRADE_STATEMENTS_V3.size)
+        assertTrue(createScript.contains(ChatSql.Messages.IMAGE_PATH))
+    }
+
+    @Test
     fun `no column is added twice and nothing is dropped`() {
         val columns = ChatSql.V2_STEPS.filterIsInstance<ChatSql.Step.AddColumn>().map { it.column }
         assertEquals(columns.size, columns.toSet().size)

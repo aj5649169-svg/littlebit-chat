@@ -33,6 +33,15 @@ import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
 
+/**
+ * An image staged in the composer.
+ *
+ * [name] is the pending relative path under `filesDir/attachments/`; it is
+ * moved into the chat folder only when the turn is accepted. [preview] is a
+ * small downscaled bitmap for the composer chip, never the full attachment.
+ */
+data class PendingImage(val name: String, val preview: android.graphics.Bitmap)
+
 data class Attachment(val name: String, val text: String, val truncated: Boolean) {
     val prompt get() = "Attached file: $name\n\n$text" + if (truncated) "\n[File truncated at 12 KiB]" else ""
 }

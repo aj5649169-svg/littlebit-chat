@@ -124,6 +124,7 @@ object ImageModelStaging {
                 var entries = 0
                 var total = 0L
                 var lastReport = 0L
+                val written = HashSet<String>()
                 while (true) {
                     if (cancelled()) throw CancellationException("Staging cancelled")
                     val entry = zip.nextEntry ?: break
@@ -131,6 +132,12 @@ object ImageModelStaging {
                     if (!entry.isDirectory) {
                         val name = safeEntryName(entry.name)
                         if (ImageBundleModel.allowed(name)) {
+                            // Base names are flattened, so two entries named
+                            // `unet.mnn` (nested folders, duplicate ZIP entries)
+                            // would silently overwrite each other.
+                            if (!written.add(name.lowercase())) {
+                                throw IOException("ZIP contains two files named $name.")
+                            }
                             val out = File(tmp, name)
                             if (!out.canonicalPath.startsWith(tmp.canonicalPath + File.separator)) {
                                 throw IOException("ZIP entry escapes the bundle directory.")
@@ -159,7 +166,7 @@ object ImageModelStaging {
                 }
                 onProgress(total, if (bytes > 0) bytes else total)
             }
-            ImageBundleModel.validate(ImageBundleModel.fileNames(tmp))?.let { throw IOException(it) }
+            ImageBundleModel.validate(tmp)?.let { throw IOException(it) }
             deleteRecursively(target)
             move(tmp, target)
             return target
@@ -216,6 +223,7 @@ object ImageModelStaging {
                         if (!ImageBundleModel.allowed(name)) continue
                         val safe = safeEntryName(name)
                         val out = File(tmp, safe)
+                        if (out.exists()) throw IOException("Folder contains two files named $safe.")
                         val stream = context.contentResolver.openInputStream(
                             DocumentsContract.buildDocumentUriUsingTree(treeUri, childId),
                         ) ?: throw IOException("Could not read $name.")
@@ -241,7 +249,7 @@ object ImageModelStaging {
             }
             copy(rootId, 0)
             onProgress(total, total)
-            ImageBundleModel.validate(ImageBundleModel.fileNames(tmp))?.let { throw IOException(it) }
+            ImageBundleModel.validate(tmp)?.let { throw IOException(it) }
             deleteRecursively(target)
             move(tmp, target)
             return target

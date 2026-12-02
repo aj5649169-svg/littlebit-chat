@@ -10,16 +10,29 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import com.littlebit.chat.BuildConfig
+import com.littlebit.chat.engine.speech.MediaPipeAsrEngine
+import com.littlebit.chat.engine.speech.SpeechModelStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
- * On-device dictation through the platform [SpeechRecognizer].
+ * On-device dictation, either through the imported Parakeet bundle
+ * ([MediaPipeAsrEngine]) or through the platform [SpeechRecognizer].
  *
- * FEAT-01: no third-party dependency and no network permission — the recogniser
- * is the one shipped with the device. [start] prefers
+ * The neural path is chosen whenever the owner has imported the model, so
+ * dictation never touches the network. In the Offline edition a missing bundle
+ * is reported as unavailable: the platform recogniser is a separate app whose
+ * own permissions could still reach the network, so it is never used there.
+ * The Standard edition keeps it as a fallback; [start] prefers
  * `createOnDeviceSpeechRecognizer` (API 31+), so a device whose only recogniser
  * is a cloud one still fails fast with a readable notice instead of silently
  * uploading audio; `EXTRA_PREFER_OFFLINE` is set on every fallback path.
@@ -51,6 +64,27 @@ class OfflineAsrController(context: Context) {
 
     private var recognizer: SpeechRecognizer? = null
 
+    /** Created on the first neural dictation and kept for the controller's life. */
+    private var neural: MediaPipeAsrEngine? = null
+
+    /** True while the neural engine, not the platform recogniser, is armed. */
+    private var neuralActive = false
+
+    /** Id of the armed neural session; stale callbacks are ignored. */
+    private var neuralSession = 0L
+
+    /** True while the owner has asked for a neural dictation, including load. */
+    private var neuralWanted = false
+
+    /** Guards against stacking model loads when the mic is tapped repeatedly. */
+    private var preparing = false
+
+    /** Drives the model load off the main thread; cancelled by [shutdown]. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** A start that is waiting for a previous flush to release the model. */
+    private var awaitingStart = false
+
     fun dismissMessage() {
         _message.value = null
     }
@@ -65,12 +99,49 @@ class OfflineAsrController(context: Context) {
 
     fun shutdown() = onMain { release() }
 
+    /**
+     * CHAT-05: frees the Parakeet transcriber and keeps the controller alive.
+     *
+     * Dictation is cancelled first; [MediaPipeAsrEngine.release] then joins the
+     * worker so the transcriber is closed, never freed mid-inference, and this
+     * call returns only once the native model is really gone. The next start
+     * prepares the model again.
+     */
+    suspend fun releaseModel() {
+        val engine = withContext(Dispatchers.Main.immediate) {
+            val released = neural ?: return@withContext null
+            neural = null
+            neuralActive = false
+            neuralWanted = false
+            neuralSession += 1
+            preparing = false
+            finish()
+            _partial.value = ""
+            released
+        } ?: return
+        withContext(Dispatchers.IO) { engine.release() }
+    }
+
     private fun startOnMain() {
         if (_listening.value) return
+        awaitingStart = false
         val permitted = appContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (!permitted) {
             _message.value = "Microphone permission is required for dictation."
+            return
+        }
+        _message.value = null
+        _partial.value = ""
+        if (SpeechModelStore.hasAsr(appContext)) {
+            startNeuralOnMain()
+            return
+        }
+        // The Offline edition has no INTERNET permission, but a platform
+        // recogniser is a separate app that may have its own; never route the
+        // owner's voice through a possibly network-backed service there.
+        if (BuildConfig.OFFLINE) {
+            _message.value = NO_NEURAL_ASR
             return
         }
         val engine = recognizer ?: createRecognizer()
@@ -78,8 +149,6 @@ class OfflineAsrController(context: Context) {
             _message.value = NO_OFFLINE_PACK
             return
         }
-        _message.value = null
-        _partial.value = ""
         _listening.value = true
         val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -95,7 +164,99 @@ class OfflineAsrController(context: Context) {
         }
     }
 
+    /**
+     * Loads the Parakeet bundle (off the main thread, before the microphone is
+     * opened) and then arms a fresh session, retrying briefly while a previous
+     * dictation finishes flushing its queued audio and releases the model.
+     */
+    private fun startNeuralOnMain(attempt: Int = 0) {
+        neuralWanted = true
+        _listening.value = true
+        val engine = neural ?: MediaPipeAsrEngine(appContext).also { created ->
+            created.onPartial = { id, text ->
+                onMain { if (!stale(created, id) && neuralActive) _partial.value = text }
+            }
+            created.onFinal = { id, text ->
+                onMain {
+                    if (stale(created, id)) return@onMain
+                    neuralActive = false
+                    neuralWanted = false
+                    neuralSession = 0L
+                    finish()
+                    deliver(text)
+                }
+            }
+            created.onError = { id, text ->
+                onMain {
+                    if (stale(created, id)) return@onMain
+                    neuralActive = false
+                    neuralWanted = false
+                    neuralSession = 0L
+                    finish()
+                    _message.value = text
+                }
+            }
+            created.onStopped = { id ->
+                onMain { if (!stale(created, id) && !neuralWanted) finish() }
+            }
+            neural = created
+        }
+        if (preparing) return
+        preparing = true
+        scope.launch {
+            val ready = engine.prepare()
+            preparing = false
+            if (!neuralWanted) return@launch
+            if (!ready) {
+                retryNeuralStart(attempt)
+                return@launch
+            }
+            val id = engine.start()
+            if (id == 0L) {
+                retryNeuralStart(attempt)
+                return@launch
+            }
+            awaitingStart = false
+            neuralSession = id
+            neuralActive = true
+            _listening.value = true
+        }
+    }
+
+    private fun retryNeuralStart(attempt: Int) {
+        if (attempt < MAX_START_ATTEMPTS) {
+            awaitingStart = true
+            main.postDelayed(
+                { if (neuralWanted && awaitingStart && !neuralActive) startNeuralOnMain(attempt + 1) },
+                START_RETRY_MS,
+            )
+            return
+        }
+        awaitingStart = false
+        neuralWanted = false
+        neuralActive = false
+        neuralSession = 0L
+        _message.value = START_FAILED
+        finish()
+    }
+
     private fun stopOnMain() {
+        awaitingStart = false
+        if (neuralWanted && !neuralActive) {
+            // Stopped while the model was still loading: nothing was captured.
+            neuralWanted = false
+            neural?.cancel()
+            neuralSession = 0L
+            finish()
+            return
+        }
+        if (neuralActive) {
+            // The engine flushes its queued audio, then reports through
+            // onStopped; [_listening] stays true until that transcript lands.
+            neuralWanted = false
+            neural?.stop()
+            return
+        }
         if (!_listening.value) return
         val engine = recognizer
         if (engine == null) {
@@ -106,10 +267,26 @@ class OfflineAsrController(context: Context) {
     }
 
     private fun cancelOnMain() {
+        awaitingStart = false
         _partial.value = ""
+        val hadNeural = neuralActive || neuralWanted
+        neuralActive = false
+        neuralWanted = false
+        // Invalidate the session first: a queued onFinal/onError from it must
+        // never append text after the owner cancelled.
+        neuralSession = 0L
+        if (hadNeural) neural?.cancel()
         runCatching { recognizer?.cancel() }
         finish()
     }
+
+    /**
+     * True when a callback cannot belong to the armed session: its id is stale,
+     * or it comes from an engine instance that has already been replaced (both
+     * are needed, because ids restart when a new engine is created).
+     */
+    private fun stale(engine: MediaPipeAsrEngine, id: Long): Boolean =
+        neural !== engine || id != neuralSession
 
     private fun createRecognizer(): SpeechRecognizer? {
         val preferOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && onDeviceAvailable()
@@ -157,6 +334,14 @@ class OfflineAsrController(context: Context) {
     }
 
     private fun release() {
+        awaitingStart = false
+        neuralActive = false
+        neuralWanted = false
+        neuralSession = 0L
+        preparing = false
+        scope.cancel()
+        neural?.release()
+        neural = null
         finish()
         _partial.value = ""
         val engine = recognizer
@@ -230,8 +415,15 @@ class OfflineAsrController(context: Context) {
     }
 
     private companion object {
+        /** Two retries cover a worker still flushing the previous tail. */
+        const val MAX_START_ATTEMPTS = 2
+        const val START_RETRY_MS = 250L
+        const val START_FAILED =
+            "Dictation could not start. Close other apps using the microphone and try again."
         const val NO_OFFLINE_PACK =
             "No offline speech pack is installed. Add one in Android Settings → System → Languages & input → Voice input."
         const val NO_SPEECH = "No speech detected — tap the mic and try again."
+        const val NO_NEURAL_ASR =
+            "On-device dictation needs the Parakeet bundle. Install it in Settings → Speech models."
     }
 }

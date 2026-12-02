@@ -278,7 +278,7 @@ class SamplerAbiContractTest {
         File(repoRoot, relativePath).readText()
 
     private fun findRepoRoot(): File {
-        var current = File(System.getProperty("user.dir")).absoluteFile
+        var current = File(System.getProperty("user.dir") ?: ".").absoluteFile
         while (true) {
             if (
                 File(

@@ -30,6 +30,10 @@ object Diagnostics {
     @Volatile
     private var directory: File? = null
 
+    /** App files root: the previous-exit log lives beside `diagnostics/`. */
+    @Volatile
+    private var filesDir: File? = null
+
     @Volatile
     private var deviceLabel: String = "unknown device"
 
@@ -49,6 +53,7 @@ object Diagnostics {
             if (directory != null) return
             deviceLabel = DiagnosticTrace.sanitize(device)
             versionLabel = DiagnosticTrace.sanitize(version)
+            this.filesDir = filesDir
             directory = File(filesDir, "diagnostics").apply { mkdirs() }
         }
     }
@@ -119,12 +124,18 @@ object Diagnostics {
         append("Device: ").append(deviceLabel).append('\n')
         append("Events: ").append(trace.size()).append(" (bounded)\n")
         append("Privacy: stage names, counters and error labels only. No prompts, replies, photos or keys.\n")
+        filesDir?.let { root ->
+            PreviousExit.stored(root)?.let { line ->
+                append("Previous process exit: ").append(line).append('\n')
+            }
+        }
         append("---\n")
         append(recent(RECENT_EVENTS))
     }
 
     fun clear() {
         trace.clear()
+        filesDir?.let { PreviousExit.clear(it) }
         val root = directory ?: return
         runCatching {
             writer.execute {

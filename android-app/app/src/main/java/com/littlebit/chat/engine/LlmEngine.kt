@@ -37,6 +37,13 @@ data class GenerateResult(
 }
 
 
+/**
+ * Placeholder a multimodal prompt carries where the image belongs. The native
+ * side substitutes the loaded projector's own marker token, so no model-specific
+ * token text ever crosses into Kotlin.
+ */
+const val VISION_IMAGE_MARKER = "{{IMAGE}}"
+
 /** Blocking operations are serialized on the inference dispatcher. stop() is thread-safe. */
 interface LlmEngine {
     val isLoaded: Boolean
@@ -48,6 +55,37 @@ interface LlmEngine {
     fun formatChat(systemPrompt: String, messages: List<Pair<String, String>>, thinking: Boolean = false): String
     fun promptSize(prompt: String): Int
 
+    /**
+     * Loads an mmproj GGUF projector for the already-loaded text model.
+     *
+     * Blocking. Throws [IllegalStateException] with a readable reason when the
+     * file is unreadable, produced by another llama.cpp build or has no vision
+     * encoder. Replaces a previously loaded projector.
+     */
+    fun loadProjector(path: String)
+
+    /** Frees the loaded projector, keeping the text model. No-op when none. */
+    fun unloadProjector()
+
+    /** True only when a projector is loaded and actually advertises vision. */
+    fun supportsVision(): Boolean
+
+    /**
+     * One image turn. [rgb] is tightly packed RGB888 of [width] x [height];
+     * [prompt] must contain a single `{{IMAGE}}` slot. The native side clears
+     * the KV cache first, evaluates the image and text, then streams tokens.
+     * Later text turns re-prefill because the cached positions are invalidated.
+     */
+    fun generateVision(
+        prompt: String,
+        rgb: ByteArray,
+        width: Int,
+        height: Int,
+        params: SamplingParams,
+        prefill: (Int, Int) -> Unit = { _, _ -> },
+        onToken: (String) -> Unit = {},
+    ): GenerateResult
+
     /** Real token count for [text]; [parseSpecial] treats special tokens as one token each. */
     fun countTokens(text: String, parseSpecial: Boolean = true): Int
     fun metrics(): DoubleArray
@@ -58,6 +96,14 @@ interface LlmEngine {
     fun reset()
     fun stop()
     fun unload()
+
+    /**
+     * CHAT-04: true while a blocking native call is inside the JNI layer.
+     *
+     * Memory-pressure and idle eviction read this so a free is never issued
+     * underneath a worker that is still decoding.
+     */
+    val hasActiveNativeCall: Boolean get() = false
 
     /** Writes the live KV state + token list. Returns the token count, or -1. */
     fun saveKvCache(path: String): Int
