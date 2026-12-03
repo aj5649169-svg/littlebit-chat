@@ -8,6 +8,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
 import com.littlebit.chat.ui.v4.motion.V4Ease
@@ -244,6 +245,7 @@ fun V4ChatScreen(
                             UserTurn(
                                 message = message,
                                 index = index,
+                                editing = editingIndex == index,
                                 onCopy = { clipboard.setText(AnnotatedString(message.visibleContent)) },
                                 onEdit = {
                                     editingIndex = index
@@ -320,8 +322,21 @@ fun V4ChatScreen(
                     }
                     if (state.contextFraction > 0.75f && vm.capacity > 0) {
                         item(key = "context-warning") {
+                            // A26: the pressure readout is a shortcut into the context
+                            // controls, and it pops in so a rising fill is noticed.
+                            var shown by remember { mutableStateOf(false) }
+                            LaunchedEffect(Unit) { shown = true }
+                            val pop by animateFloatAsState(
+                                targetValue = if (shown) 1f else 0.92f,
+                                animationSpec = tween(motion.duration(180)),
+                                label = "contextShortcutPop",
+                            )
                             Row(
-                                Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp)
+                                    .clickable(onClickLabel = "Open context controls") { onOpenControls() }
+                                    .graphicsLayer { scaleX = pop; scaleY = pop },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
@@ -440,6 +455,7 @@ private fun modelLabel(raw: String): String {
 private fun UserTurn(
     message: ChatMessage,
     index: Int,
+    editing: Boolean,
     onCopy: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -471,10 +487,15 @@ private fun UserTurn(
                 )
             }
         }
+        val bubbleShape = RoundedCornerShape(3.dp)
         Box(
             Modifier
                 .widthIn(max = 320.dp)
-                .background(palette.surfaceLow, RoundedCornerShape(3.dp))
+                // A48: the turn under edit is locked by a 2.dp primary edge, so the
+                // sheet and the prompt it edits stay visually bound. A zero-alpha
+                // edge at rest keeps the row from shifting when the lock appears.
+                .border(2.dp, palette.primary.copy(alpha = if (editing) 1f else 0f), bubbleShape)
+                .background(palette.surfaceLow, bubbleShape)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             Text(
@@ -521,6 +542,18 @@ private fun AssistantTurn(
     // be read from a remember factory or from the LaunchedEffect coroutine.
     val motion = LocalV4Motion.current
     val ruleProgress = remember(motion.reduced) { Animatable(if (motion.reduced) 1f else 0f) }
+    // A40: a regeneration adds a variant and a swipe changes the active one, so this
+    // key replays the sweep for both. The first arrival keeps its own entrance.
+    val sweep = remember { Animatable(0f) }
+    LaunchedEffect(message.variants.size, message.activeVariant) {
+        if (message.variants.isEmpty()) return@LaunchedEffect
+        if (motion.reduced) {
+            sweep.snapTo(1f)
+        } else {
+            sweep.snapTo(0f)
+            sweep.animateTo(1f, tween(motion.duration(420), easing = V4Ease.Arch))
+        }
+    }
 
     LaunchedEffect(isLast, motion.reduced) {
         if (motion.reduced) {
@@ -641,6 +674,24 @@ private fun AssistantTurn(
             }
         }
 
+        // A40: the replaced reply announces itself with a rule that travels across the
+        // measure and fades, read in draw so the sweep costs no recomposition.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .drawBehind {
+                    val progress = sweep.value
+                    if (progress > 0f && progress < 1f) {
+                        drawLine(
+                            color = palette.primary.copy(alpha = (1f - progress) * 0.55f),
+                            start = Offset(0f, size.height / 2f),
+                            end = Offset(size.width * progress, size.height / 2f),
+                            strokeWidth = size.height,
+                        )
+                    }
+                },
+        )
         Spacer(Modifier.height(8.dp))
         V4Markdown(message.visibleContent)
         if (message.cutOff) {

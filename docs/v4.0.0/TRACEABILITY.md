@@ -6,7 +6,7 @@ No entry is `VERIFIED`: no physical-device run was possible in this environment 
 
 ## A01–A150 microinteractions
 
-Counts: B=0, I=110, N=26, P=14, R=0
+Counts: B=0, I=114, N=24, P=12, R=0
 
 | ID | Name | Status | Implementation / blocker |
 | :--- | :--- | :--- | :--- |
@@ -35,7 +35,7 @@ Counts: B=0, I=110, N=26, P=14, R=0
 | **A23** | Quick-Switch Sheet Physics | `N` | v3 QuickModelSwitcherSheet still ships in ModelHubScreen |
 | **A24** | Quick-Switch Sheet Drop | `N` | v3 QuickModelSwitcherSheet still ships in ModelHubScreen |
 | **A25** | Tablet Rail Collapse | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
-| **A26** | Context Shortcut Pop | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
+| **A26** | Context Shortcut Pop | `I` | the context-pressure row is a labelled shortcut into Controls and pops in over 180 ms; reduced motion collapses it |
 | **A27** | Scroll-to-Bottom Snap | `I` | V4ChatScreen.kt: jump-to-latest is a Box overlay above the list; alpha/offset from derivedStateOf atTail, scrollToItem under reduced motion |
 | **A28** | Lorebook Entry Push | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
 | **A29** | Character Card Focus | `I` | V4AssistantsScreen focus rule springs from 0.18 to 1.0 on selection |
@@ -44,12 +44,12 @@ Counts: B=0, I=110, N=26, P=14, R=0
 | **A32** | Prompt Block Launch | `I` | assistant/user rows use v4StaggerEnter |
 | **A33** | Send Bolt Recoil | `I` | V4ChatScreen send glyph snaps to 0.82 and springs back on commit; reduced motion skips it |
 | **A34** | Stop Block Lock | `I` | Stop uses error-filled 48dp control |
-| **A35** | Assistant Rule Anchor | `P` | static 2dp rule, no scaleY draw-in |
+| **A35** | Assistant Rule Anchor | `I` | the 12x2 dp mark grows from `scaleY` 0 over 200 ms via `Animatable`, snapping under reduced motion |
 | **A36** | Token Chunk Reveal | `I` | V4ChatScreen.kt StreamingTurn: 100 ms alpha step reveal driven by the incoming chunk count, policy-scaled |
 | **A37** | Code Block Frame | `I` | V4Markdown code slab frame + COPY |
 | **A38** | Reasoning Trace Expand | `I` | reasoning trace toggle with real thinking seconds |
 | **A39** | Copy Confirmation Stamp | `I` | COPY -> COPIED check with 1200ms reset |
-| **A40** | Regenerate Sweep | `N` | regenerate redraws immediately |
+| **A40** | Regenerate Sweep | `I` | regeneration (new variant) and swipes replay a 1 dp rule that travels the measure and fades, drawn in the draw phase so it costs no recomposition |
 | **A41** | Composer Utility Strip | `I` | composer utility strip |
 | **A42** | Composer Line Growth | `I` | composer field is wrapped in animateContentSize() |
 | **A43** | Attachment Chip Stamp | `I` | composer chips / edit sheet / prompt cards |
@@ -57,7 +57,7 @@ Counts: B=0, I=110, N=26, P=14, R=0
 | **A45** | Fast Mode Engage | `I` | composer chips / edit sheet / prompt cards |
 | **A46** | Reasoning Mode Toggle | `N` | no REASON chip in the v4 composer (flag unsupported by the engine path) |
 | **A47** | Local/Cloud Switch | `I` | composer chips / edit sheet / prompt cards |
-| **A48** | Message Edit Mode | `P` | edit sheet implemented; inline 2dp border lock not |
+| **A48** | Message Edit Mode | `I` | the edited turn is locked by a 2 dp primary edge (zero-alpha at rest, so nothing shifts) while the edit sheet is open |
 | **A49** | Overflow Action Grid | `I` | V4Components.kt V4ActionGrid: 2-column stamp grid replaces the overflow DropdownMenu for user and assistant rows |
 | **A50** | Search Source Badge | `I` | V4ChatScreen.kt: sources stagger in with v4StaggerEnter |
 | **A51** | Table Row Reveal | `I` | V4Markdown.kt: Table block parsed and rendered as V4MdTable with staggered rows |
