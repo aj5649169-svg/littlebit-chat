@@ -11,6 +11,7 @@ import java.io.IOException
  */
 class CloudHttpException(
     message: String,
+    val statusCode: Int? = null,
     val retryAfterSeconds: Int? = null,
 ) : IOException(message)
 

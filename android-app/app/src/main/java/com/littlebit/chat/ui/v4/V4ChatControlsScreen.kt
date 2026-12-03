@@ -372,8 +372,10 @@ private fun ContextTab(vm: ChatViewModel, settings: com.littlebit.chat.data.Sett
     )
     V4Divider()
     V4SettingRow(
-        "Save KV cache after each turn",
-        "Faster warm continuation; uses storage per session",
+        // Enabling this does not write after every turn: it restores saved caches
+        // and enables the explicit SAVE action.
+        "Keep KV cache on disk",
+        "Restores saved caches and enables the explicit SAVE action; uses storage per session",
         control = { V4Toggle(checked = settings.saveKvCache, onCheckedChange = { settings.saveKvCache = it }) },
     )
     V4Divider()
@@ -444,9 +446,12 @@ private fun VoiceTab(vm: ChatViewModel, partialTranscript: String) {
             color = palette.onSurface,
             modifier = Modifier.padding(vertical = 8.dp),
         )
-        V4RmsMeter(rms = null)
+        // A107: the platform recogniser publishes a real RMS; only a recogniser
+        // that reports none falls back to the idle rule.
+        val microphoneRms by vm.asr.rms.collectAsState()
+        V4RmsMeter(rms = microphoneRms)
         Text(
-            "The ASR controller exposes no amplitude, so the idle rule is shown instead of a synthetic waveform.",
+            "The meter reports the platform recogniser's measured level, or its idle rule when none is available.",
             style = V4Type.monoSm.copy(fontSize = 9.sp),
             color = palette.onSurfaceVariant,
         )

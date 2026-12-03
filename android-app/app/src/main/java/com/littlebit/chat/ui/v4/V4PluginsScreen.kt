@@ -120,6 +120,7 @@ fun V4PluginsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         val calculator = plugin.id == "calculator"
                         V4Toggle(
                             checked = if (calculator) vm.settings.calculator else vm.settings.clock,
+                            semanticsLabel = "${plugin.name} tool",
                             onCheckedChange = { enabled ->
                                 buzz()
                                 if (calculator) vm.settings.calculator = enabled else vm.settings.clock = enabled

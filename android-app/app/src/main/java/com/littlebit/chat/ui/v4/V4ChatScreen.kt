@@ -302,6 +302,7 @@ fun V4ChatScreen(
                                 message = message,
                                 index = index,
                                 bodySize = bodySize,
+                                speaking = speakingId == message.id,
                                 isLast = index == state.messages.lastIndex,
                                 thinkingSeconds = vm.lastThinkingSeconds,
                                 onCopy = { clipboard.setText(AnnotatedString(message.visibleContent)) },
@@ -609,6 +610,7 @@ private fun AssistantTurn(
     message: ChatMessage,
     index: Int,
     bodySize: androidx.compose.ui.unit.TextUnit,
+    speaking: Boolean,
     isLast: Boolean,
     thinkingSeconds: Double?,
     onCopy: () -> Unit,
@@ -626,7 +628,6 @@ private fun AssistantTurn(
     var reasoningOpen by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
-    var listening by remember { mutableStateOf(false) }
     // A35: the policy is captured during composition. A CompositionLocal may not
     // be read from a remember factory or from the LaunchedEffect coroutine.
     val motion = LocalV4Motion.current
@@ -715,11 +716,12 @@ private fun AssistantTurn(
                         V4GridAction("Continue", onClick = { menu = false; onContinue() }),
                         V4GridAction("Regenerate", onClick = { menu = false; onRetry() }),
                         V4GridAction(
-                            if (listening) "Stop reading" else "Read aloud",
+                            // The label follows the controller's active utterance, so a
+                            // finished or replaced reply cannot keep claiming "Stop reading".
+                            if (speaking) "Stop reading" else "Read aloud",
                             onClick = {
                                 menu = false
-                                listening = !listening
-                                if (listening) onListen() else onStopListen()
+                                if (speaking) onStopListen() else onListen()
                             },
                         ),
                         V4GridAction("Inspect prompt", onClick = { menu = false; onOpenInspector() }),

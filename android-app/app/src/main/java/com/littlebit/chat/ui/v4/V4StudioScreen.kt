@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -32,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -640,11 +640,17 @@ fun V4StudioScreen(vm: ChatViewModel, onBack: () -> Unit) {
             vm.studioResult?.let { image ->
                 Spacer(Modifier.height(12.dp))
                 V4SectionRule("Result")
-                val reveal by animateFloatAsState(
-                    targetValue = 1f,
-                    animationSpec = tween(if (motion.reduced) 0 else motion.duration(900)),
-                    label = "studio-reveal",
-                )
+                // Start at 0 and animate to 1 for each new image. An
+                // animateFloatAsState whose first target is 1f never reveals at all.
+                val reveal = remember(image) { Animatable(if (motion.reduced) 1f else 0f) }
+                LaunchedEffect(image) {
+                    if (motion.reduced) {
+                        reveal.snapTo(1f)
+                    } else {
+                        reveal.snapTo(0f)
+                        reveal.animateTo(1f, tween(motion.duration(900)))
+                    }
+                }
                 Image(
                     image.asImageBitmap(),
                     "Generated image",
@@ -653,7 +659,7 @@ fun V4StudioScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         .aspectRatio(image.width.toFloat() / image.height)
                         .graphicsLayer {
                             clip = true
-                            scaleX = reveal.coerceIn(0.001f, 1f)
+                            scaleX = reveal.value.coerceIn(0.001f, 1f)
                             transformOrigin = TransformOrigin(0f, 0.5f)
                             // A104: bounded tilt parallax on the finished artwork.
                             translationX = tilt.value.x * 3.5.dp.toPx()

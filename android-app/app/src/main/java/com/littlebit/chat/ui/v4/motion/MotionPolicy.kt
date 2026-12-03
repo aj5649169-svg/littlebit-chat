@@ -107,8 +107,11 @@ data class V4MotionPolicy(
             !inferenceActive && !imageActive && !memoryPressure &&
             quality != MotionQuality.PERFORMANCE
 
-    /** Haptics need the user preference, calm motion policy and a haptic-capable device. */
-    val allowHaptics: Boolean get() = hapticsEnabled && quality != MotionQuality.REDUCED
+    /**
+     * Haptics need the user preference, a non-reduced effective policy (including
+     * the system animator scale) and a haptic-capable device.
+     */
+    val allowHaptics: Boolean get() = hapticsEnabled && !reduced && quality != MotionQuality.REDUCED
 
     /** true when a cinematic can actually be shown (not reduced, not disabled). */
     val allowsCinematics: Boolean get() = cinematicDuration(1000) > 0

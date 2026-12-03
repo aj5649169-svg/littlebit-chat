@@ -77,7 +77,10 @@ class OpenAiCloudClient(context: Context) : CloudClient {
                 throw CloudHttpException(
                     if (code == 401 || code == 403) "HTTP $code — check the API key in Settings → Cloud API. $detail"
                     else "HTTP $code: $detail",
-                    retryAfterSeconds = retryAfter,
+                    statusCode = code,
+                    // Only a rate-limit response justifies a countdown; a 503 may
+                    // legitimately carry Retry-After but is not rate limiting.
+                    retryAfterSeconds = retryAfter.takeIf { code == 429 },
                 )
             }
 
@@ -127,7 +130,8 @@ class OpenAiCloudClient(context: Context) : CloudClient {
                 val detail = JsonScan.stringField(body, "message") ?: body.take(400)
                 throw CloudHttpException(
                     "HTTP $code: ${detail.ifBlank { "no response body" }}",
-                    retryAfterSeconds = retryAfter,
+                    statusCode = code,
+                    retryAfterSeconds = retryAfter.takeIf { code == 429 },
                 )
             }
             val body = connection.inputStream.bufferedReader().use { reader ->

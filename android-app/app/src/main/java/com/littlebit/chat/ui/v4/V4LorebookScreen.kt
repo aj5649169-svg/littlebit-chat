@@ -302,10 +302,11 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 },
                 onDeleteEntry = { entry ->
                     val remaining = openBook.entries.filterNot { it.id == entry.id }
-                    vm.saveLorebook(openBook.copy(entries = remaining))
-                    // Clamp against the list that will exist after the save. The old
-                    // size leaves the reader on a page past the last entry.
-                    pageIndex = clampLorePage(pageIndex, remaining.size)
+                    // Move the reader only when the store accepted the deletion; a
+                    // refused save leaves the original pages in place.
+                    if (vm.saveLorebook(openBook.copy(entries = remaining))) {
+                        pageIndex = clampLorePage(pageIndex, remaining.size)
+                    }
                 },
                 onAddEntry = {
                     editorBook = openBook

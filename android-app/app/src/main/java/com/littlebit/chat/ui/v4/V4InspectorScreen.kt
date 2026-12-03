@@ -231,6 +231,7 @@ private fun PromptLab(vm: ChatViewModel) {
         value = prompt,
         onValueChange = { prompt = it },
         label = "Test prompt",
+        semanticsLabel = "Test prompt",
         minHeight = 64.dp,
     )
     PresetChooser("Run A", presetA) { presetA = it }

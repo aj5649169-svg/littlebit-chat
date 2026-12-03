@@ -117,6 +117,9 @@ internal object MdParser {
                 continue
             }
             if (fence != null) {
+                // A table directly before a fence must be emitted before the code
+                // block, not after it when the closing fence flushes the buffer.
+                flushTable()
                 flushParagraph()
                 inCode = true
                 fenceMarker = fence.first

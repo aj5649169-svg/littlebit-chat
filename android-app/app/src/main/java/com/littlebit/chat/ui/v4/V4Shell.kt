@@ -107,7 +107,7 @@ private val tabs = listOf(
 )
 
 @Composable
-fun V4App(vm: ChatViewModel) {
+fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
     val palette = LocalV4Palette.current
     val motion = LocalV4Motion.current
     val settings = vm.settings
@@ -126,7 +126,9 @@ fun V4App(vm: ChatViewModel) {
     val wideLayout = windowConfig.screenWidthDp >= 720
     var railCollapsed by remember { mutableStateOf(windowConfig.screenWidthDp < 900) }
     var drawerMounted by remember { mutableStateOf(false) }
-    var launchVisible by remember { mutableStateOf(!settings.v4Launched) }
+    // A cold start may show the launch mark once. Recreating the activity (a
+    // rotation) must not replay it, even though the saved flag is still false.
+    var launchVisible by remember { mutableStateOf(freshLaunch && !settings.v4Launched) }
     var cinematicEvent by remember { mutableStateOf<V4CineEvent?>(null) }
     var workspaceSeen by remember { mutableStateOf(false) }
     var inspectorSeen by remember { mutableStateOf(false) }
@@ -138,6 +140,14 @@ fun V4App(vm: ChatViewModel) {
     var backProgress by remember { mutableFloatStateOf(0f) }
     val cinematic = rememberCinematicThemeController()
     val drawerOffset = remember { Animatable(1f) }
+    // A recreation during a theme cinematic loses the controller's callbacks but
+    // not the user's choice: apply the pending target once, without animating.
+    LaunchedEffect(Unit) {
+        ThemeCinematicPending.targetDark?.let { dark ->
+            applyThemeTarget(settings, dark)
+            ThemeCinematicPending.targetDark = null
+        }
+    }
 
     fun go(target: V4Route) {
         if (target == V4Route.CLOUD && !vm.cloudSupported) {
@@ -358,7 +368,7 @@ fun V4App(vm: ChatViewModel) {
                     )
                     V4Route.CHAT_CONTROLS -> V4ChatControlsScreen(
                         vm = vm,
-                        onBack = { go(V4Route.CHAT) },
+                        onBack = { goBack() },
                         onOpenDiagnostics = { go(V4Route.DIAGNOSTICS) },
                         onOpenInspector = { go(V4Route.INSPECTOR) },
                         onOpenModelHub = { go(V4Route.MODEL_HUB) },
@@ -374,24 +384,24 @@ fun V4App(vm: ChatViewModel) {
                         onOpenTools = { go(V4Route.TOOLS) },
                         onOpenIcons = { go(V4Route.ICONS) },
                     )
-                    V4Route.CLOUD -> V4CloudScreen(vm, onBack = { go(V4Route.CHAT) })
+                    V4Route.CLOUD -> V4CloudScreen(vm, onBack = { goBack() })
                     V4Route.SETTINGS -> V4AppearanceScreen(
                         settings = settings,
                         onRequestTheme = { targetDark, origin ->
                             requestTheme(settings, motion, cinematic, palette.isDark, origin, targetDark)
                         },
-                        onBack = { go(V4Route.CHAT) },
+                        onBack = { goBack() },
                         onOpenEngineSettings = { go(V4Route.ENGINE_SETTINGS) },
                         onOpenDiagnostics = { go(V4Route.DIAGNOSTICS) },
                         onExportChats = vm::exportChatsJson,
                     )
                     V4Route.DIAGNOSTICS -> V4DiagnosticsScreen(
                         vm = vm,
-                        onBack = { go(V4Route.SETTINGS) },
+                        onBack = { goBack() },
                         onExported = { cinematicEvent = V4CineEvent.DIAGNOSTICS_SEAL },
                     )
-                    V4Route.ICONS -> V4IconsScreen(onBack = { go(V4Route.TOOLS) })
-                    V4Route.LOREBOOKS -> V4LorebookScreen(vm, onBack = { go(V4Route.TOOLS) })
+                    V4Route.ICONS -> V4IconsScreen(onBack = { goBack() })
+                    V4Route.LOREBOOKS -> V4LorebookScreen(vm, onBack = { goBack() })
                     V4Route.TOOLS -> ToolsHub(
                         vm = vm,
                         onOpenInspector = { go(V4Route.INSPECTOR) },
@@ -406,19 +416,19 @@ fun V4App(vm: ChatViewModel) {
                     )
                     V4Route.MODEL_HUB -> V4ModelHubScreen(
                         vm = vm,
-                        onBack = { go(V4Route.CHAT) },
+                        onBack = { goBack() },
                         onOpenStudio = { go(V4Route.STUDIO) },
                         onMenu = { drawerOpen = true },
                     )
-                    V4Route.STUDIO -> V4StudioScreen(vm) { go(V4Route.CHAT) }
+                    V4Route.STUDIO -> V4StudioScreen(vm) { goBack() }
                     V4Route.ASSISTANTS -> V4AssistantsScreen(
                         vm = vm,
-                        onBack = { go(V4Route.TOOLS) },
+                        onBack = { goBack() },
                         onOpenLorebooks = { go(V4Route.LOREBOOKS) },
                     )
-                    V4Route.INSPECTOR -> V4InspectorScreen(vm, onBack = { go(V4Route.CHAT) })
-                    V4Route.PLUGINS -> V4PluginsScreen(vm, onBack = { go(V4Route.TOOLS) })
-                    V4Route.ENGINE_SETTINGS -> SettingsScreen(vm = vm, onBack = { go(V4Route.SETTINGS) })
+                    V4Route.INSPECTOR -> V4InspectorScreen(vm, onBack = { goBack() })
+                    V4Route.PLUGINS -> V4PluginsScreen(vm, onBack = { goBack() })
+                    V4Route.ENGINE_SETTINGS -> SettingsScreen(vm = vm, onBack = { goBack() })
                 }
                 }
             }
@@ -543,14 +553,17 @@ private fun requestTheme(
         fromDark = fromDark,
         origin = origin,
         durationMs = duration,
-        onCommit = { dark ->
-            settings.theme = when {
-                dark && settings.theme == "AMOLED Pure Black" -> "AMOLED Pure Black"
-                dark -> "Dark"
-                else -> "Light"
-            }
-        },
+        onCommit = { dark -> applyThemeTarget(settings, dark) },
     )
+}
+
+/** One place that maps a cinematic target onto the stored edition. */
+private fun applyThemeTarget(settings: com.littlebit.chat.data.SettingsStore, dark: Boolean) {
+    settings.theme = when {
+        dark && settings.theme == "AMOLED Pure Black" -> "AMOLED Pure Black"
+        dark -> "Dark"
+        else -> "Light"
+    }
 }
 
 /**

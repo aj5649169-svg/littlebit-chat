@@ -262,7 +262,10 @@ fun Modifier.v4RuleDraw(drawn: Boolean = true): Modifier {
 fun Modifier.v4StaggerEnter(index: Int, staggerMs: Int = 30, travelDp: Float = 10f): Modifier {
     val policy = LocalV4Motion.current
     val progress = remember { Animatable(0f) }
-    LaunchedEffect(index, policy) {
+    // Key on the saved preferences only. The policy value also changes when
+    // inference starts or stops, and that must not replay an entrance that the
+    // reader has already seen.
+    LaunchedEffect(index, policy.reduced, policy.quality) {
         if (policy.reduced) {
             progress.snapTo(1f)
         } else {

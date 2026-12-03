@@ -68,6 +68,17 @@ class ThemeCinematicRequest(
 )
 
 /**
+ * The theme a running cinematic has not committed yet.
+ *
+ * Process-scoped so an activity recreation during the choreography cannot lose
+ * the user's choice: the restored composition applies it once, without replaying
+ * the animation. It is cleared by the keyframe commit or by a skip.
+ */
+internal object ThemeCinematicPending {
+    var targetDark: Boolean? = null
+}
+
+/**
  * The single owner of a running theme transition.
  *
  * A new request cancels the previous one; nothing else in the app may animate a
@@ -81,6 +92,9 @@ class CinematicThemeController {
     var requestSerial by mutableLongStateOf(0L)
         private set
 
+    /** True once the keyframe applied the target theme for the current request. */
+    private var committed = false
+
     /** Returns true when a choreography is running; false when it was instant. */
     fun start(
         targetDark: Boolean,
@@ -92,14 +106,18 @@ class CinematicThemeController {
     ): Boolean {
         // Same-theme activation is a no-op, never a five-second delay.
         if (targetDark == fromDark) {
+            ThemeCinematicPending.targetDark = null
             onFinished()
             return false
         }
         if (durationMs <= 0) {
+            ThemeCinematicPending.targetDark = null
             onCommit(targetDark)
             onFinished()
             return false
         }
+        committed = false
+        ThemeCinematicPending.targetDark = targetDark
         requestSerial += 1
         request = ThemeCinematicRequest(
             id = requestSerial,
@@ -113,16 +131,32 @@ class CinematicThemeController {
         return true
     }
 
+    /**
+     * Applies the target theme at the choreography's keyframe, exactly once.
+     *
+     * A skip after this point must not write the theme again.
+     */
+    internal fun markCommitted(running: ThemeCinematicRequest) {
+        if (request?.id != running.id) return
+        if (committed) return
+        committed = true
+        ThemeCinematicPending.targetDark = null
+        running.onCommit(running.targetDark)
+    }
+
     /** Jump to the final state: commit the target theme and clear the overlay. */
     fun skip() {
         val running = request ?: return
-        if (running.targetDark != running.fromDark) running.onCommit(running.targetDark)
+        if (!committed && running.targetDark != running.fromDark) running.onCommit(running.targetDark)
+        committed = false
+        ThemeCinematicPending.targetDark = null
         request = null
         running.onFinished()
     }
 
     internal fun complete(running: ThemeCinematicRequest) {
         if (request?.id != running.id) return
+        committed = false
         request = null
         running.onFinished()
     }
@@ -169,7 +203,7 @@ fun ThemeCinematicOverlay(
                 easing = LinearEasing,
             ),
         )
-        request.onCommit(request.targetDark)
+        controller.markCommitted(request)
         progress.animateTo(
             targetValue = 1f,
             animationSpec = tween(

@@ -82,6 +82,13 @@ class V4ReleaseRegressionTest {
     }
 
     @Test
+    fun tableBeforeAFenceIsEmittedFirst() {
+        val blocks = MdParser.parse("| a | b |\n|---|---|\n| 1 | 2 |\n```\ncode\n```\n")
+        assertTrue(blocks.first() is MdBlock.Table)
+        assertTrue(blocks.last() is MdBlock.Code)
+    }
+
+    @Test
     fun codeKeepsIndentationAndTrailingSpaces() {
         val source = "```python\ns = \"\"\"line  \n    indented\n\"\"\"\n```\n"
         val code = MdParser.parse(source).filterIsInstance<MdBlock.Code>().single()

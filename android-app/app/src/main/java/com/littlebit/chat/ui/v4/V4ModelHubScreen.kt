@@ -1026,10 +1026,10 @@ private fun DownloadBlock(
                     V4Chip("DISMISS", false, onCancel)
                 }
                 ResumableModelDownloader.State.CANCELLED -> {
-                    // A71: cancelling states what remains on disk instead of implying
-                    // the partial transfer was removed.
+                    // A71: the downloader may delete the .part before reporting, so
+                    // the message must not promise what remains on disk.
                     Text(
-                        "Cancelled · the partial file is kept for a restart",
+                        "Download cancelled · restarting begins a new transfer",
                         style = V4Type.monoSm.copy(fontSize = 9.sp),
                         color = palette.onSurfaceVariant,
                     )

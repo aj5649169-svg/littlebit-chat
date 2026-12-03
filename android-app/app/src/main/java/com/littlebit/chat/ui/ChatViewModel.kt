@@ -5206,7 +5206,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val message = e.message ?: e.javaClass.simpleName
                 cloudFetchError = message
                 // A68: only the provider's own status can mark the credential wrong.
-                cloudAuthFailed = message.contains("HTTP 401") || message.contains("HTTP 403")
+                // Classify by the HTTP status, never by a body that may mention 401.
+                val status = (e as? CloudHttpException)?.statusCode
+                cloudAuthFailed = if (status != null) {
+                    status == 401 || status == 403
+                } else {
+                    message.contains("HTTP 401") || message.contains("HTTP 403")
+                }
                 // A67: the countdown exists only when this request carried Retry-After.
                 startCloudRetryCountdown((e as? CloudHttpException)?.retryAfterSeconds)
                 chatError = "Fetch models: $message"

@@ -480,6 +480,8 @@ fun V4Toggle(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     label: String? = null,
+    /** Accessibility name when the visible label is a sibling, not this control. */
+    semanticsLabel: String? = null,
 ) {
     val p = LocalV4Palette.current
     val motion = LocalV4Motion.current
@@ -493,6 +495,13 @@ fun V4Toggle(
     Row(
         modifier = modifier
             .heightIn(min = 48.dp)
+            .then(
+                if (semanticsLabel != null) {
+                    Modifier.semantics { contentDescription = semanticsLabel }
+                } else {
+                    Modifier
+                },
+            )
             .toggleable(
                 value = checked,
                 interactionSource = interaction,
@@ -674,7 +683,14 @@ fun V4ScreenHeader(
     // A147: at large system font scales the subtitle is allowed a second line and
     // the header reflows its height instead of clipping the text.
     val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-    Column(Modifier.fillMaxWidth().animateContentSize()) {
+    // The subtitle can change height (compact, large font scale). Under reduced
+    // motion that reflow is immediate instead of the default spring.
+    val reducedMotion = LocalV4Motion.current.reduced
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .then(if (reducedMotion) Modifier else Modifier.animateContentSize()),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()

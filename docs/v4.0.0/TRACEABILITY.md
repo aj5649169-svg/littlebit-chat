@@ -191,7 +191,7 @@ Counts: B=0, I=150, N=0, P=0, R=0
 | ID | Motion | Spec ms | Status | Implementation / blocker |
 | :--- | :--- | ---: | :--- | :--- |
 | **BK01** | Cover open | 420 | `I` | lorebook cover rotationY, V4LorebookScreen.kt |
-| **BK02** | Gesture page turn | 360 | `I` | flap fold + settle; drag scrubbing not wired |
+| **BK02** | Gesture page turn | 360 | `P` | flap fold + settle on tap/button; drag scrubbing not wired yet |
 | **BK03** | Chapter cascade | 520 | `I` | `V4LorebookScreen:111` · one clock for the cascade: three page layers fold 70ms apart (V4LorebookScreen turnTo), so a TOC jump overlaps instead of serialising |
 | **BK04** | Bookmark & page assembly | 320 | `I` | `V4LorebookScreen:361` · bookmark ribbon drops under a spring (dampingRatio 0.55) from the top edge; reduced motion presents it flat |
 | **BK05** | Book close | 340 | `I` | reverse cover fold before returning to shelf |

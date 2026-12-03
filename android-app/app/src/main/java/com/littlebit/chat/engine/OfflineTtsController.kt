@@ -203,6 +203,10 @@ class OfflineTtsController(context: Context) {
     }
 
     private fun armSession(chunks: List<String>, messageId: String) {
+        // A new utterance owns the bar from zero. Neural playback never publishes
+        // platform range updates, so leaving the previous fraction would keep
+        // showing the last reply's progress against unrelated audio.
+        _clauseProgress.value = 0f
         session += 1
         queue = SpeechQueue(chunks)
         _paused.value = false

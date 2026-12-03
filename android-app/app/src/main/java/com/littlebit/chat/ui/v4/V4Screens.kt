@@ -435,8 +435,12 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () ->
             // An unshared file is still readable by whoever already holds a grant
             // to the exports directory, so a failed handoff removes it.
             exported = false
-            runCatching { file.delete() }
-            status = "SHARE UNAVAILABLE · staged file removed"
+            val removed = runCatching { file.delete() }.getOrDefault(false)
+            status = if (removed || !file.exists()) {
+                "SHARE UNAVAILABLE · staged file removed"
+            } else {
+                "SHARE UNAVAILABLE · staged file could not be removed"
+            }
         }
     }
 

@@ -298,7 +298,9 @@ private fun AssistantRow(
             }
             if (bindings.isNotEmpty()) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    for (binding in bindings) V4Chip(binding, false, {})
+                    // A binding is status, not a control: a chip announced an
+                    // unchecked checkbox that did nothing when activated.
+                    for (binding in bindings) V4Badge(binding, tone = V4Tone.NEUTRAL)
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {

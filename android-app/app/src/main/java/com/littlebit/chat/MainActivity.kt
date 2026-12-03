@@ -129,7 +129,7 @@ class MainActivity : ComponentActivity() {
                 imageActive = vm.studioBusy,
             ) {
                 Surface(modifier = androidx.compose.ui.Modifier.fillMaxSize()) {
-                    V4App(vm)
+                    V4App(vm, freshLaunch = savedInstanceState == null)
                 }
             }
         }
