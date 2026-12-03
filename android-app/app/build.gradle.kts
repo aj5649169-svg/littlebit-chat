@@ -73,11 +73,9 @@ android {
         applicationId = "com.littlebit.chat"
         minSdk = 28          // matches -DANDROID_PLATFORM=android-28 in scripts/build-android.sh
         targetSdk = 35
-        // v3.2.0: monotonic bump (301 -> 320) and the shipped name. The source
-        // commit is baked in so a crash report or an exported diagnostics block
-        // names the exact revision that produced it.
-        versionCode = 320
-        versionName = "3.2.0"
+        // Keep the version code higher than the previous build (320).
+        versionCode = 400
+        versionName = "4.0.0"
         buildConfigField("String", "SOURCE_COMMIT", "\"${sourceCommit.get()}\"")
 
         ndk {
@@ -204,6 +202,14 @@ dependencies {
     // datatransport transitive merges network permissions that the offline
     // flavor manifest removes (see src/offline/AndroidManifest.xml).
     implementation("com.google.mediapipe:tasks-audio:1.2.0")
+    constraints {
+        implementation("com.google.guava:guava:33.7.2-android") {
+            because("MediaPipe uses the Android variant; this version fixes GHSA-xxph-c9ww-hj94 and earlier Guava advisories")
+        }
+        implementation("com.google.protobuf:protobuf-javalite:4.27.5") {
+            because("The 4.x Lite runtime fixes GHSA-735f-pc8j-v9w8 and supports MediaPipe's 4.26-generated code")
+        }
+    }
 }
 
 /**

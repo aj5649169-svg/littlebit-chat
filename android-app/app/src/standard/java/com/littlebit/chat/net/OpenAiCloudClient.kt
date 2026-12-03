@@ -71,10 +71,16 @@ class OpenAiCloudClient(context: Context) : CloudClient {
             val code = connection.responseCode
             if (code !in 200..299) {
                 val body = readError(connection)
+                val retryAfter = connection.getHeaderField("Retry-After")?.trim()?.toIntOrNull()
                 val detail = JsonScan.stringField(body, "message") ?: body.take(400).ifBlank { "no response body" }
-                throw IOException(
+                // A67: Retry-After belongs to this response and travels with it.
+                throw CloudHttpException(
                     if (code == 401 || code == 403) "HTTP $code — check the API key in Settings → Cloud API. $detail"
                     else "HTTP $code: $detail",
+                    statusCode = code,
+                    // Only a rate-limit response justifies a countdown; a 503 may
+                    // legitimately carry Retry-After but is not rate limiting.
+                    retryAfterSeconds = retryAfter.takeIf { code == 429 },
                 )
             }
 
@@ -120,8 +126,13 @@ class OpenAiCloudClient(context: Context) : CloudClient {
             val code = connection.responseCode
             if (code !in 200..299) {
                 val body = readError(connection)
+                val retryAfter = connection.getHeaderField("Retry-After")?.trim()?.toIntOrNull()
                 val detail = JsonScan.stringField(body, "message") ?: body.take(400)
-                throw IOException("HTTP $code: ${detail.ifBlank { "no response body" }}")
+                throw CloudHttpException(
+                    "HTTP $code: ${detail.ifBlank { "no response body" }}",
+                    statusCode = code,
+                    retryAfterSeconds = retryAfter.takeIf { code == 429 },
+                )
             }
             val body = connection.inputStream.bufferedReader().use { reader ->
                 val text = StringBuilder()

@@ -57,6 +57,8 @@ import com.littlebit.chat.studio.ImageProgress
 import com.littlebit.chat.studio.ImageStallWatchdog
 import com.littlebit.chat.studio.StudioState
 import com.littlebit.chat.net.CloudClient
+import com.littlebit.chat.net.CloudEndpointValidator
+import com.littlebit.chat.net.CloudHttpException
 import com.littlebit.chat.net.CloudPreset
 import com.littlebit.chat.net.CloudRequest
 import com.littlebit.chat.web.Search
@@ -111,7 +113,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (t: CancellationException) {
                     throw t
                 } catch (t: Throwable) {
-                    ui { chatError = EngineInitState.describe(t) }
+                    // A133: a throwable that escapes the inference runnable is a
+                    // dispatcher-level failure: the engine cannot be assumed alive.
+                    ui {
+                        val described = EngineInitState.describe(t)
+                        engineFailure = described
+                        chatError = described
+                    }
                 }
             },
             "LittleBit inference",
@@ -146,8 +154,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         inputFlow(),
         busyFlow(),
         sessionFlow(),
-        snapshotFlow { Triple(unloadBannerReason, settings.activeLorebookId, lorebookStore.books.size) }
-            .distinctUntilChanged(),
+        liveFlow(),
     ) { messages, input, busy, session, _ -> snapshotOf(messages, input, busy, session) }
         .stateIn(
             scope = viewModelScope,
@@ -244,6 +251,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         persona = settings.persona,
         attachments = (if (attachment != null) 1 else 0) + (if (imageAttachment != null) 1 else 0),
         unloadBannerVisible = unloadBannerReason != null,
+        // A remembered model can be reloaded and the draft replayed, so Send must
+        // stay available after an idle unload instead of requiring isLoaded.
+        canReloadModel = settings.lastModelPath != null,
     )
 
     private fun currentMessagesFlow(): Flow<List<ChatMessage>> =
@@ -263,6 +273,48 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun sessionFlow(): Flow<ChatSession?> =
         snapshotFlow { currentSession }.distinctUntilChanged()
+
+    /**
+     * Every independently changing field [snapshotOf] reads from Compose state.
+     *
+     * The stream text, prefill progress, attachments and errors had no observed
+     * upstream flow: once `busyFlow()` emitted `true`, a chunk, a prefill update
+     * or an attachment could not trigger another emission, so the streaming row
+     * stayed on its waiting state until the reply committed. Reading all of them
+     * in one `snapshotFlow` makes each change produce a new snapshot.
+     */
+    private fun liveFlow(): Flow<List<Any?>> = snapshotFlow {
+        listOf<Any?>(
+            rawStream,
+            streamActive,
+            isPrefilling,
+            promptProgress,
+            promptDecoded,
+            chatError,
+            isLoaded,
+            modelInfo,
+            used,
+            capacity,
+            lastTps,
+            lastTokens,
+            fastMode,
+            settings.cloudMode,
+            searchQuery,
+            notes,
+            attachment,
+            imageAttachment,
+            unloadBannerReason,
+            settings.activeLorebookId,
+            lorebookStore.books.size,
+            assistants,
+            activeAssistantId,
+            characters,
+            lorebooks,
+            settings.systemPrompt,
+            settings.persona,
+            settings.lastModelPath,
+        )
+    }.distinctUntilChanged()
 
     // ------------------------------------------------ assistants & context notes
     private val assistantStore = AssistantStore(app)
@@ -365,9 +417,40 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var cloudModels by mutableStateOf<List<String>>(emptyList())
         private set
+
+    /** Outcome of the current model-list request; null until that request fails. */
+    var cloudFetchError by mutableStateOf<String?>(null)
+        private set
     var cloudBusy by mutableStateOf(false)
         private set
     private var cloudJob: Job? = null
+
+    /** A68: the last handshake was rejected with 401/403 by the provider. */
+    var cloudAuthFailed by mutableStateOf(false)
+        private set
+
+    /** A67: real `Retry-After` seconds counted down on Main; 0 means no 429. */
+    var cloudRetryIn by mutableStateOf(0)
+        private set
+    private var cloudRetryJob: Job? = null
+
+    /** A134: shape check run before a handshake; null when the endpoint is usable. */
+    fun cloudEndpointProblem(raw: String = settings.cloudEndpoint): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return "The base endpoint is empty."
+        val parsed = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return "The endpoint is not a URI."
+        // The transport validator already allows cleartext only for loopback and
+        // private LAN hosts, so a LAN Ollama endpoint accepted by Engine Settings
+        // must not be rejected here.
+        val tls = parsed.scheme.equals("https", true)
+        val lanHttp = parsed.scheme.equals("http", true) &&
+            CloudEndpointValidator.isPrivateHost(parsed.host.orEmpty())
+        if (!tls && !lanHttp) {
+            return "Use an https endpoint, or http for a private LAN or loopback host."
+        }
+        if (parsed.host.isNullOrBlank()) return "The endpoint has no host."
+        return null
+    }
 
     /** Filename of a rejected image model, shown by Model Hub instead of a load error. */
     var diffusionModel by mutableStateOf<String?>(null)
@@ -414,6 +497,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var studioError by mutableStateOf<String?>(null)
         private set
+
+    /** Clears the Image Studio error module from the owning screen. */
+    fun clearStudioError() {
+        studioError = null
+    }
     /** Brief status line shown by Image Studio (RAM freed, cancelling, done). */
     var studioNote by mutableStateOf<String?>(null)
         private set
@@ -1013,6 +1101,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             result
                 .onSuccess { pending ->
                     imageAttachment = pending
+                    // A101: a photo cannot be read without a projector. The limit is
+                    // stated at attach time from the engine's own capability flag, so
+                    // the turn is not silently attempted and then failed.
+                    when {
+                        !engine.isLoaded -> chatError =
+                            "No model is loaded yet. The photo stays attached; send it once a model with a projector is running."
+                        !engine.supportsVision() -> chatError =
+                            "This model has no vision projector. Load a matching mmproj in Model Hub to read images."
+                    }
                     cancelPrewarm()
                     invalidateDraft()
                 }
@@ -1029,6 +1126,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var chatError by mutableStateOf<String?>(null)
         private set
+
+    /**
+     * A133: set only when the inference dispatcher itself threw. The composer is
+     * locked until the user recovers or dismisses, so a dead engine is never
+     * presented as ready to send.
+     */
+    var engineFailure by mutableStateOf<String?>(null)
+        private set
+
+    /** Clears the A133 lock; the message remains in the diagnostics trace. */
+    fun dismissEngineFailure() {
+        engineFailure = null
+        chatError = null
+    }
 
     /** STAB-00-C: the stage that produced [chatError], shown above the composer. */
     var chatErrorStage by mutableStateOf<String?>(null)
@@ -1122,19 +1233,31 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (canCancelLoad) cancelModelLoad()
         if (!isGenerating && !benchmarking) cancelPrewarm()
         backgroundJob?.cancel()
-        if (settings.unloadPolicy == "Off") return
+        // Both option sets are honoured through one mapping: Never and Off keep
+        // the model resident, After 1 min and After 5 min wait, Immediately does not.
+        val delayMillis = BackgroundUnloadPolicy.delayMillisFor(settings.unloadPolicy) ?: return
         backgroundJob = viewModelScope.launch {
-            if (settings.unloadPolicy == "After 1 min") delay(60000.milliseconds)
+            if (delayMillis > 0L) delay(delayMillis.milliseconds)
             while (busy) delay(500.milliseconds)
             if (isLoaded) unloadModel(reason = "Model unloaded while in background to save RAM")
         }
     }
 
     fun reloadLastModel() {
-        val path = settings.lastModelPath ?: return
-        if (path.startsWith("content://")) { loadModelFromUri(Uri.parse(path)); return }
+        startReloadLastModel()
+    }
+
+    private fun startReloadLastModel(): Boolean {
+        val path = settings.lastModelPath ?: return false
+        if (path.startsWith("content://")) { loadModelFromUri(Uri.parse(path)); return true }
         val file = File(path)
-        if (file.isFile) loadLocalModel(file) else chatError = "Previously loaded model is missing: $path"
+        return if (file.isFile) {
+            loadLocalModel(file)
+            true
+        } else {
+            chatError = "Previously loaded model is missing: $path"
+            false
+        }
     }
 
     fun dismissChatError() {
@@ -1243,7 +1366,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // a crash: name it once here, and refuse further model loads below.
         engine.initError?.let { chatError = it }
         viewModelScope.launch {
-            engine.loadedFlow.collect { isLoaded = it }
+            engine.loadedFlow.collect { loaded ->
+                isLoaded = loaded
+                // A133: a successful replacement load proves the dispatcher is
+                // healthy again. Drop only the failure text this lock owns, so a
+                // newer unrelated chat error survives.
+                if (loaded) {
+                    val stale = engineFailure
+                    if (stale != null) {
+                        engineFailure = null
+                        if (chatError == stale) chatError = null
+                    }
+                }
+            }
         }
         // `Dispatchers.Main` (not immediate) runs after construction, so the
         // collector cannot touch `rawStream` before its property initializer.
@@ -1325,6 +1460,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     var preWarming by mutableStateOf(false)
+        private set
+
+    /**
+     * A100: true while the running attempt is a vision turn. The prefill counter is
+     * real for both paths; this only names the phase, it never invents progress.
+     */
+    var visionTurn by mutableStateOf(false)
         private set
     private var speculative: SpeculativeDraft? = null
     private var prewarmJob: Job? = null
@@ -1693,6 +1835,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         com.littlebit.chat.InferenceForegroundService.finish(getApplication())
 
     fun cancelModelLoad() { cancelLoad = true; canCancelLoad = false; loadStatus = "Cancelling…" }
+
+    /**
+     * A126: the backup payload handed to the Data tab. The caller writes it through a
+     * SAF stream on IO, so this only serialises the stored conversations.
+     */
+    fun exportChatsJson(): String = store.exportJson()
 
     val linkedModels: List<Pair<String, String>> get() {
         val docs = org.json.JSONObject(settings.linkedModelNames)
@@ -2378,22 +2526,31 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun send() {
+    /**
+     * Submit the current composer draft. Returns `true` only when the send (or
+     * reload-and-replay) transaction is accepted so callers only dismiss the
+     * keyboard on an accepted dispatch.
+     */
+    fun send(): Boolean {
         val decision = SendGuard.decide(sendSnapshot())
         Diagnostics.record("chat", "SEND_TAP", "gate=${decision.gate}")
         // A remembered model is reloaded first and then replays the draft; it
         // must not read as "no model loaded".
         if (decision.gate == SendGuard.Gate.RELOAD) {
-            sendAfterLoad = currentSession?.id to input
-            reloadLastModel()
-            return
+            val savedSessionId = currentSession?.id
+            val savedInput = input
+            if (startReloadLastModel()) {
+                sendAfterLoad = savedSessionId to savedInput
+                return true
+            }
+            return false
         }
         if (decision.gate == SendGuard.Gate.READY) {
-            sendFrom(null)
-            return
+            return sendFrom(null)
         }
         // EMPTY is the only intentional no-op: the composer has nothing to send.
         decision.message?.let { failSend("Send gate", it) }
+        return false
     }
 
     /**
@@ -3031,6 +3188,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         invalidateDraft()
         syncActiveToStore()
         return true
+    }
+
+    /**
+     * Rewrites one message identified by id, not by the index the sheet captured.
+     *
+     * A committed reply can trim the leading loaded rows, which shifts every turn
+     * after it down one index. Resolving the id at Save time keeps the edit on the
+     * turn the user opened, and refuses when that turn is no longer loaded.
+     */
+    fun editMessageById(id: String, content: String): Boolean {
+        val index = currentMessages.indexOfFirst { it.id == id }
+        if (index < 0) return false
+        return editMessage(index, content)
     }
 
     /**
@@ -3700,6 +3870,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             lastTps = 0.0
             promptDecoded = false
             promptProgress = ""
+            visionTurn = false
         }
         publishStream(seedText)
         engine.setThreads(settings.threads)
@@ -3716,19 +3887,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val output = StringBuilder(seedText)
-        // Callback-local thinking timers: the native callback must not read or
-        // write Compose state. Only the coalesced result is posted to Main.
-        var localThinkingStart = 0L
-        var localThinkingSeconds: Double? = null
-        if (output.isNotEmpty()) {
-            val initNow = android.os.SystemClock.elapsedRealtime()
-            if (output.indexOf(ThinkBlocks.SHORT_OPEN) >= 0 || output.indexOf("<thinking>") >= 0) {
-                localThinkingStart = initNow
-                ui { thinkingStartMs = initNow }
-                if (output.indexOf(ThinkBlocks.SHORT_CLOSE) >= 0 || output.indexOf("</thinking>") >= 0) {
-                    localThinkingSeconds = 0.1
-                    ui { lastThinkingSeconds = 0.1 }
-                }
+        // Callback-local reasoning clock: native callbacks must not read or write
+        // Compose state, and empty `<think>\n\n</think>` delimiters never emit a
+        // fake `0.1s` timer.
+        val reasoningTracker = com.littlebit.chat.engine.ReasoningTracker().apply {
+            if (output.isNotEmpty()) {
+                seed(output.toString(), android.os.SystemClock.elapsedRealtime())
+                if (thinkingStartedMs > 0L) ui { thinkingStartMs = thinkingStartedMs }
+                completedSeconds?.let { elapsed -> ui { lastThinkingSeconds = elapsed } }
             }
         }
         val maxDelimLen = maxOf(
@@ -3736,6 +3902,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             ThinkBlocks.SHORT_CLOSE.length,
             "<thinking>".length,
             "</thinking>".length,
+            "<|channel>".length,
+            "<channel|>".length,
         )
         var nextSave = android.os.SystemClock.elapsedRealtime() + 2000L
         var saveJob: Job? = null
@@ -3747,24 +3915,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val scanStart = (output.length - maxDelimLen).coerceAtLeast(0)
             output.append(piece)
             val now = android.os.SystemClock.elapsedRealtime()
-            if (localThinkingSeconds == null) {
-                if (localThinkingStart == 0L && (
-                        output.indexOf(ThinkBlocks.SHORT_OPEN, scanStart) >= 0 ||
-                            output.indexOf("<thinking>", scanStart) >= 0
-                        )
-                ) {
-                    localThinkingStart = now
-                    ui { thinkingStartMs = now }
-                }
-                if (localThinkingStart > 0L && (
-                        output.indexOf(ThinkBlocks.SHORT_CLOSE, scanStart) >= 0 ||
-                            output.indexOf("</thinking>", scanStart) >= 0
-                        )
-                ) {
-                    localThinkingSeconds = ((now - localThinkingStart).coerceAtLeast(100L)) / 1000.0
-                    val elapsed = localThinkingSeconds
-                    ui { lastThinkingSeconds = elapsed }
-                }
+            val prevStarted = reasoningTracker.thinkingStartedMs
+            val completed = reasoningTracker.onAccumulated(output, scanStart, now)
+            if (prevStarted == 0L && reasoningTracker.thinkingStartedMs > 0L) {
+                val started = reasoningTracker.thinkingStartedMs
+                ui { thinkingStartMs = started }
+            }
+            if (completed != null) {
+                ui { lastThinkingSeconds = completed }
             }
             // At most one Compose update per 32 ms window; the final text is
             // flushed immediately after the native call returns.
@@ -3817,6 +3975,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         )
         val result = try { when {
             visionImage != null -> {
+                ui { visionTurn = true }
                 val prepared = AttachmentStore.file(getApplication<Application>(), visionImage)?.let { stored ->
                     runCatching { VisionImagePreprocessor.prepare(stored) }
                         .onFailure { Diagnostics.record("chat", "VISION_IMAGE_FAILED", it.message ?: "decode failed") }
@@ -3917,12 +4076,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         )
         if (engine.isLoaded) updateMetrics()
         val finalText = output.toString()
+        val finalThinkingSeconds = reasoningTracker.finalizeAt(finalText, nativeReturnedAt)
         coalescer.reset(finalText)
         publishStream(finalText)
         val resident = residentBytes()
         uiNow {
             lastTokens = result.tokens
             lastTps = result.tokensPerSec
+            lastThinkingSeconds = finalThinkingSeconds
             val sameSession = currentSession?.id == targetSessionId
             val resolvedReplaced = if (sameSession && targetMessageId != null) {
                 currentMessages.firstOrNull { it.id == targetMessageId }
@@ -3952,7 +4113,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             if (message.content.isNotBlank() && stillOwned && currentSession?.id == targetSessionId) {
                 if (targetMessageId == null) {
                     currentMessages.add(message)
-                    if (localThinkingSeconds != null) {
+                    if (finalThinkingSeconds != null) {
                         lastThinkingOwner = message.id to 0
                     }
                 } else {
@@ -3968,7 +4129,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 searchQuery = message.searchQuery,
                                 timing = timing,
                             )
-                            if (localThinkingSeconds != null) {
+                            if (finalThinkingSeconds != null) {
                                 lastThinkingOwner = targetMessageId to previous.activeVariant
                             }
                         } else {
@@ -3994,7 +4155,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 searchQuery = message.searchQuery,
                                 timing = timing,
                             )
-                            if (localThinkingSeconds != null) {
+                            if (finalThinkingSeconds != null) {
                                 lastThinkingOwner = targetMessageId to swiped.activeVariant
                             }
                         }
@@ -5032,19 +5193,61 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun fetchCloudModels() {
         if (!cloudSupported || cloudBusy) return
         cloudBusy = true
+        cloudAuthFailed = false
+        // A fresh handshake owns its own result: the previous provider's model
+        // list must not be reported as this request's success.
+        cloudModels = emptyList()
+        cloudFetchError = null
+        stopCloudRetryCountdown()
         viewModelScope.launch {
             try {
                 val models = withContext(Dispatchers.IO) { cloudClient.listModels(settings.cloudEndpoint) }
                 cloudModels = models.take(200)
-                if (models.isEmpty()) chatError = "The provider returned no models."
+                cloudAuthFailed = false
+                if (models.isEmpty()) {
+                    cloudFetchError = "The provider returned no models."
+                    chatError = "The provider returned no models."
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                chatError = "Fetch models: ${e.message ?: e.javaClass.simpleName}"
+                val message = e.message ?: e.javaClass.simpleName
+                cloudFetchError = message
+                // A68: only the provider's own status can mark the credential wrong.
+                // Classify by the HTTP status, never by a body that may mention 401.
+                val status = (e as? CloudHttpException)?.statusCode
+                cloudAuthFailed = if (status != null) {
+                    status == 401 || status == 403
+                } else {
+                    message.contains("HTTP 401") || message.contains("HTTP 403")
+                }
+                // A67: the countdown exists only when this request carried Retry-After.
+                startCloudRetryCountdown((e as? CloudHttpException)?.retryAfterSeconds)
+                chatError = "Fetch models: $message"
             } finally {
                 cloudBusy = false
             }
         }
+    }
+
+    private fun startCloudRetryCountdown(seconds: Int?) {
+        stopCloudRetryCountdown()
+        val total = seconds ?: 0
+        if (total <= 0) return
+        cloudRetryIn = total
+        cloudRetryJob = viewModelScope.launch {
+            while (cloudRetryIn > 0) {
+                delay(1_000)
+                cloudRetryIn -= 1
+            }
+        }
+    }
+
+    /** Cancels the 429 countdown; called before every new handshake. */
+    fun stopCloudRetryCountdown() {
+        cloudRetryJob?.cancel()
+        cloudRetryJob = null
+        cloudRetryIn = 0
     }
 
     fun dismissDiffusionModel() {
@@ -5101,6 +5304,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         regeneratingMessageId = targetMessageId
         isGenerating = true
         streamActive = true
+        thinkingStartMs = 0L
+        lastThinkingSeconds = null
+        lastThinkingOwner = null
         coalescer.reset()
         publishStream("")
         isPrefilling = false
@@ -5109,15 +5315,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         cloudJob = viewModelScope.launch {
             val thinking = StringBuilder()
             val answer = StringBuilder()
+            var cloudThinkingStart = 0L
+            var cloudThinkingSeconds: Double? = null
             val backend = "Cloud · ${preset.label}"
             fun render(): String = buildString {
-                if (thinking.isNotEmpty()) append(ThinkBlocks.SHORT_OPEN).append(thinking).append(ThinkBlocks.SHORT_CLOSE)
+                if (thinking.any { !it.isWhitespace() }) {
+                    append(ThinkBlocks.SHORT_OPEN).append(thinking).append(ThinkBlocks.SHORT_CLOSE)
+                }
                 append(answer)
             }.also(::publishStream)
             fun commitCloudReply(replyText: String, cutOff: Boolean) {
                 if (replyText.isBlank() || currentSession?.id != targetSessionId) return
+                val hasReasoning = cloudThinkingSeconds != null && ThinkBlocks.hasMeaningfulReasoning(replyText)
                 if (targetMessageId == null) {
-                    currentMessages.add(ChatMessage("assistant", replyText, cutOff = cutOff, backend = backend))
+                    val committed = ChatMessage("assistant", replyText, cutOff = cutOff, backend = backend)
+                    currentMessages.add(committed)
+                    if (hasReasoning) lastThinkingOwner = committed.id to 0
                 } else {
                     val resolvedIdx = currentMessages.indexOfFirst { it.id == targetMessageId }
                     if (resolvedIdx < 0) return
@@ -5130,6 +5343,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         previous.swipeTo(replyText, now = System.currentTimeMillis())
                     }
                     currentMessages[resolvedIdx] = swiped.copy(cutOff = cutOff, backend = backend)
+                    if (hasReasoning) lastThinkingOwner = targetMessageId to swiped.activeVariant
                 }
             }
             try {
@@ -5161,25 +5375,50 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) {
                     cloudClient.stream(request) { chunk ->
                         if (stopRequested) throw CancellationException("Stopped")
-                        if (chunk.reasoning.isNotEmpty()) thinking.append(chunk.reasoning)
-                        if (chunk.content.isNotEmpty()) answer.append(chunk.content)
                         val now = android.os.SystemClock.elapsedRealtime()
+                        if (chunk.reasoning.isNotEmpty()) {
+                            thinking.append(chunk.reasoning)
+                            if (cloudThinkingStart == 0L && chunk.reasoning.any { !it.isWhitespace() }) {
+                                cloudThinkingStart = now
+                                ui { thinkingStartMs = now }
+                            }
+                        }
+                        if (chunk.content.isNotEmpty()) {
+                            if (cloudThinkingStart > 0L && cloudThinkingSeconds == null && chunk.content.any { !it.isWhitespace() }) {
+                                cloudThinkingSeconds = ((now - cloudThinkingStart).coerceAtLeast(100L)) / 1000.0
+                                val elapsed = cloudThinkingSeconds
+                                ui { lastThinkingSeconds = elapsed }
+                            }
+                            answer.append(chunk.content)
+                        }
                         if (now >= nextUpdate) {
                             render()
                             nextUpdate = now + 32L
                         }
                     }
                 }
+                if (cloudThinkingStart > 0L && cloudThinkingSeconds == null && thinking.any { !it.isWhitespace() }) {
+                    cloudThinkingSeconds = ((android.os.SystemClock.elapsedRealtime() - cloudThinkingStart).coerceAtLeast(100L)) / 1000.0
+                    lastThinkingSeconds = cloudThinkingSeconds
+                }
                 val completed = render()
                 commitCloudReply(completed, cutOff = false)
                 publishStream("")
                 syncActiveToStore()
             } catch (expected: CancellationException) {
+                if (cloudThinkingStart > 0L && cloudThinkingSeconds == null && thinking.any { !it.isWhitespace() }) {
+                    cloudThinkingSeconds = ((android.os.SystemClock.elapsedRealtime() - cloudThinkingStart).coerceAtLeast(100L)) / 1000.0
+                    lastThinkingSeconds = cloudThinkingSeconds
+                }
                 // A stop mid-stream still commits what arrived, so the reply is kept.
                 commitCloudReply(render(), cutOff = true)
                 publishStream("")
                 syncActiveToStore()
             } catch (e: Exception) {
+                if (cloudThinkingStart > 0L && cloudThinkingSeconds == null && thinking.any { !it.isWhitespace() }) {
+                    cloudThinkingSeconds = ((android.os.SystemClock.elapsedRealtime() - cloudThinkingStart).coerceAtLeast(100L)) / 1000.0
+                    lastThinkingSeconds = cloudThinkingSeconds
+                }
                 val partial = render()
                 commitCloudReply(partial, cutOff = true)
                 publishStream("")

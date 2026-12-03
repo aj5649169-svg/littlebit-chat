@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
@@ -26,6 +25,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import android.app.ActivityManager
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,33 +35,27 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.ui.text.style.TextOverflow
 import java.io.File
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -71,10 +65,39 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import com.littlebit.chat.data.SettingsStore
 import com.littlebit.chat.engine.SamplerConfig
 import com.littlebit.chat.engine.speech.SpeechModelStore
 import com.littlebit.chat.ui.theme.LocalReduceMotion
+import com.littlebit.chat.ui.theme.LocalV4Palette
+import com.littlebit.chat.ui.theme.V4Type
+import com.littlebit.chat.ui.v4.LbIcons
+import com.littlebit.chat.ui.v4.SlabShape
+import com.littlebit.chat.ui.v4.V4Badge
+import com.littlebit.chat.ui.v4.V4Button
+import com.littlebit.chat.ui.v4.V4ButtonVariant
+import com.littlebit.chat.ui.v4.V4Chip
+import com.littlebit.chat.ui.v4.V4Divider
+import com.littlebit.chat.ui.v4.V4Field
+import com.littlebit.chat.ui.v4.V4ScreenHeader
+import com.littlebit.chat.ui.v4.V4SettingGroup
+import com.littlebit.chat.ui.v4.V4SettingRow
+import com.littlebit.chat.ui.v4.V4SliderRow
+import com.littlebit.chat.ui.v4.V4Tone
+import com.littlebit.chat.ui.v4.V4Toggle
+import com.littlebit.chat.ui.v4.motion.V4Ease
+import com.littlebit.chat.ui.v4.motion.v4StaggerEnter
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
@@ -92,13 +115,22 @@ private fun queryRam(context: Context): RamInfo {
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
+fun SettingsScreen(
+    vm: ChatViewModel,
+    onBack: () -> Unit,
+    onOpenWorkspace: () -> Unit = {},
+    onOpenTools: () -> Unit = {},
+    onOpenModelHub: () -> Unit = {},
+    onOpenChatControls: () -> Unit = {},
+    onOpenChat: () -> Unit = onBack,
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val settings = vm.settings
     var advanced by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     // Settings is a hub of focused sub-pages, never one endless scroll wall.
     var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-    val inPage: (String) -> Boolean = { id -> page == id }
     val pageTitle = SettingsSearch.byId(page)?.title ?: "Settings"
     val crashFile = remember { File(context.filesDir, "last_crash.txt") }
     var crashLog by remember { mutableStateOf<String?>(null) }
@@ -116,12 +148,16 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
     LaunchedEffect(settings.saveKvCache) { vm.refreshKvCacheSize() }
     var totalRam by remember { mutableLongStateOf(0L) }
     var availRam by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            val ram = queryRam(context)
-            totalRam = ram.total
-            availRam = ram.avail
-            delay(2000.milliseconds)
+    LaunchedEffect(page) {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        if (page == null || page == "model") {
+            while (true) {
+                val ram = withContext(kotlinx.coroutines.Dispatchers.IO) { queryRam(context) }
+                totalRam = ram.total
+                availRam = ram.avail
+                delay(2000.milliseconds)
+            }
         }
     }
 
@@ -130,65 +166,104 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
     var systemPrompt by remember { mutableStateOf(settings.systemPrompt) }
     var vulkanEnabled by remember { mutableStateOf(settings.vulkanOffload) }
     var gpuLayers by remember { mutableFloatStateOf(settings.vulkanGpuLayers.toFloat()) }
+    LaunchedEffect(page) {
+        if (page == "model") {
+            threads = settings.threads.toFloat()
+            ctxSize = settings.contextSize.toFloat()
+            vulkanEnabled = settings.vulkanOffload
+            gpuLayers = settings.vulkanGpuLayers.toFloat()
+        } else if (page == "prompt") {
+            systemPrompt = settings.systemPrompt
+        }
+    }
 
     val contexts = listOf(1024, 2048, 3072, 4096, 6144, 8192, 16384)
     var reloadNeeded by remember(vm.modelLoadSuccessVersion) { mutableStateOf(false) }
     val reduceMotion = LocalReduceMotion.current
     BackHandler(enabled = page != null) { page = null }
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(pageTitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                navigationIcon = {
-                    IconButton(onClick = { if (page != null) page = null else onBack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-            )
-        },
-    ) { padding ->
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        V4ScreenHeader(
+            title = pageTitle,
+            subtitle = "engine · appearance · data",
+            onBack = { if (page != null) page = null else onBack() },
+            actions = {
+                if (page != null) {
+                    V4Button("ALL", { page = null }, variant = V4ButtonVariant.GHOST, compact = true)
+                }
+            },
+        )
         AnimatedContent(
             targetState = page,
             transitionSpec = {
                 if (reduceMotion) {
                     EnterTransition.None togetherWith ExitTransition.None
                 } else if (targetState != null) {
-                    (slideInHorizontally(tween(220)) { it / 3 } + fadeIn(tween(180))) togetherWith
-                        (slideOutHorizontally(tween(220)) { -it / 5 } + fadeOut(tween(140)))
+                    (slideInHorizontally(tween(220, easing = V4Ease.Arch)) { it / 4 } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(tween(180, easing = V4Ease.Struct)) { -it / 8 } + fadeOut(tween(120)))
                 } else {
-                    (slideInHorizontally(tween(220)) { -it / 3 } + fadeIn(tween(180))) togetherWith
-                        (slideOutHorizontally(tween(220)) { it / 5 } + fadeOut(tween(140)))
+                    (slideInHorizontally(tween(220, easing = V4Ease.Arch)) { -it / 4 } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(tween(180, easing = V4Ease.Struct)) { it / 8 } + fadeOut(tween(120)))
                 }
             },
             label = "settings-subpage",
         ) { activePage ->
             val onSubPage: (String) -> Boolean = { id -> activePage == id }
+            val listState = key(activePage) { rememberLazyListState() }
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .consumeWindowInsets(padding)
-                .then(if (onSubPage("prompt")) Modifier.imePadding() else Modifier)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .navigationBarsPadding()
+                .imePadding(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 8.dp,
+                bottom = 24.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (activePage == null) {
-                item(key = "settings-hub") { SettingsHub(onOpen = { page = it }) }
+                item(key = "settings-hub") {
+                    SettingsHub(
+                        onOpen = { target ->
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            page = target
+                        },
+                        onOpenWorkspace = {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            onOpenWorkspace()
+                        },
+                        onOpenTools = {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            onOpenTools()
+                        },
+                        onOpenModelHub = {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            onOpenModelHub()
+                        },
+                        onOpenChatControls = {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            onOpenChatControls()
+                        },
+                        onOpenChat = {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            onOpenChat()
+                        },
+                    )
+                }
             }
             if (onSubPage("model")) item(key = "ram") { RamBanner(totalRam, availRam) }
             if (onSubPage("privacy") && crashLog != null) {
                 item(key = "last-crash-log") {
-                    Card(
-                        shape = RoundedCornerShape(20.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f)),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                        ),
-                    ) {
-                        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    SettingPanel("Last crash log") {
+                        Column(Modifier.fillMaxWidth()) {
                             Text("Last crash log", style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onErrorContainer)
                             Text(crashLog.orEmpty(), modifier = Modifier.padding(top = 8.dp),
@@ -200,7 +275,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                TonalPillButton(
+                                SettingsAction(
                                     text = "Copy",
                                     onClick = {
                                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
@@ -210,7 +285,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                                         )
                                     },
                                 )
-                                TonalPillButton(
+                                SettingsAction(
                                     text = "Report",
                                     onClick = {
                                         val report = android.content.Intent(android.content.Intent.ACTION_SEND)
@@ -222,7 +297,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                                         )
                                     },
                                 )
-                                TonalPillButton(
+                                SettingsAction(
                                     text = "Delete",
                                     destructive = true,
                                     onClick = { crashFile.delete(); crashLog = null },
@@ -268,7 +343,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             labels.forEach { label ->
-                                BadgeChip(text = label, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                SettingsBadge(text = label, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -310,7 +385,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    TonalPillButton(
+                    SettingsAction(
                         text = "Import chat export",
                         primary = true,
                         onClick = { picker.launch(arrayOf("application/json", "text/plain", "*/*")) },
@@ -330,14 +405,14 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    TonalPillButton(
+                    SettingsAction(
                         text = "Clear KV cache",
                         enabled = !vm.busy && vm.kvCacheBytes > 0L,
                         onClick = vm::clearKvCache,
                     )
                 }
             }
-            if (onSubPage("model")) item { SettingPanel("Backend & Model") {
+            if (onSubPage("model")) item(key = "backend-model") { SettingPanel("Backend & Model") {
                     SliderRow(
                         label = "CPU Threads",
                         value = threads,
@@ -421,13 +496,13 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 }
                 if (settings.saveKvCache) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TonalPillButton(
+                        SettingsAction(
                             text = if (vm.kvSaving) "Saving…" else "Save cache now",
                             primary = true,
                             enabled = !vm.busy,
                             onClick = vm::saveKvCacheNow,
                         )
-                        TonalPillButton(
+                        SettingsAction(
                             text = "Clear (${com.littlebit.chat.engine.KvCacheStore.formatBytes(vm.kvCacheBytes)})",
                             enabled = !vm.busy,
                             onClick = vm::clearKvCache,
@@ -447,10 +522,10 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     }
                 }
             } }
-            if (onSubPage("model") && vm.isLoaded && reloadNeeded) item { SettingPanel("Engine settings changed") {
-                TonalPillButton(text = "Reload now", primary = true, enabled = !vm.busy, onClick = vm::reloadLastModel)
+            if (onSubPage("model") && vm.isLoaded && reloadNeeded) item(key = "reload-needed") { SettingPanel("Engine settings changed") {
+                SettingsAction(text = "Reload now", primary = true, enabled = !vm.busy, onClick = vm::reloadLastModel)
             } }
-            if (onSubPage("model")) item { SettingPanel("Background behavior") {
+            if (onSubPage("model")) item(key = "background-behavior") { SettingPanel("Background behavior") {
                 Choices("Thinking budget", listOf("Off","256","512","1024","Unlimited"), settings.thinkingBudget) { settings.thinkingBudget = it; vm.invalidateDraft() }
                 SwitchRow("Generation notification", "Show speed and Stop during replies", settings.notifyGeneration) { settings.notifyGeneration = it }
                 SwitchRow(
@@ -462,7 +537,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    TonalPillButton(
+                    SettingsAction(
                         text = "Summarize this chat",
                         enabled = !vm.busy,
                         onClick = { vm.summarizeChat(force = true) },
@@ -490,15 +565,15 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     checked = settings.ramSafetyWarnings,
                 ) { settings.ramSafetyWarnings = it }
             } }
-            if (onSubPage("appearance")) item { SettingPanel("Chat display") {
+            if (onSubPage("appearance")) item(key = "chat-display") { SettingPanel("Chat display") {
                 SwitchRow(
                     title = "Show context usage bar",
                     subtitle = "Context used / max under the composer",
                     checked = settings.showContextBar,
                 ) { settings.showContextBar = it }
             } }
-            if (onSubPage("model") && vm.cloudSupported) item { SettingPanel("Cloud API · Standard edition") { CloudSettings(vm) } }
-            if (onSubPage("appearance")) item { SettingPanel("Appearance & Motion") {
+            if (onSubPage("model") && vm.cloudSupported) item(key = "cloud-api") { SettingPanel("Cloud API · Standard edition") { CloudSettings(vm) } }
+            if (onSubPage("appearance")) item(key = "appearance-motion") { SettingPanel("Appearance & Motion") {
                     Choices("Theme", listOf("System","Dark","Light","AMOLED Pure Black"), settings.theme) { settings.theme = it }
                     Choices("Accent", listOf("Amber","Emerald","Ocean Blue","Violet","Rose"), settings.accent) { settings.accent = it }
                     Choices("Chat text", listOf("Compact 13sp","Normal 15sp","Large 17sp"),
@@ -508,9 +583,12 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     SwitchRow("Haptics", "Feedback on chat actions", settings.haptics) { settings.haptics = it }
                     SwitchRow(
                         title = "Reduce motion",
-                        subtitle = "Skip splash sweep and ambient shimmer transitions",
-                        checked = settings.reduceMotion,
-                    ) { settings.reduceMotion = it }
+                        subtitle = "Skip cinematics, splash sweep and optional microinteractions",
+                        checked = settings.reduceMotion || settings.v4MotionQuality == "Reduced",
+                    ) { enabled ->
+                        settings.reduceMotion = enabled
+                        settings.v4MotionQuality = if (enabled) "Reduced" else "Balanced"
+                    }
                     Choices("Performance caption", listOf("Off", "Minimal", "Detailed"), settings.captionMode) { settings.captionMode = it }
             } }
             if (onSubPage("prompt")) item(key = "prompt-presets", contentType = "prompt-settings") { SettingPanel("Persona & Prompt") {
@@ -547,7 +625,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     Column {
                         Text("Custom template", style = MaterialTheme.typography.titleSmall)
                         Spacer(Modifier.height(6.dp))
-                        OutlinedTextField(
+                        SettingsField(
                             value = customTemplate,
                             onValueChange = {
                                 customTemplate = it
@@ -558,6 +636,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                             modifier = Modifier.fillMaxWidth(),
                             minLines = 3,
                             label = { Text("{{system}}, {{history}}, {{prompt}} placeholders") },
+                            fieldName = "Custom template",
                         )
                     }
                 }
@@ -570,7 +649,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     if (focused && keyboardVisible) editor.bringIntoView()
                 }
                 SettingPanel("System Prompt") {
-                    OutlinedTextField(
+                    SettingsField(
                         value = systemPrompt,
                         onValueChange = {
                             systemPrompt = it
@@ -588,23 +667,23 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     )
                 }
             }
-            if (onSubPage("model") && (vm.isLoaded || settings.benchmarkHistory != "[]")) item {
+            if (onSubPage("model") && (vm.isLoaded || settings.benchmarkHistory != "[]")) item(key = "quick-benchmark") {
                 SettingPanel("Quick benchmark") {
                     Text("Runs a fixed Fast prompt on the loaded backend. Reload with the other backend to compare.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     var benchmarkSetup by remember { mutableStateOf(false) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TonalPillButton(
+                        SettingsAction(
                             text = if (vm.benchmarking) "Running…" else "Benchmark…",
                             primary = true,
                             enabled = vm.isLoaded && !vm.busy,
                             onClick = { benchmarkSetup = true },
                         )
                         if (vm.benchmarking) {
-                            TonalPillButton(text = "Cancel", destructive = true, onClick = vm::cancelBenchmark)
+                            SettingsAction(text = "Cancel", destructive = true, onClick = vm::cancelBenchmark)
                         } else {
-                            TonalPillButton(
+                            SettingsAction(
                                 text = "Auto-pick backend",
                                 enabled = vm.isLoaded && !vm.busy,
                                 onClick = vm::compareBackends,
@@ -614,42 +693,39 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     if (benchmarkSetup) BenchmarkSetupDialog(vm, totalRam, availRam) { benchmarkSetup = false }
                     vm.comparison?.let { (cpu,gpu) ->
                         Text("CPU %.1f t/s · ".format(cpu) + if (gpu > 0) "Vulkan %.1f t/s".format(gpu) else "Vulkan unavailable")
-                        TonalPillButton(text = "Apply faster backend", primary = true, enabled = !vm.busy, onClick = vm::applyWinner)
+                        SettingsAction(text = "Apply faster backend", primary = true, enabled = !vm.busy, onClick = vm::applyWinner)
                     }
                     val rows = org.json.JSONArray(settings.benchmarkHistory)
                     for (i in 0 until rows.length()) Text(rows.getString(i), modifier = Modifier.padding(vertical = 4.dp),
                         style = MaterialTheme.typography.bodySmall)
                 }
             }
-            if (onSubPage("model")) item(key = "features-header") {
-                Text("Features", style = MaterialTheme.typography.titleMedium)
+            if (onSubPage("model")) item(key = "features") {
+                SettingPanel("Chat modes & features") {
+                    SwitchRow(
+                        title = "Instant Reply (Background Pre-Warm)",
+                        subtitle = "Drafts your reply while you type — shows a “Pre-warming…” dot in the chat bar.",
+                        checked = vm.instantReply,
+                        onCheckedChange = vm::updateInstantReply,
+                    )
+                    SwitchRow(
+                        title = "Fast Mode by default",
+                        subtitle = "Skip the reasoning chain (/no_think) — faster answers, less heat.",
+                        checked = vm.fastMode,
+                        onCheckedChange = vm::updateFastMode,
+                    )
+                }
             }
-            if (onSubPage("model")) item(key = "instant") {
-                SwitchRow(
-                    title = "Instant Reply (Background Pre-Warm)",
-                    subtitle = "Drafts your reply while you type — shows a “Pre-warming…” dot in the chat bar.",
-                    checked = vm.instantReply,
-                    onCheckedChange = vm::updateInstantReply,
-                )
-            }
-            if (onSubPage("model")) item(key = "fastmode") {
-                SwitchRow(
-                    title = "Fast Mode by default",
-                    subtitle = "Skip the reasoning chain (/no_think) — faster answers, less heat.",
-                    checked = vm.fastMode,
-                    onCheckedChange = vm::updateFastMode,
-                )
-            }
-            if (onSubPage("prompt")) item {
-                TonalPillButton(
+            if (onSubPage("prompt")) item(key = "prompt-advanced-toggle") {
+                SettingsAction(
                     text = if (advanced) "Hide Sampler Suite  ▴" else "Sampler Suite & Advanced  ▾",
                     onClick = { advanced = !advanced },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
             if (onSubPage("prompt") && advanced) {
-                item {
-                    TonalPillButton(
+                item(key = "prompt-reset") {
+                    SettingsAction(
                         text = "Reset engine defaults",
                         onClick = {
                             settings.batch = 512; settings.flash = true
@@ -658,18 +734,23 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     )
                 }
                 item(key = "sampler-suite") { SamplerSuite(settings) }
-                if (lastStage.isNotBlank()) item {
+                if (lastStage.isNotBlank()) item(key = "last-stage") {
                     SettingPanel("Last inference stage") {
                         androidx.compose.foundation.text.selection.SelectionContainer { Text(lastStage) }
                     }
                 }
-                item { Choices("Output token limit", com.littlebit.chat.engine.outputLimits.map { it.toString() }, settings.maxTokens.toString()) { settings.maxTokens = it.toInt() } }
-                item { SettingPanel("Stop strings") {
+                item(key = "prompt-output-limit") {
+                    SettingPanel("Output token limit") {
+                        Choices("Output token limit", com.littlebit.chat.engine.outputLimits.map { it.toString() }, settings.maxTokens.toString()) { settings.maxTokens = it.toInt() }
+                    }
+                }
+                item(key = "stop-strings") { SettingPanel("Stop strings") {
                     var stopText by remember { mutableStateOf(settings.stopStrings) }
-                    OutlinedTextField(
+                    SettingsField(
                         value = stopText,
                         onValueChange = { stopText = it; settings.stopStrings = it },
                         label = { Text("One hard stop per line (max 8 · 64 chars each; enforced in the generation loop)") },
+                        fieldName = "Stop strings",
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 3,
                     )
@@ -685,100 +766,194 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
  * The settings landing view: five category cards and a working search, so a
  * setting is one tap away instead of buried at the bottom of a long scroll.
  */
+private data class HubLink(
+    val title: String,
+    val detail: String,
+    val keywords: String,
+    val onClick: () -> Unit,
+)
+
 @Composable
-private fun SettingsHub(onOpen: (String) -> Unit) {
+private fun SettingsHub(
+    onOpen: (String) -> Unit,
+    onOpenWorkspace: () -> Unit = {},
+    onOpenTools: () -> Unit = {},
+    onOpenModelHub: () -> Unit = {},
+    onOpenChatControls: () -> Unit = {},
+    onOpenChat: () -> Unit = {},
+) {
     var query by remember { mutableStateOf("") }
     val needle = query.trim()
     val shown = SettingsSearch.matching(needle)
-    Column(Modifier.fillMaxWidth()) {
-        OutlinedTextField(
+    val palette = LocalV4Palette.current
+    val focusManager = LocalFocusManager.current
+    val hubLinks = listOf(
+        HubLink(
+            "Workspace",
+            "Conversation archive, search, pin, rename & delete",
+            "workspace archive conversations history chats",
+            onOpenWorkspace,
+        ),
+        HubLink(
+            "Models",
+            "Model Hub: load, link & download GGUF / vision weights",
+            "models hub gguf vision download local switch",
+            onOpenModelHub,
+        ),
+        HubLink(
+            "Tools",
+            "Image Studio, Characters, Lorebooks, Inspector, Plugins & Cloud",
+            "tools studio image characters lorebooks inspector plugins cloud",
+            onOpenTools,
+        ),
+        HubLink(
+            "Chat & Advanced Settings",
+            "Fast mode, Reasoning budget, Author's note, Voice & Samplers",
+            "chat advanced settings author note voice tts sampler",
+            onOpenChatControls,
+        ),
+        HubLink(
+            "Chat",
+            "Return to full-screen conversation",
+            "chat conversation",
+            onOpenChat,
+        ),
+    )
+    val queryWords = needle.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val shownLinks = if (queryWords.isEmpty()) {
+        hubLinks
+    } else {
+        hubLinks.filter { link ->
+            val haystack = "${link.title} ${link.detail} ${link.keywords}"
+            queryWords.all { word -> haystack.contains(word, ignoreCase = true) }
+        }
+    }
+    Column(
+        Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        V4Field(
             value = query,
             onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth(),
+            label = "Search settings",
+            placeholder = "Search theme, model, workspace, tools, prompt…",
             singleLine = true,
-            shape = RoundedCornerShape(24.dp),
-            label = { Text("Search settings") },
+            minHeight = 48.dp,
+            imeAction = ImeAction.Search,
+            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+            boxed = true,
+            leadingIcon = LbIcons.Search,
+            onClear = { query = "" },
+            semanticsLabel = "Search settings",
         )
-        Spacer(Modifier.height(12.dp))
-        if (shown.isEmpty()) {
-            Text(
-                "No settings match \"$needle\".",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 12.dp),
-            )
+        Spacer(Modifier.height(2.dp))
+        if (shown.isEmpty() && shownLinks.isEmpty()) {
+            V4SettingGroup(title = "No matches") {
+                Text(
+                    "No settings match \"$needle\".",
+                    style = V4Type.bodySm,
+                    color = palette.onSurfaceVariant,
+                )
+            }
         }
-        shown.forEach { category ->
+        shown.forEachIndexed { index, category ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 6.dp)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .clickable { onOpen(category.id) }
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp))
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                    .heightIn(min = 60.dp)
+                    .v4StaggerEnter(index, staggerMs = 26)
+                    .background(palette.surfaceLow, SlabShape)
+                    .border(1.dp, palette.outlineVariant.copy(alpha = 0.75f), SlabShape)
+                    .clickable {
+                        focusManager.clearFocus(force = true)
+                        onOpen(category.id)
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
+                Box(
+                    Modifier
+                        .width(3.dp)
+                        .height(28.dp)
+                        .background(palette.primary),
+                )
+                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(category.title, style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
+                    Text(category.title, style = V4Type.titleSm, color = palette.onSurface)
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         category.summary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = V4Type.bodySm,
+                        color = palette.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Spacer(Modifier.width(8.dp))
                 Icon(
-                    Icons.Default.ChevronRight,
+                    LbIcons.ChevronRight,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = palette.primary,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
-        Spacer(Modifier.height(8.dp))
+        if (shownLinks.isNotEmpty()) {
+            V4SettingGroup("Workspace, Tools & Models") {
+                shownLinks.forEachIndexed { idx, link ->
+                    if (idx > 0) V4Divider()
+                    V4SettingRow(
+                        title = link.title,
+                        detail = link.detail,
+                        onClick = link.onClick,
+                        control = { Text("→", style = V4Type.titleMd, color = palette.primary) },
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
     }
 }
 
 @Composable
 private fun RamBanner(total: Long, avail: Long) {
-    Card(
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Column(Modifier.padding(16.dp)) {
-            Text("Device & Memory", style = MaterialTheme.typography.labelMedium)
-            Spacer(Modifier.height(4.dp))
-            if (total > 0) {
-                Text(
-                    "%.1f GB free of %.1f GB".format(avail / 1e9, total / 1e9),
-                    style = MaterialTheme.typography.titleMedium,
+    val palette = LocalV4Palette.current
+    V4SettingGroup("Device & memory") {
+        if (total > 0) {
+            Text(
+                "%.1f GB free of %.1f GB".format(avail / 1e9, total / 1e9),
+                style = V4Type.titleSm,
+                color = palette.onSurface,
+            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp)
+                    .height(4.dp)
+                    .background(palette.surfaceHigh),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth((avail.toFloat() / total).coerceIn(0f, 1f))
+                        .height(4.dp)
+                        .background(palette.primary),
                 )
-                LinearProgressIndicator(
-                    progress = { (avail.toFloat() / total).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                )
-                Text(
-                    when {
-                        total >= 12L * 1024 * 1024 * 1024 ->
-                            "Compact, 8B spotlight and Large 2-bit tiers are all safe on this device."
-                        total >= 8L * 1024 * 1024 * 1024 ->
-                            "Compact and 8B spotlight tiers fit. Large 2-bit models fit with a 2K context."
-                        else ->
-                            "Stick to Compact models (0.6B–3B) — and close background apps before loading."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Text("Reading memory info…", style = MaterialTheme.typography.bodySmall)
             }
+            Text(
+                when {
+                    total >= 12L * 1024 * 1024 * 1024 ->
+                        "Compact, 8B spotlight and Large 2-bit tiers are all safe on this device."
+                    total >= 8L * 1024 * 1024 * 1024 ->
+                        "Compact and 8B spotlight tiers fit. Large 2-bit models fit with a 2K context."
+                    else ->
+                        "Stick to Compact models (0.6B–3B) — and close background apps before loading."
+                },
+                style = V4Type.bodySm,
+                color = palette.onSurfaceVariant,
+            )
+        } else {
+            Text("Reading memory info…", style = V4Type.bodySm, color = palette.onSurfaceVariant)
         }
     }
 }
@@ -794,19 +969,16 @@ private fun SliderRow(
     onChange: (Float) -> Unit,
     onChangeFinished: () -> Unit,
 ) {
-    Column {
-        Text(label, style = MaterialTheme.typography.titleSmall)
-        LittleBitSlider(
-            value = value,
-            onValueChange = onChange,
-            valueRange = range,
-            steps = steps,
-            enabled = enabled,
-            display = display,
-            contentDescription = label,
-            onValueChangeFinished = onChangeFinished,
-        )
-    }
+    V4SliderRow(
+        label = label,
+        value = value,
+        display = display,
+        onValueChange = onChange,
+        valueRange = range,
+        steps = steps,
+        enabled = enabled,
+        onValueChangeFinished = onChangeFinished,
+    )
 }
 
 @Composable
@@ -877,7 +1049,7 @@ private fun SamplerSuite(settings: SettingsStore) {
             enabled = !sampler.mirostatEnabled,
         ) { value -> persist(sampler.copy(minP = value.toInt() / 100.0)) }
 
-        OutlinedTextField(
+        SettingsField(
             value = seedText,
             onValueChange = { text ->
                 seedText = text
@@ -889,6 +1061,7 @@ private fun SamplerSuite(settings: SettingsStore) {
                 }
             },
             label = { Text("Seed lock (−1 = random)") },
+            fieldName = "Seed lock",
             supportingText = {
                 if (!seedValid) Text("Enter −1 or an integer from 0 to ${SamplerConfig.MAX_SEED}.")
             },
@@ -900,7 +1073,7 @@ private fun SamplerSuite(settings: SettingsStore) {
             modifier = Modifier.fillMaxWidth(),
         )
 
-        TonalPillButton(
+        SettingsAction(
             text = if (showAdvanced) "Hide optional samplers" else "Show optional samplers",
             onClick = { showAdvanced = !showAdvanced },
         )
@@ -1093,7 +1266,7 @@ private fun SamplerSuite(settings: SettingsStore) {
             }
         }
 
-        TonalPillButton(
+        SettingsAction(
             text = "Reset samplers to defaults",
             onClick = {
                 persist(SamplerConfig.DEFAULT)
@@ -1123,23 +1296,24 @@ private fun CloudSettings(vm: ChatViewModel) {
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             for (option in com.littlebit.chat.net.CloudPreset.entries) {
-                androidx.compose.material3.FilterChip(
-                    selected = preset == option,
-                    onClick = {
+                V4Chip(
+                    option.label,
+                    preset == option,
+                    {
                         vm.applyCloudPreset(option)
                         preset = option
                         endpoint = settings.cloudEndpoint
                         model = settings.cloudModel
                         status = null
                     },
-                    label = { Text(option.label) },
                 )
             }
         }
-        OutlinedTextField(
+        SettingsField(
             value = endpoint,
             onValueChange = { endpoint = it; settings.cloudEndpoint = it },
             label = { Text("Base URL") },
+            fieldName = "Base URL",
             singleLine = true,
             isError = !valid,
             modifier = Modifier.fillMaxWidth(),
@@ -1151,20 +1325,21 @@ private fun CloudSettings(vm: ChatViewModel) {
                 color = MaterialTheme.colorScheme.error,
             )
         }
-        OutlinedTextField(
+        SettingsField(
             value = model,
             onValueChange = { model = it; settings.cloudModel = it },
             label = { Text("Model ID") },
+            fieldName = "Model ID",
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TonalPillButton(
+            SettingsAction(
                 text = if (vm.cloudBusy) "Fetching…" else "Fetch models",
                 enabled = !vm.cloudBusy && valid,
                 onClick = vm::fetchCloudModels,
             )
-            if (hasKey) BadgeChip(
+            if (hasKey) SettingsBadge(
                 text = "Key saved",
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -1172,24 +1347,21 @@ private fun CloudSettings(vm: ChatViewModel) {
         if (vm.cloudModels.isNotEmpty()) {
             androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (id in vm.cloudModels) {
-                    androidx.compose.material3.FilterChip(
-                        selected = model == id,
-                        onClick = { model = id; settings.cloudModel = id },
-                        label = { Text(id) },
-                    )
+                    V4Chip(id, model == id, { model = id; settings.cloudModel = id })
                 }
             }
         }
-        OutlinedTextField(
+        SettingsField(
             value = key,
             onValueChange = { key = it },
             label = { Text(if (hasKey) "Replace API key" else "API key") },
+            fieldName = "API key",
             singleLine = true,
             visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TonalPillButton(
+            SettingsAction(
                 text = "Save key",
                 primary = true,
                 enabled = key.isNotBlank(),
@@ -1199,7 +1371,7 @@ private fun CloudSettings(vm: ChatViewModel) {
                     keyVersion++
                 },
             )
-            TonalPillButton(
+            SettingsAction(
                 text = "Remove key",
                 destructive = true,
                 enabled = hasKey,
@@ -1242,30 +1414,14 @@ private fun SwitchRow(
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    val buzz = hapticAction()
-    Card(
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(checked = checked, enabled = enabled, onCheckedChange = { buzz(); onCheckedChange(it) })
-        }
-    }
+    V4SettingRow(
+        title = title,
+        detail = subtitle,
+        control = {
+            V4Toggle(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
+        },
+    )
+    V4Divider()
 }
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
@@ -1277,37 +1433,64 @@ private fun Choices(
     enabled: Boolean = true,
     choose: (String) -> Unit,
 ) {
-    val buzz = hapticAction()
-    Column {
-        Text(title, style = MaterialTheme.typography.titleSmall)
-        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    val palette = LocalV4Palette.current
+    Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Text(
+            title.uppercase(),
+            style = V4Type.control.copy(fontSize = 9.sp),
+            color = palette.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 2.dp),
+        )
+        androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             choices.forEach { item ->
                 if (title == "Accent") {
-                    val swatches = mapOf(
-                        "Amber" to 0xFFF59E0B,
-                        "Emerald" to 0xFF34D399,
-                        "Ocean Blue" to 0xFF6366F1,
-                        "Violet" to 0xFFA78BFA,
-                        "Rose" to 0xFFFB7185,
-                    )
-                    androidx.compose.material3.IconButton(enabled = enabled, onClick = { buzz(); choose(item) },
-                        modifier = Modifier.semantics { contentDescription = if (selected == item) "$item, selected" else item }) {
-                        androidx.compose.material3.Surface(shape = androidx.compose.foundation.shape.CircleShape,
-                            color = androidx.compose.ui.graphics.Color(swatches.getValue(item))) {
-                            androidx.compose.foundation.layout.Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
-                                if (selected == item) Text("✓", color = androidx.compose.ui.graphics.Color.White)
-                            }
-                        }
-                    }
-                } else androidx.compose.material3.FilterChip(
-                    shape = RoundedCornerShape(24.dp),
-                    selected = selected == item,
-                    enabled = enabled,
-                    onClick = { buzz(); choose(item) },
-                    label = { Text(item, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-                )
+                    AccentSwatch(item, selected == item, enabled) { choose(item) }
+                } else {
+                    V4Chip(item, selected == item, { choose(item) }, enabled = enabled)
+                }
             }
         }
+    }
+}
+
+/** A123: the swatch stamps in with a spring when it becomes the palette. */
+@Composable
+private fun AccentSwatch(item: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val palette = LocalV4Palette.current
+    val swatches = mapOf(
+        "Amber" to Color(0xFFF59E0B),
+        "Emerald" to Color(0xFF34D399),
+        "Ocean Blue" to Color(0xFF6366F1),
+        "Violet" to Color(0xFFA78BFA),
+        "Rose" to Color(0xFFFB7185),
+    )
+    val fill = swatches[item] ?: palette.primary
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1f else 0.82f,
+        animationSpec = if (LocalReduceMotion.current) tween(0) else spring(dampingRatio = 0.7f, stiffness = 500f),
+        label = "accent-stamp",
+    )
+    Box(
+        Modifier
+            .size(48.dp)
+            .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.RadioButton, onClick = onClick)
+            .semantics { contentDescription = if (selected) "$item, selected" else item },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(28.dp)
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .background(fill, RoundedCornerShape(2.dp))
+                .border(
+                    if (selected) 2.dp else 1.dp,
+                    if (selected) palette.onSurface else palette.outlineVariant,
+                    RoundedCornerShape(2.dp),
+                ),
+        )
     }
 }
 
@@ -1341,8 +1524,8 @@ private fun DiagnosticsSettings(vm: ChatViewModel) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            TonalPillButton(text = "Refresh", onClick = { refresh++ })
-            TonalPillButton(
+            SettingsAction(text = "Refresh", onClick = { refresh++ })
+            SettingsAction(
                 text = "Export",
                 onClick = {
                     val share = android.content.Intent(android.content.Intent.ACTION_SEND)
@@ -1354,7 +1537,7 @@ private fun DiagnosticsSettings(vm: ChatViewModel) {
                     )
                 },
             )
-            TonalPillButton(
+            SettingsAction(
                 text = "Clear",
                 destructive = true,
                 onClick = {
@@ -1435,7 +1618,7 @@ private fun SpeechModelsPanel(context: Context) {
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.weight(1f),
                     )
-                    BadgeChip(
+                    SettingsBadge(
                         text = if (isInstalled) "Installed" else "Not installed",
                         color = if (isInstalled) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1447,7 +1630,7 @@ private fun SpeechModelsPanel(context: Context) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TonalPillButton(
+                    SettingsAction(
                         text = if (importing == entry.id) "Importing…" else if (isInstalled) "Replace" else "Import",
                         primary = !isInstalled,
                         enabled = importing == null,
@@ -1457,7 +1640,7 @@ private fun SpeechModelsPanel(context: Context) {
                         },
                     )
                     if (isInstalled) {
-                        TonalPillButton(
+                        SettingsAction(
                             text = "Remove",
                             destructive = true,
                             enabled = importing == null,
@@ -1479,16 +1662,85 @@ private fun speechBundleInstalled(context: Context, kind: String): Boolean = Spe
     else SpeechModelStore.ttsFile(context),
 )
 
+/** Architectural bordered section container preserving the brutalist panel framing in Settings. */
 @Composable
 private fun SettingPanel(title: String, content: @Composable () -> Unit) {
-    Card(
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
+    V4SettingGroup(title = title) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             content()
+        }
+    }
+}
+
+/** v4 action for the settings pages; same text/roles as the old pill. */
+@Composable
+private fun SettingsAction(
+    text: String,
+    primary: Boolean = false,
+    destructive: Boolean = false,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    V4Button(
+        text = text,
+        onClick = onClick,
+        modifier = modifier,
+        variant = when {
+            destructive -> V4ButtonVariant.ERROR
+            primary -> V4ButtonVariant.PRIMARY
+            else -> V4ButtonVariant.OUTLINE
+        },
+        enabled = enabled,
+        compact = true,
+    )
+}
+
+@Composable
+private fun SettingsBadge(text: String, color: Color) {
+    val palette = LocalV4Palette.current
+    V4Badge(text, tone = if (color == palette.primary) V4Tone.PRIMARY else V4Tone.NEUTRAL)
+}
+
+/**
+ * v4 field adapter for the settings forms: a label above, a single underline and
+ * the real error rule below. It replaces the boxed M3 field without changing any
+ * of the values or callbacks the pages already own.
+ */
+@Composable
+private fun SettingsField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: @Composable (() -> Unit)? = null,
+    singleLine: Boolean = false,
+    minLines: Int = 1,
+    maxLines: Int = Int.MAX_VALUE,
+    isError: Boolean = false,
+    supportingText: @Composable (() -> Unit)? = null,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    /** Name exposed by the editable control; the label above is only visual. */
+    fieldName: String? = null,
+) {
+    Column(modifier.fillMaxWidth()) {
+        label?.invoke()
+        V4Field(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = singleLine,
+            minLines = minLines,
+            maxLines = maxLines,
+            minHeight = if (singleLine) 48.dp else 72.dp,
+            masked = visualTransformation is PasswordVisualTransformation,
+            keyboardType = keyboardOptions.keyboardType,
+            imeAction = keyboardOptions.imeAction,
+            boxed = true,
+            semanticsLabel = fieldName,
+        )
+        supportingText?.invoke()
+        if (isError) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.error))
         }
     }
 }

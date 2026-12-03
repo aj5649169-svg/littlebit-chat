@@ -65,6 +65,15 @@ class OfflineAsrController(context: Context) {
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    /**
+     * Measured input level, 0..1, from the platform recogniser's `onRmsChanged`.
+     *
+     * Null when the armed engine reports no amplitude — the neural bundle does
+     * not — so the UI shows its idle rule instead of inventing a waveform.
+     */
+    private val _rms = MutableStateFlow<Float?>(null)
+    val rms: StateFlow<Float?> = _rms.asStateFlow()
+
     private var recognizer: SpeechRecognizer? = null
 
     /** Created on the first neural dictation and kept for the controller's life. */
@@ -139,6 +148,7 @@ class OfflineAsrController(context: Context) {
         }
         _message.value = null
         _partial.value = ""
+        _rms.value = null
         if (SpeechModelStore.hasAsr(appContext)) {
             startNeuralOnMain()
             return
@@ -275,6 +285,7 @@ class OfflineAsrController(context: Context) {
     private fun cancelOnMain() {
         awaitingStart = false
         _partial.value = ""
+        _rms.value = null
         val hadNeural = neuralActive || neuralWanted
         neuralActive = false
         neuralWanted = false
@@ -330,11 +341,13 @@ class OfflineAsrController(context: Context) {
 
     private fun finish() {
         _listening.value = false
+        _rms.value = null
     }
 
     private fun deliver(text: String) {
         val clean = text.trim()
         _partial.value = ""
+        _rms.value = null
         if (clean.isNotEmpty()) onTranscript?.invoke(clean)
     }
 
@@ -368,7 +381,10 @@ class OfflineAsrController(context: Context) {
     private val listener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) = Unit
         override fun onBeginningOfSpeech() = Unit
-        override fun onRmsChanged(rmsdB: Float) = Unit
+        override fun onRmsChanged(rmsdB: Float) {
+            // Platform dB is roughly -2..+10; map it to the meter's 0..1 range.
+            _rms.value = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+        }
         override fun onBufferReceived(buffer: ByteArray?) = Unit
 
         override fun onEndOfSpeech() = Unit

@@ -1,5 +1,20 @@
 package com.littlebit.chat.net
 
+import java.io.IOException
+
+/**
+ * A provider HTTP failure that carried this request's own `Retry-After`.
+ *
+ * The delay travels with the failure instead of a field shared by the model-list
+ * and stream requests, so a later failure that never reached an HTTP response
+ * cannot reuse an earlier provider's countdown.
+ */
+class CloudHttpException(
+    message: String,
+    val statusCode: Int? = null,
+    val retryAfterSeconds: Int? = null,
+) : IOException(message)
+
 /** A single OpenAI-compatible chat completion request. */
 data class CloudRequest(
     val endpoint: String,
@@ -29,6 +44,12 @@ interface CloudClient {
     fun clearApiKey()
     suspend fun stream(request: CloudRequest, onDelta: (CloudChunk) -> Unit)
     suspend fun listModels(endpoint: String): List<String>
+
+    /**
+     * A67: the `Retry-After` seconds of the last 429 response, or null when the
+     * provider did not send one. A countdown is only ever drawn from this value.
+     */
+    fun retryAfterSeconds(): Int? = null
 }
 
 enum class CloudPreset(val label: String, val baseUrl: String, val needsKey: Boolean) {

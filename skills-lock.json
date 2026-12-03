@@ -1,0 +1,33 @@
+{
+  "skills": {
+    "compose-animations": {
+      "commit": "456c260e16029b992e237f291aed913066d4a496",
+      "computedHash": "68acb77046efe5c8f1006e0466963a694b026ba16086a0ef54f87266b9f81f30",
+      "skillPath": "skills/compose-animations/SKILL.md",
+      "source": "chrisbanes/skills",
+      "sourceType": "github"
+    },
+    "compose-component-design": {
+      "commit": "456c260e16029b992e237f291aed913066d4a496",
+      "computedHash": "834339beb676fb17e6c99ce69418314b9bbb7bc6f071c5bd8293fb414431747a",
+      "skillPath": "skills/compose-component-design/SKILL.md",
+      "source": "chrisbanes/skills",
+      "sourceType": "github"
+    },
+    "compose-performance": {
+      "commit": "456c260e16029b992e237f291aed913066d4a496",
+      "computedHash": "53a13cc44aa7f053e18527c4a0a4ff735fcd2206e788cc57bbfc477d88d4feda",
+      "skillPath": "skills/compose-performance/SKILL.md",
+      "source": "chrisbanes/skills",
+      "sourceType": "github"
+    },
+    "genjutsu": {
+      "computedHash": "772094b2faf19e9c00b906315e6920fa340774721503a9ac2d0deeeec366622d",
+      "source": "genjutsu.athevon.dev",
+      "sourceType": "well-known",
+      "sourceUrl": "https://genjutsu.athevon.dev",
+      "wellKnownDigest": "sha256:b6c432679f641b1bd41e98f4038861d80e49e14e2121a6e8eb0b15019e1f024b"
+    }
+  },
+  "version": 2
+}
