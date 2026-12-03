@@ -6,7 +6,7 @@ No entry is `VERIFIED`: no physical-device run was possible in this environment 
 
 ## A01–A150 microinteractions
 
-Counts: B=1, I=79, N=45, P=25
+Counts: B=0, I=109, N=27, P=14, R=0
 
 | ID | Name | Status | Implementation / blocker |
 | :--- | :--- | :--- | :--- |
@@ -24,8 +24,8 @@ Counts: B=1, I=79, N=45, P=25
 | **A12** | Rail Drawer Fling Physics | `I` | drawer slide in v4/V4Shell.kt (offset read in draw phase) |
 | **A13** | Predictive Back Peel | `I` | V4Shell PredictiveBackHandler drives backProgress and commits only on completion |
 | **A14** | Active Tile Inversion | `I` | DestinationTile polarity inversion, V4Screens.kt |
-| **A15** | Archive Row Highlight | `P` | accent bar drawn but not scaleY-animated |
-| **A16** | Search Filter Collapse | `P` | search filters rows; no animateItem() placement animation |
+| **A15** | Archive Row Highlight | `I` | V4Screens.kt ArchiveRow: accent bar scaleY-animated through the policy; reduced motion snaps |
+| **A16** | Search Filter Collapse | `I` | V4Screens.kt: filtered rows use Modifier.animateItem() with stable session keys |
 | **A17** | Model Hub Push | `I` | V4Shell route AnimatedContent push (slide + fade) into MODEL_HUB |
 | **A18** | Studio Canvas Unfold | `I` | V4Shell route push into STUDIO; the studio's own staging/reveal stays in V4StudioScreen |
 | **A19** | Settings Slab Entry | `I` | V4Shell route push plus v4Settings hub slab stagger |
@@ -36,7 +36,7 @@ Counts: B=1, I=79, N=45, P=25
 | **A24** | Quick-Switch Sheet Drop | `N` | v3 QuickModelSwitcherSheet still ships in ModelHubScreen |
 | **A25** | Tablet Rail Collapse | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
 | **A26** | Context Shortcut Pop | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
-| **A27** | Scroll-to-Bottom Snap | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
+| **A27** | Scroll-to-Bottom Snap | `I` | V4ChatScreen.kt: jump-to-latest is a Box overlay above the list; alpha/offset from derivedStateOf atTail, scrollToItem under reduced motion |
 | **A28** | Lorebook Entry Push | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
 | **A29** | Character Card Focus | `I` | V4AssistantsScreen focus rule springs from 0.18 to 1.0 on selection |
 | **A30** | Diagnostics Trace Jump | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
@@ -45,7 +45,7 @@ Counts: B=1, I=79, N=45, P=25
 | **A33** | Send Bolt Recoil | `I` | V4ChatScreen send glyph snaps to 0.82 and springs back on commit; reduced motion skips it |
 | **A34** | Stop Block Lock | `I` | Stop uses error-filled 48dp control |
 | **A35** | Assistant Rule Anchor | `P` | static 2dp rule, no scaleY draw-in |
-| **A36** | Token Chunk Reveal | `N` | streaming text appends without the 100ms alpha step |
+| **A36** | Token Chunk Reveal | `I` | V4ChatScreen.kt StreamingTurn: 100 ms alpha step reveal driven by the incoming chunk count, policy-scaled |
 | **A37** | Code Block Frame | `I` | V4Markdown code slab frame + COPY |
 | **A38** | Reasoning Trace Expand | `I` | reasoning trace toggle with real thinking seconds |
 | **A39** | Copy Confirmation Stamp | `I` | COPY -> COPIED check with 1200ms reset |
@@ -58,15 +58,15 @@ Counts: B=1, I=79, N=45, P=25
 | **A46** | Reasoning Mode Toggle | `N` | no REASON chip in the v4 composer (flag unsupported by the engine path) |
 | **A47** | Local/Cloud Switch | `I` | composer chips / edit sheet / prompt cards |
 | **A48** | Message Edit Mode | `P` | edit sheet implemented; inline 2dp border lock not |
-| **A49** | Overflow Action Grid | `P` | DropdownMenu overflow, not the 2x2 stamp grid |
-| **A50** | Search Source Badge | `P` | sources listed with no staggered entry |
-| **A51** | Table Row Reveal | `N` | tables render as paragraphs |
+| **A49** | Overflow Action Grid | `I` | V4Components.kt V4ActionGrid: 2-column stamp grid replaces the overflow DropdownMenu for user and assistant rows |
+| **A50** | Search Source Badge | `I` | V4ChatScreen.kt: sources stagger in with v4StaggerEnter |
+| **A51** | Table Row Reveal | `I` | V4Markdown.kt: Table block parsed and rendered as V4MdTable with staggered rows |
 | **A52** | Empty State Prompt Stagger | `I` | composer chips / edit sheet / prompt cards |
-| **A53** | Scroll Header Lock | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
+| **A53** | Scroll Header Lock | `I` | V4ScreenHeader(compact): title rule collapses while the conversation is scrolled |
 | **A54** | TTS Playback Bar | `P` | LISTEN/STOP chips; no inline progress rule (TTS position not exposed) |
 | **A55** | Error Recovery Inline | `I` | V4ChatScreen.kt processing/stream modules |
 | **A56** | Architectural Step Bars | `I` | V4ChatScreen.kt processing/stream modules |
-| **A57** | Model Loading Matrix | `P` | V4StepMatrix built, not wired to loadProgress (mmap granularity unverified) |
+| **A57** | Model Loading Matrix | `I` | V4ModelHubScreen.kt: V4StepMatrix cells filled from the measured load fraction; the loader reports one fraction, not per-mmap phases |
 | **A58** | Prompt Eval Sweep | `I` | V4ChatScreen.kt processing/stream modules |
 | **A59** | First-Token Ignition | `I` | StreamingTurn draws its rule in once when the processing block is replaced (V4ChatScreen) |
 | **A60** | Context Prep Pulse | `I` | V4ChatScreen.kt processing/stream modules |
@@ -88,18 +88,18 @@ Counts: B=1, I=79, N=45, P=25
 | **A76** | Active Transfer Bar | `I` | V4ModelHubScreen V4ProgressTrack on measured bytes |
 | **A77** | Pause State Freeze | `I` | V4ModelHubScreen pause state renders from controller |
 | **A78** | Theme Polarity Invert | `N` | not implemented |
-| **A79** | Import Verification | `P` | import path validates GGUF/arch; no verification choreography |
-| **A80** | Model Ready Stamp | `P` | active model row shows READY state; no stamp animation |
+| **A79** | Import Verification | `I` | V4ModelHubScreen.kt: projector import shows an indeterminate verification rule while the CLIP header is validated off the main thread |
+| **A80** | Model Ready Stamp | `I` | V4ModelHubScreen.kt ModelReadyStamp: stamp appears only once the engine reports a loaded model |
 | **A81** | Partial File Purge | `I` | V4ModelHubScreen cancel/restart re-renders from the downloader state; the on-disk partial purge is owned by the downloader and unverified without a device |
 | **A82** | Download Error Banner | `I` | V4ModelHubScreen download error/message block |
-| **A83** | Model Compare Split | `N` | v3 ModelHubScreen retained for this phase |
-| **A84** | Compatibility Meter | `P` | fit string is real; no meter animation |
-| **A85** | Unsuitable Dimming | `N` | v3 ModelHubScreen retained for this phase |
-| **A86** | MMProj Link Snap | `P` | vision chip imports a validated mmproj; no link snap |
-| **A87** | Storage Bar Reclaim | `P` | budget track shows measured headroom; no reclaim animation |
-| **A88** | Search Query Clear | `N` | v3 ModelHubScreen retained for this phase |
+| **A83** | Model Compare Split | `I` | V4ModelHubScreen.kt: two selected catalogue entries open a side-by-side spec dialog built from real entry fields |
+| **A84** | Compatibility Meter | `I` | V4ModelHubScreen.kt: compatibility track driven by catalogFit verdict (Great fit / Tight / May OOM) |
+| **A85** | Unsuitable Dimming | `I` | V4ModelHubScreen.kt: May-OOM entries dim through an animated alpha, never hidden |
+| **A86** | MMProj Link Snap | `I` | V4ModelHubScreen.kt MmprojLinkRule: link rule snaps in only while a projector is registered |
+| **A87** | Storage Bar Reclaim | `I` | V4ProgressTrack animates the measured budget fraction on change |
+| **A88** | Search Query Clear | `I` | V4ModelHubScreen.kt HubSearchField: real catalogue query with a CLEAR stamp; filters name, publisher, quant and use |
 | **A89** | External Link Launch | `I` | V4ModelHubScreen openInChrome checks https and host |
-| **A90** | Active Model Switch | `P` | active model row and unload; no switch choreography |
+| **A90** | Active Model Switch | `P` | active row and unload exist; switching the loaded model still swaps without a dedicated sweep |
 | **A91** | Aspect Ratio Frame | `I` | V4StudioScreen aspect chips |
 | **A92** | Creative/Advanced Flip | `P` | V4StudioScreen standard/turbo segmented; no Advanced flip |
 | **A93** | Image Gen Stepper | `I` | V4StudioScreen measured StudioProgress |
@@ -116,30 +116,30 @@ Counts: B=1, I=79, N=45, P=25
 | **A104** | Tilt-Responsive Artwork Parallax | `I` | V4StudioScreen result tilt via rememberV4SensorTilt |
 | **A105** | Negative Prompt Fold | `I` | V4StudioScreen negative prompt field |
 | **A106** | Mic Activation Lock | `I` | V4ChatScreen composer voice row + real partial transcript |
-| **A107** | Truthful Amplitude Bars | `B` | ASR controller exposes no RMS/amplitude; idle rule shown instead of fabricated bars |
+| **A107** | Truthful Amplitude Bars | `I` | OfflineAsrController exposes measured onRmsChanged RMS; V4RmsMeter scales real bars. The neural path reports null, so the idle rule shows instead of a waveform |
 | **A108** | Decorative Listening Idle | `I` | V4ChatScreen composer voice row + real partial transcript |
 | **A109** | Transcription Stream | `I` | V4ChatScreen composer voice row + real partial transcript |
 | **A110** | No-Speech Retry Pulse | `I` | V4ChatScreen composer voice row + real partial transcript |
-| **A111** | Mic Permission Prompt | `N` | permission flow is a platform dialog; TTS bar not migrated |
-| **A112** | TTS Init Indicator | `N` | permission flow is a platform dialog; TTS bar not migrated |
-| **A113** | Active Playback Rule | `N` | permission flow is a platform dialog; TTS bar not migrated |
-| **A114** | Playback Stop Snap | `N` | permission flow is a platform dialog; TTS bar not migrated |
-| **A115** | Missing Speech Model | `N` | permission flow is a platform dialog; TTS bar not migrated |
+| **A111** | Mic Permission Prompt | `I` | V4ChatScreen.kt: mic denial shows a recovery row that opens app settings |
+| **A112** | TTS Init Indicator | `I` | OfflineTtsController exposes a preparing flag; SpeechPlaybackBar renders it |
+| **A113** | Active Playback Rule | `I` | SpeechPlaybackBar renders an active playback rule from vm.tts.isSpeaking |
+| **A114** | Playback Stop Snap | `I` | STOP in SpeechPlaybackBar stops the engine immediately; the bar leaves when the engine clears |
+| **A115** | Missing Speech Model | `I` | missing TTS data offers the platform install action instead of a dead chip |
 | **A116** | Rectangular Switch Snap | `I` | V4Components.kt / V4AppearanceScreen.kt / V4CloudScreen.kt |
-| **A117** | Stepper Detent Tick | `N` | not migrated in the v4 appearance screen |
+| **A117** | Stepper Detent Tick | `I` | V4ChatControlsScreen.kt: max-token stepper, 64 tokens per detent with one haptic tick per step |
 | **A118** | Segmented Block Slide | `I` | V4Components.kt / V4AppearanceScreen.kt / V4CloudScreen.kt |
-| **A119** | Advanced Panel Unfold | `N` | not migrated in the v4 appearance screen |
+| **A119** | Advanced Panel Unfold | `I` | V4ChatControlsScreen.kt: Min-P and DRY sit behind an Advanced sampling expander |
 | **A120** | System Prompt Inset Lift | `I` | V4Components.kt / V4AppearanceScreen.kt / V4CloudScreen.kt |
 | **A121** | Settings Search Filter | `I` | V4Settings hub search filters the catalogue, rows stagger on entry |
 | **A122** | AMOLED Black Switch | `I` | V4Components.kt / V4AppearanceScreen.kt / V4CloudScreen.kt |
 | **A123** | Accent Swatch Stamp | `I` | V4Settings AccentSwatch springs the selected swatch with a 2dp rule |
 | **A124** | Text Size Live Preview | `I` | V4Components.kt / V4AppearanceScreen.kt / V4CloudScreen.kt |
-| **A125** | Sampler Reset Flash | `N` | not migrated in the v4 appearance screen |
+| **A125** | Sampler Reset Flash | `I` | V4ChatControlsScreen.kt: RESET writes SamplerConfig() and the rule flashes only after the write |
 | **A126** | Backup Export Progress | `N` | not migrated in the v4 appearance screen |
 | **A127** | Cloud Connection Test | `P` | VERIFY runs the real listModels call; result is the returned model count, no latency claim |
 | **A128** | Provider Preset Fill | `I` | V4Components.kt / V4AppearanceScreen.kt / V4CloudScreen.kt |
 | **A129** | Motion Level Preview | `I` | V4Components.kt / V4AppearanceScreen.kt / V4CloudScreen.kt |
-| **A130** | Confirmation Toast | `N` | not migrated in the v4 appearance screen |
+| **A130** | Confirmation Toast | `I` | V4ChatControlsScreen.kt: DEFAULTS RESTORED stamp appears for 1.4 s after the real reset |
 | **A131** | Warning Banner Drop | `I` | V4ErrorModule enters with the 8dp v4StaggerEnter drop |
 | **A132** | Recoverable Error Slide | `I` | same V4ErrorModule entry; reduced motion snaps it |
 | **A133** | Critical Failure Lock | `N` | engine/cloud guard surfaces still v3 |
@@ -153,10 +153,10 @@ Counts: B=1, I=79, N=45, P=25
 | **A141** | Light/Dark Polarity Shift | `P` | theme change runs C01/C02 or an instant cut; the 180ms micro path is only used when cinematics are shortened/disabled |
 | **A142** | Brutalist Button Press | `I` | v4PressOffset in V4Components/V4Motion; v4RuleDraw in sections |
 | **A143** | Structural Divider Draw | `I` | v4PressOffset in V4Components/V4Motion; v4RuleDraw in sections |
-| **A144** | Tooltip Stamp | `N` | no tooltip, focus frame, reflow or haptic border flash |
-| **A145** | Dialog Frame Lock | `P` | dialogs use the 8dp sheet frame without the 0.95->1.0 scale |
-| **A146** | Screen Reader Focus Ring | `N` | controls carry content descriptions; no drawn focus-ring frame |
-| **A147** | Font Scale Reflow | `N` | no tooltip, focus frame, reflow or haptic border flash |
+| **A144** | Tooltip Stamp | `I` | V4Components.kt V4IconButton: hold-to-reveal tooltip popup, disabled under reduced motion |
+| **A145** | Dialog Frame Lock | `I` | V4Components.kt V4SheetSurface: 0.95 -> 1.0 settle on open |
+| **A146** | Screen Reader Focus Ring | `I` | V4Components.kt V4IconButton: drawn focus ring from the focused interaction source |
+| **A147** | Font Scale Reflow | `N` | no reflow pass on font-scale change yet |
 | **A148** | Synchronized Haptic Echo | `I` | V4Chip ticks and V4Toggle confirms through rememberV4Haptics, gated by the motion policy |
 | **A149** | Gyroscope Grid Parallax | `I` | rememberV4SensorTilt rotation-vector cover/art parallax, policy gated |
 | **A150** | Accelerometer Tilt & Gesture | `I` | tilt wired; V4Shell adds the 2dp edge-gesture pill on every non-chat route |

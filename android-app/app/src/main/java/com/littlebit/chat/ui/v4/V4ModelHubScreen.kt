@@ -7,6 +7,9 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +29,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,8 +43,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,6 +71,8 @@ import com.littlebit.chat.ui.freeMemory
 import com.littlebit.chat.ui.modelTitle
 import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Type
+import com.littlebit.chat.ui.v4.motion.LocalV4Motion
+import com.littlebit.chat.ui.v4.motion.V4Ease
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -99,6 +111,9 @@ fun V4ModelHubScreen(
     var showQ1Info by rememberSaveable { mutableStateOf(false) }
     var showVisionSetup by rememberSaveable { mutableStateOf(false) }
     var showImageSetup by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var compare by remember { mutableStateOf<List<ModelEntry>>(emptyList()) }
+    var compareOpen by remember { mutableStateOf(false) }
 
     val total = remember(context) {
         ActivityManager.MemoryInfo().also {
@@ -234,7 +249,13 @@ fun V4ModelHubScreen(
                                 }
                             },
                         )
+                        ModelReadyStamp(ready = vm.isLoaded && vm.loadProgress < 0f)
                         if (vm.loadProgress >= 0f) {
+                            // A57: cells follow the measured load fraction. The loader
+                            // reports one fraction, not per-mmap phases, so four coarse
+                            // cells are the most this signal can honestly fill.
+                            V4StepMatrix((vm.loadProgress.coerceIn(0f, 1f) * 4f).toInt().coerceIn(0, 4))
+                            Spacer(Modifier.height(4.dp))
                             V4ProgressTrack(vm.loadProgress.coerceIn(0f, 1f), height = 3.dp)
                             Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -332,6 +353,10 @@ fun V4ModelHubScreen(
                 item(key = "catalog-head") {
                     V4SectionRule("Catalogue")
                     V4Segmented(HubSection.entries.map { it.label }, section.ordinal, onSelect = { section = HubSection.entries[it] })
+                    if (section == HubSection.CHAT) {
+                        Spacer(Modifier.height(8.dp))
+                        HubSearchField(query = query, onQueryChange = { query = it })
+                    }
                 }
 
                 when (section) {
@@ -370,7 +395,18 @@ fun V4ModelHubScreen(
                                 }
                             }
                         }
-                        val matches = catalog?.chat.orEmpty().filter { ModelsCatalog.matches(it, quantFilter, parameterFilter) }
+                        val matches = catalog?.chat.orEmpty()
+                            .filter { ModelsCatalog.matches(it, quantFilter, parameterFilter) }
+                            .filter { query.isBlank() || it.matchesQuery(query) }
+                        if (compare.isNotEmpty()) {
+                            item(key = "compare-tray") {
+                                CompareTray(
+                                    selected = compare,
+                                    onClear = { compare = emptyList() },
+                                    onOpen = { compareOpen = true },
+                                )
+                            }
+                        }
                         if (catalog == null) {
                             item(key = "catalog-loading") {
                                 Text("Loading catalogue…", style = V4Type.bodySm, color = palette.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp))
@@ -415,6 +451,15 @@ fun V4ModelHubScreen(
                                 CatalogModelRow(
                                     entry = entry,
                                     fit = fit(entry),
+                                    dimmed = fit(entry) == "May OOM",
+                                    comparing = compare.any { it.id == entry.id },
+                                    onCompare = {
+                                        compare = when {
+                                            compare.any { it.id == entry.id } -> compare.filterNot { it.id == entry.id }
+                                            compare.size < 2 -> compare + entry
+                                            else -> listOf(compare.last(), entry)
+                                        }
+                                    },
                                     download = vm.modelDownload?.takeIf { it.modelId == entry.id },
                                     onDownload = {
                                         when {
@@ -514,6 +559,20 @@ fun V4ModelHubScreen(
             }
         }
     }
+
+    // A83: the split compares the two selected catalogue entries side by side.
+    // Every cell is a field the catalogue really carries; nothing is estimated.
+    if (compareOpen && compare.size == 2) {
+        val left = compare[0]
+        val right = compare[1]
+        CompareDialog(
+            left = left,
+            right = right,
+            fitLeft = fit(left),
+            fitRight = fit(right),
+            onDismiss = { compareOpen = false },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -559,13 +618,20 @@ private fun LocalModelRow(
                 )
                 Text(
                     when {
-                        importing -> "Importing vision projector…"
+                        importing -> "Verifying CLIP mmproj…"
                         projector != null -> "Vision · mmproj linked"
                         else -> "Text only · no projector"
                     },
                     style = V4Type.monoSm.copy(fontSize = 9.sp),
                     color = if (projector != null) palette.primary else palette.onSurfaceVariant,
                 )
+                // A79: the import is doing real header validation; an
+                // indeterminate rule says so without inventing a percentage.
+                if (importing) {
+                    Spacer(Modifier.height(4.dp))
+                    V4ProgressTrack(fraction = null, active = true, height = 2.dp)
+                }
+                MmprojLinkRule(linked = projector != null)
             }
             V4Button("LOAD", onLoad, variant = V4ButtonVariant.PRIMARY, compact = true, enabled = enabled)
         }
@@ -623,13 +689,18 @@ private fun LinkedModelRow(
                 Text("Direct SAF · 0 B copied", style = V4Type.monoSm.copy(fontSize = 9.sp), color = palette.onSurfaceVariant)
                 Text(
                     when {
-                        importing -> "Importing vision projector…"
+                        importing -> "Verifying CLIP mmproj…"
                         projector != null -> "Vision · mmproj linked"
                         else -> "Text only · no projector"
                     },
                     style = V4Type.monoSm.copy(fontSize = 9.sp),
                     color = if (projector != null) palette.primary else palette.onSurfaceVariant,
                 )
+                if (importing) {
+                    Spacer(Modifier.height(4.dp))
+                    V4ProgressTrack(fraction = null, active = true, height = 2.dp)
+                }
+                MmprojLinkRule(linked = projector != null)
             }
             V4Button("LOAD", onLoad, variant = V4ButtonVariant.PRIMARY, compact = true, enabled = enabled)
         }
@@ -652,6 +723,9 @@ private fun LinkedModelRow(
 private fun CatalogModelRow(
     entry: ModelEntry,
     fit: String,
+    dimmed: Boolean,
+    comparing: Boolean,
+    onCompare: () -> Unit,
     download: ResumableModelDownloader.Progress?,
     onDownload: () -> Unit,
     onOpenLink: (String) -> Unit,
@@ -661,7 +735,14 @@ private fun CatalogModelRow(
     onRestart: () -> Unit,
 ) {
     val palette = LocalV4Palette.current
-    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+    val motion = LocalV4Motion.current
+    // A85: an entry the estimator rules out is dimmed, never hidden.
+    val ink by animateFloatAsState(
+        targetValue = if (dimmed) 0.55f else 1f,
+        animationSpec = if (motion.reduced) snap() else tween(motion.duration(180), easing = V4Ease.Struct),
+        label = "v4-hub-dim",
+    )
+    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp).graphicsLayer { alpha = ink }) {
         Text(entry.name, style = V4Type.titleSm, color = palette.onSurface)
         Text(
             "${entry.quant} · ${if (entry.downloadable) catalogueFileSize(entry.fileBytes) + " download" else "conversion only"} · ${entry.publisher}",
@@ -678,6 +759,9 @@ private fun CatalogModelRow(
                 style = V4Type.monoSm.copy(fontSize = 9.sp),
                 color = if (fit == "May OOM") v4StatusInk(V4Tone.ERROR) else palette.onSurfaceVariant,
             )
+            // A84: the meter is the estimator's own verdict, not a score.
+            Spacer(Modifier.height(4.dp))
+            V4ProgressTrack(fitnessFraction(fit), active = false, height = 2.dp)
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val transferActive = download?.state == ResumableModelDownloader.State.RUNNING ||
@@ -697,6 +781,7 @@ private fun CatalogModelRow(
             if (BuildConfig.WEB_SEARCH && entry.downloadable) {
                 V4Button("OPEN LINK", { onOpenLink(entry.url) }, variant = V4ButtonVariant.GHOST, compact = true)
             }
+            V4Chip(if (comparing) "COMPARING" else "COMPARE", comparing, onCompare)
             entry.licenseUrl?.let { url ->
                 if (entry.license != null) {
                     V4Button(entry.license, { onOpenLink(url) }, variant = V4ButtonVariant.GHOST, compact = true)
@@ -827,6 +912,161 @@ private fun ImageRow(entry: ImageCatalogEntry, openLink: (String) -> Unit) {
         }
     }
     V4Divider()
+}
+
+/** A80: the stamp appears only once the engine reports a loaded model. */
+@Composable
+private fun ModelReadyStamp(ready: Boolean) {
+    val palette = LocalV4Palette.current
+    val motion = LocalV4Motion.current
+    val enter by animateFloatAsState(
+        targetValue = if (ready) 1f else 0f,
+        animationSpec = if (motion.reduced) snap() else tween(motion.duration(200), easing = V4Ease.Arch),
+        label = "v4-ready-stamp",
+    )
+    if (enter > 0.01f) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp)
+                .graphicsLayer {
+                    alpha = enter
+                    scaleX = 0.92f + 0.08f * enter
+                    scaleY = 0.92f + 0.08f * enter
+                },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(width = 2.dp, height = 16.dp).background(palette.primary))
+            Spacer(Modifier.size(6.dp))
+            Text("MODEL READY", style = V4Type.control.copy(fontSize = 10.sp), color = palette.primary)
+        }
+    }
+}
+
+/** A88: a real query field over the catalogue, with a clear stamp. */
+@Composable
+private fun HubSearchField(query: String, onQueryChange: (String) -> Unit) {
+    val palette = LocalV4Palette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.surfaceHigh)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            textStyle = TextStyle(color = palette.onSurface, fontSize = 13.sp),
+            cursorBrush = SolidColor(palette.primary),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = {}),
+            decorationBox = { inner ->
+                if (query.isEmpty()) {
+                    Text("Search the catalogue", style = V4Type.bodySm, color = palette.onSurfaceVariant)
+                }
+                inner()
+            },
+        )
+        if (query.isNotEmpty()) {
+            V4Chip("CLEAR", false, { onQueryChange("") })
+        }
+    }
+}
+
+/** A86: the link rule snaps in only while a projector is registered. */
+@Composable
+private fun MmprojLinkRule(linked: Boolean) {
+    val palette = LocalV4Palette.current
+    val motion = LocalV4Motion.current
+    val link by animateFloatAsState(
+        targetValue = if (linked) 1f else 0f,
+        animationSpec = if (motion.reduced) snap() else tween(motion.duration(160), easing = V4Ease.Arch),
+        label = "v4-mmproj-link",
+    )
+    if (link > 0.01f) {
+        Spacer(Modifier.height(3.dp))
+        Box(Modifier.fillMaxWidth(link).height(2.dp).background(palette.primary))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CompareTray(selected: List<ModelEntry>, onClear: () -> Unit, onOpen: () -> Unit) {
+    val palette = LocalV4Palette.current
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Text(
+            selected.joinToString("  vs  ") { it.name },
+            style = V4Type.monoSm.copy(fontSize = 9.sp),
+            color = palette.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            V4Chip("CLEAR", false, onClear)
+            V4Chip("COMPARE 2", selected.size == 2, { if (selected.size == 2) onOpen() }, enabled = selected.size == 2)
+        }
+    }
+}
+
+@Composable
+private fun CompareDialog(
+    left: ModelEntry,
+    right: ModelEntry,
+    fitLeft: String,
+    fitRight: String,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalV4Palette.current
+    val specs = listOf(
+        "QUANT" to Pair(left.quant, right.quant),
+        "FILE" to Pair(catalogueFileSize(left.fileBytes), catalogueFileSize(right.fileBytes)),
+        "PARAMS" to Pair(catalogueParameters(left.parametersB), catalogueParameters(right.parametersB)),
+        "MIN RAM" to Pair("${left.minRamGb} GB", "${right.minRamGb} GB"),
+        "REC RAM" to Pair("${left.recommendedRamGb} GB", "${right.recommendedRamGb} GB"),
+        "FIT" to Pair(fitLeft, fitRight),
+        "LICENSE" to Pair(left.license ?: "—", right.license ?: "—"),
+    )
+    Dialog(onDismissRequest = onDismiss) {
+        V4SheetSurface {
+            Text("MODEL COMPARE", style = V4Type.titleMd, color = palette.onSurface)
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth()) {
+                Text(left.name, style = V4Type.monoSm.copy(fontSize = 9.sp), color = palette.primary, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(right.name, style = V4Type.monoSm.copy(fontSize = 9.sp), color = palette.primary, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.height(6.dp))
+            for ((label, values) in specs) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    Text(label, style = V4Type.control.copy(fontSize = 9.sp), color = palette.onSurfaceVariant, modifier = Modifier.weight(0.7f))
+                    Text(values.first, style = V4Type.bodySm, color = palette.onSurface, modifier = Modifier.weight(1f))
+                    Text(values.second, style = V4Type.bodySm, color = palette.onSurface, modifier = Modifier.weight(1f))
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            V4Button("CLOSE", onDismiss, variant = V4ButtonVariant.GHOST, compact = true)
+        }
+    }
+}
+
+/** Catalogue rows match the query on the fields the card already shows. */
+private fun ModelEntry.matchesQuery(raw: String): Boolean {
+    val needle = raw.trim()
+    if (needle.isEmpty()) return true
+    return name.contains(needle, ignoreCase = true) ||
+        publisher.contains(needle, ignoreCase = true) ||
+        quant.contains(needle, ignoreCase = true) ||
+        intendedUse.contains(needle, ignoreCase = true)
+}
+
+/** A84: the estimator's three verdicts, exposed as a 0..1 track. */
+private fun fitnessFraction(fit: String): Float = when {
+    fit == "Great fit" -> 1f
+    fit.startsWith("Tight") -> 0.6f
+    fit == "May OOM" -> 0.25f
+    else -> 0.5f
 }
 
 private fun downloadBytes(bytes: Long): String = when {

@@ -1,9 +1,9 @@
 package com.littlebit.chat.ui.v4
 
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.derivedStateOf
@@ -42,11 +42,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -357,22 +352,12 @@ fun V4ChatScreen(
                     }
                 }
             }
-            AnimatedVisibility(
-                visible = !atTail,
-                enter = if (motion.reduced) {
-                    EnterTransition.None
-                } else {
-                    fadeIn(tween(motion.duration(140), easing = V4Ease.Struct)) +
-                        slideInVertically(tween(motion.duration(180), easing = V4Ease.Arch)) { it / 3 }
-                },
-                exit = if (motion.reduced) {
-                    ExitTransition.None
-                } else {
-                    fadeOut(tween(motion.duration(120))) +
-                        slideOutVertically(tween(motion.duration(140))) { it / 3 }
-                },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 12.dp),
-            ) {
+            val jumpAlpha by animateFloatAsState(
+                targetValue = if (atTail) 0f else 1f,
+                animationSpec = if (motion.reduced) snap() else tween(motion.duration(160), easing = V4Ease.Struct),
+                label = "v4-jump-latest",
+            )
+            if (jumpAlpha > 0.01f) {
                 V4IconButton(
                     LbIcons.ChevronRight,
                     "Scroll to latest message",
@@ -385,6 +370,13 @@ fun V4ChatScreen(
                             }
                         }
                     },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 12.dp)
+                        .graphicsLayer {
+                            alpha = jumpAlpha
+                            translationY = (1f - jumpAlpha) * 12.dp.toPx()
+                        },
                     iconSize = 16.dp,
                 )
             }

@@ -11,9 +11,9 @@
 | Fork from a message | `ChatViewModel.fork(index)` | API retained; v3 had no UI entry point for it either, so nothing was removed. Still unreachable — OPEN |
 | Draft and shared-text merge | `ChatViewModel` | preserved through the v4 shared-text sheet and `onInputChange` |
 | Attachments (text/PDF-limited) and vision images | `ChatViewModel` | preserved via SAF pickers in the v4 composer |
-| Dictation (Parakeet / platform ASR) | `OfflineAsrController` | preserved; partial transcript shown; no fabricated RMS |
-| TTS playback | `OfflineTtsController` | preserved via LISTEN/STOP; inline progress rule not migrated |
-| Model Hub (catalog, import, download, cancellation, mmproj pairing) | `ChatViewModel` + catalog/downloader | v4 screen (`V4ModelHubScreen`) over the same view-model and downloader; cancellation renders from the real controller state, native partial-file cleanup remains unverified |
+| Dictation (Parakeet / platform ASR) | `OfflineAsrController` | preserved; partial transcript shown plus `V4RmsMeter` bars driven by the measured `onRmsChanged` RMS. The neural path reports no amplitude, so the idle rule shows instead of an invented waveform |
+| TTS playback | `OfflineTtsController` | preserved via `SpeechPlaybackBar`: real preparing flag, real speaking state, immediate STOP and the platform install action when the voice data is missing. The engine exposes no playback position, so the bar shows a state rule, not a progress fraction |
+| Model Hub (catalog, import, download, cancellation, mmproj pairing) | `ChatViewModel` + catalog/downloader | v4 screen (`V4ModelHubScreen`) over the same view-model and downloader; cancellation renders from the real controller state, the catalogue has a real query field and a two-entry spec compare, and May-OOM entries dim from the estimator verdict. Native partial-file cleanup remains unverified |
 | Image Studio | `ImageStudio` | v4 screen (`V4StudioScreen`) over the same staging and render entry points; engine untouched |
 | Cloud providers / credentials | `ChatViewModel` + `net/CloudModels` | v4 cloud screen with masked key, presets, real model listing |
 | Settings, samplers, engine options | `SettingsScreen` | reachable from v4 Appearance (“ENGINE →”); migrated in place to v4 chrome/sections/chips/fields while keeping every page and callback. System prompt stays in the IME-safe v4 editor |

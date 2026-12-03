@@ -1,5 +1,8 @@
 package com.littlebit.chat.ui.v4
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,20 +21,28 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.littlebit.chat.engine.SamplerConfig
 import com.littlebit.chat.ui.ChatViewModel
 import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Type
+import com.littlebit.chat.ui.v4.motion.LocalV4Motion
+import com.littlebit.chat.ui.v4.motion.V4Ease
+import com.littlebit.chat.ui.v4.motion.rememberV4Haptics
+import kotlinx.coroutines.delay
 
 /**
  * Dedicated chat controls.
@@ -145,13 +156,33 @@ private fun GenerationTab(vm: ChatViewModel, settings: com.littlebit.chat.data.S
         valueRange = 0f..100f,
     )
     V4Divider()
-    V4SliderRow(
-        label = "Min-P",
-        value = settings.minPercent.toFloat(),
-        display = "${settings.minPercent}%",
-        onValueChange = { settings.minPercent = it.toInt() },
-        valueRange = 0f..100f,
-    )
+    // A119: the secondary samplers live behind one unfold. Opening it is a real
+    // layout change; the values stay the ones the engine reads.
+    var advancedOpen by rememberSaveable { mutableStateOf(false) }
+    V4Expander(
+        title = "Advanced sampling",
+        subtitle = "Min-P and DRY, secondary to the main sampler",
+        expanded = advancedOpen,
+        onToggle = { advancedOpen = !advancedOpen },
+    ) {
+        V4SliderRow(
+            label = "Min-P",
+            value = settings.minPercent.toFloat(),
+            display = "${settings.minPercent}%",
+            onValueChange = { settings.minPercent = it.toInt() },
+            valueRange = 0f..100f,
+        )
+        V4Divider()
+        V4SliderRow(
+            label = "DRY multiplier",
+            value = settings.dryMultiplier.toFloat(),
+            display = String.format("%.2f", settings.dryMultiplier),
+            onValueChange = { settings.dryMultiplier = it.toDouble() },
+            valueRange = 0f..2f,
+            steps = 19,
+            detail = "Repetition suppression on long context",
+        )
+    }
     V4Divider()
     V4SliderRow(
         label = "Repeat penalty",
@@ -162,24 +193,55 @@ private fun GenerationTab(vm: ChatViewModel, settings: com.littlebit.chat.data.S
         steps = 19,
     )
     V4Divider()
-    V4SliderRow(
-        label = "DRY multiplier",
-        value = settings.dryMultiplier.toFloat(),
-        display = String.format("%.2f", settings.dryMultiplier),
-        onValueChange = { settings.dryMultiplier = it.toDouble() },
-        valueRange = 0f..2f,
-        steps = 19,
-        detail = "Repetition suppression on long context",
+    // A117: a real stepper, 64 tokens per detent, one tick per step.
+    val haptics = rememberV4Haptics()
+    V4SettingRow(
+        "Max reply tokens",
+        "Rounded to 64-token steps",
+        control = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                V4Button(
+                    "−",
+                    onClick = {
+                        settings.maxTokens = (settings.maxTokens - 64).coerceAtLeast(128)
+                        haptics.tick()
+                    },
+                    variant = V4ButtonVariant.GHOST,
+                    compact = true,
+                )
+                Text(settings.maxTokens.toString(), style = V4Type.monoSm, color = palette.onSurface)
+                V4Button(
+                    "+",
+                    onClick = {
+                        settings.maxTokens = (settings.maxTokens + 64).coerceAtMost(8192)
+                        haptics.tick()
+                    },
+                    variant = V4ButtonVariant.GHOST,
+                    compact = true,
+                )
+            }
+        },
     )
     V4Divider()
-    V4SliderRow(
-        label = "Max reply tokens",
-        value = settings.maxTokens.toFloat(),
-        display = settings.maxTokens.toString(),
-        onValueChange = { settings.maxTokens = (it.toInt() / 64) * 64 },
-        valueRange = 128f..8192f,
-        detail = "Rounded to 64-token steps",
+    // A125/A130: the flash fires only after the defaults were written.
+    var resetFlash by remember { mutableStateOf(0) }
+    V4SettingRow(
+        "Reset sampling",
+        "Restores the shipped sampler defaults for the next token batch",
+        control = {
+            V4Button(
+                "RESET",
+                onClick = {
+                    settings.samplerConfig = SamplerConfig()
+                    haptics.confirm()
+                    resetFlash += 1
+                },
+                variant = V4ButtonVariant.OUTLINE,
+                compact = true,
+            )
+        },
     )
+    SamplingResetFlash(trigger = resetFlash)
     V4Divider()
     Spacer(Modifier.height(8.dp))
     Text(
@@ -187,6 +249,36 @@ private fun GenerationTab(vm: ChatViewModel, settings: com.littlebit.chat.data.S
         style = V4Type.monoSm.copy(fontSize = 9.sp),
         color = palette.onSurfaceVariant,
     )
+}
+
+/** A125/A130: the rule and stamp appear for a real write, then leave. */
+@Composable
+private fun SamplingResetFlash(trigger: Int) {
+    val palette = LocalV4Palette.current
+    val motion = LocalV4Motion.current
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(trigger) {
+        if (trigger == 0) return@LaunchedEffect
+        visible = true
+        delay(1400)
+        visible = false
+    }
+    val enter by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = if (motion.reduced) snap() else tween(motion.duration(160), easing = V4Ease.Struct),
+        label = "v4-sampler-reset",
+    )
+    if (enter > 0.01f) {
+        Column(Modifier.fillMaxWidth().padding(top = 6.dp).graphicsLayer { alpha = enter }) {
+            Box(Modifier.fillMaxWidth(enter).height(2.dp).background(palette.primary))
+            Text(
+                "DEFAULTS RESTORED",
+                style = V4Type.control.copy(fontSize = 9.sp),
+                color = palette.primary,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
 }
 
 @Composable

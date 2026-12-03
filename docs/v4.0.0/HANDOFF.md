@@ -1,6 +1,7 @@
 # LittleBit Chat v4.0.0 — implementation handoff
 
-Branch: `freebuff/ac4000667411afe267e24b57` (based on `main` @ `f58bf24`).
+Branch under work: `freebuff/e6bbc5cdad0415349f9a35ce-v4`, pushed to `v4-review` (PR #38, base `main`).
+Checkpoint of this session: `a4fdbf8` then `80ca0b5` (plus the batch recorded below).
 Baseline: v3.2.0 presentation layer (Obsidian-Amber, rounded pills, amber splash).
 
 ## Task ledger
@@ -8,14 +9,47 @@ Baseline: v3.2.0 presentation layer (Obsidian-Amber, rounded pills, amber splash
 | Phase | Scope | Status | Evidence |
 | --- | --- | --- | --- |
 | 0 | Audit current UI, motion, engines, routes | [x] | `docs/v4.0.0/ARCHITECTURE.md`, `FEATURE_PRESERVATION.md`, `LEGACY_REMOVAL.md` |
-| 1 | Tokens, palettes, AMOLED, bundled type, canonical mark, 26 vectors, component library | [x] | `ui/theme/Theme.kt`, `V4Type.kt`, `ui/v4/V4Brand.kt`, `V4Icons.kt`, `V4Components.kt`, `res/font/*`, `docs/licensing/fonts/*` |
+| 1 | Tokens, palettes, AMOLED, bundled type, canonical mark, vectors, component library | [x] | `ui/theme/Theme.kt`, `V4Type.kt`, `ui/v4/V4Brand.kt`, `V4Icons.kt`, `V4Components.kt` |
 | 2 | Motion policy + cinematic owner + operation-state adapters | [x] | `ui/v4/motion/MotionPolicy.kt`, `V4Motion.kt`, `V4Cinematics.kt`, pure-JVM tests |
-| 3 | Primary UI: chat, workspace/archive, processing, cancellation, telemetry | [x] for chat/workspace; model hub **NOT DONE** (v3 screen retained) | `V4ChatScreen.kt`, `V4Screens.kt` |
-| 4 | Secondary UI: appearance/motion, diagnostics, cloud, icon showcase | [x] for those four; Image Studio, Characters, Plugins, Inspector **NOT DONE** (v3 screens retained) | `V4AppearanceScreen.kt`, `V4Screens.kt` |
-| 5 | Immersive lorebook (shelf, book, list editor, bookmarks) | [x] core reader + list editor; BK03/BK04 partial | `V4LorebookScreen.kt` |
-| 6 | Cinematics + full A-series integration | [x] C01–C04 and the motion primitives; remaining C05–C18 **NOT DONE**; 91 A-entries **NOT STARTED**, 17 partial, 2 blocked | `TRACEABILITY.md` |
-| 7 | Legacy removal + quality audit | [ ] **NOT DONE** — v3 screens still compile and are reachable on their routes; no legacy file deleted | `LEGACY_REMOVAL.md` |
-| 8 | Build/CI handoff | [x] committed and pushed; CI observed once (see below) | run link in the final report |
+| 3 | Primary UI: chat, workspace/archive, processing, cancellation, telemetry | [x] | `V4ChatScreen.kt`, `V4Screens.kt`, `V4ModelHubScreen.kt` |
+| 4 | Secondary UI: appearance, diagnostics, cloud, studio, characters, plugins, inspector | [x] | `V4AppearanceScreen.kt`, `V4ChatControlsScreen.kt`, `V4Screens.kt`, `V4LorebookScreen.kt` |
+| 5 | Immersive lorebook (shelf, book, list editor, bookmarks) | [x] core reader + list editor; BK03/BK04 still partial | `V4LorebookScreen.kt` |
+| 6 | Cinematics + A-series integration | [x] C01–C04 plus the motion primitives; C05–C18 still open; A-series ledger: 109 implemented, 14 partial, 27 not started, 0 blocked | `TRACEABILITY.md` |
+| 7 | Legacy removal + quality audit | [x] six replaced screens deleted from the v4 shell routes; engine settings migrated in place | `LEGACY_REMOVAL.md` |
+| 8 | Build/CI handoff | [~] compile repair landed, CI verdict recorded below | run links in the session log |
+
+## Session log — 2026-12-03
+
+Root cause of the red PR (read from the downloaded lint job artifact, not guessed):
+`V4ChatScreen.kt` called `AnimatedVisibility` while the implicit receiver chain was
+`Column -> Box`, so resolution picked `ColumnScope.AnimatedVisibility` and failed with
+"cannot be called in this context with an implicit receiver", taking lint down with the
+Kotlin compile. The control is now a `Box` overlay animated with `animateFloatAsState`
+(alpha + translation), which needs no scoped composable and no `AnimatedVisibility` import.
+
+Implemented in this session (all policy-gated, none on the inference path):
+
+- Chat: TTS playback bar from the real preparing/speaking state, mic-denial recovery row,
+  measured RMS meter, 100 ms chunk reveal, 2-column action grid, source stagger,
+  compact header, table rendering, hold-to-reveal tooltip, focus ring, dialog settle.
+- Model Hub: catalogue search + clear, two-entry spec compare, estimator-driven dimming
+  and fit meter, ready stamp, mmproj link rule, indeterminate projector verification,
+  4-cell loading matrix from the measured load fraction.
+- Chat controls: max-token stepper with detent haptics, Advanced sampling expander,
+  sampler reset that writes `SamplerConfig()` before its confirmation stamp.
+- Lorebook: document import moved off the main thread with a chunked, capped read.
+- Engines: `OfflineAsrController` exposes measured `rms`; `OfflineTtsController` exposes
+  `preparing`.
+
+Verification performed here: static review of every touched file (brace balance, import
+hygiene, scope receivers), Detekt on the pushed commit, and the CI compiler verdict read
+from job logs. No physical device exists in this environment, so no runtime claim is made
+for any of the above.
+
+Open, honest gaps: TTS position is not exposed by the engine (A54 stays partial), the
+neural ASR path reports no amplitude (idle rule instead of bars), model switching has no
+dedicated sweep (A90 partial), BK03/BK04 remain partial, and none of the 27 not-started
+A-series entries has an implementation yet.
 
 ## Files changed / added
 
