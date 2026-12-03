@@ -491,7 +491,7 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
             val composer = phase(p, 0.70f, 1f)
             val left = w * 0.10f
             val width = w * 0.80f
-            val headerY = h * 0.22f - (1f - header.min(1f)) * 18.dp.toPx()
+            val headerY = h * 0.22f - (1f - header.coerceAtMost(1f)) * 18.dp.toPx()
             drawRect(ink.copy(alpha = 0.05f + 0.05f * header), Offset(left, headerY), Size(width, 44.dp.toPx()))
             drawRect(accent, Offset(left, headerY), Size(width * header, 2.dp.toPx()))
             if (stream > 0f) {
