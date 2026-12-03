@@ -123,7 +123,6 @@ fun V4ChatScreen(
     onOpenDiagnostics: () -> Unit,
     onOpenInspector: () -> Unit,
     onToggleTheme: (Offset) -> Unit,
-    bottomNavVisible: Boolean = true,
 ) {
     val palette = LocalV4Palette.current
     val context = LocalContext.current
@@ -256,11 +255,11 @@ fun V4ChatScreen(
                         "Model controls",
                         onClick = { modelControlOpen = true },
                     )
-                    // Dedicated, clearly recognizable Settings gear -> opens Chat Settings (+ Advanced Settings).
+                    // Existing header Settings gear -> opens the normal Settings interface.
                     V4IconButton(
                         LbIcons.Settings,
-                        "Chat settings",
-                        onClick = onOpenControls,
+                        "Settings",
+                        onClick = onOpenSettings,
                     )
                     // A78: the theme control turns half a revolution as the
                     // polarity flips, so the edition change is legible on the
@@ -543,7 +542,6 @@ fun V4ChatScreen(
             EngineLockSurface(
                 failure = engineLock,
                 canReload = vm.lastModelName != null,
-                bottomNavVisible = bottomNavVisible,
                 onRecover = {
                     vm.dismissEngineFailure()
                     if (vm.lastModelName != null) vm.reloadLastModel() else onOpenModelHub()
@@ -557,7 +555,6 @@ fun V4ChatScreen(
         } else {
             Composer(
                 vm = vm,
-                bottomNavVisible = bottomNavVisible,
                 onAcceptedSend = { pendingSendScroll = true },
                 onPickImage = {
                     imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -627,43 +624,49 @@ private fun UserTurn(
         Modifier
             .fillMaxWidth()
             .v4StaggerEnter(index.coerceAtMost(6))
-            .padding(top = 8.dp, bottom = 4.dp),
+            .padding(top = 6.dp, bottom = 6.dp),
         horizontalAlignment = Alignment.End,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "YOU",
-                style = V4Type.control.copy(fontSize = 9.sp, letterSpacing = 1.sp),
-                color = palette.onSurfaceVariant,
-            )
-            V4IconButton(LbIcons.More, "Prompt actions", onClick = { menu = true }, iconSize = 14.dp)
-            if (menu) {
-                V4ActionGrid(
-                    actions = listOf(
-                        V4GridAction("Copy", onClick = { menu = false; onCopy() }),
-                        V4GridAction("Edit", onClick = { menu = false; onEdit() }),
-                        V4GridAction("Delete", tone = V4Tone.ERROR, onClick = { menu = false; onDelete() }),
-                    ),
-                    onDismiss = { menu = false },
+        val bubbleShape = RoundedCornerShape(18.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box {
+                V4IconButton(LbIcons.More, "Prompt actions", onClick = { menu = true }, iconSize = 14.dp)
+                if (menu) {
+                    V4ActionGrid(
+                        actions = listOf(
+                            V4GridAction("Copy", onClick = { menu = false; onCopy() }),
+                            V4GridAction("Edit", onClick = { menu = false; onEdit() }),
+                            V4GridAction("Delete", tone = V4Tone.ERROR, onClick = { menu = false; onDelete() }),
+                        ),
+                        onDismiss = { menu = false },
+                    )
+                }
+            }
+            Box(
+                Modifier
+                    .widthIn(max = 316.dp)
+                    // A48: the turn under edit is locked by a 2.dp primary edge, so the
+                    // sheet and the prompt it edits stay visually bound.
+                    .then(
+                        if (editing) {
+                            Modifier.border(2.dp, palette.primary, bubbleShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .background(palette.surfaceLow, bubbleShape)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = message.visibleContent,
+                    style = V4Type.bodyLg.copy(fontSize = bodySize),
+                    color = palette.onSurface,
                 )
             }
-        }
-        val bubbleShape = RoundedCornerShape(3.dp)
-        Box(
-            Modifier
-                .widthIn(max = 320.dp)
-                // A48: the turn under edit is locked by a 2.dp primary edge, so the
-                // sheet and the prompt it edits stay visually bound. A zero-alpha
-                // edge at rest keeps the row from shifting when the lock appears.
-                .border(2.dp, palette.primary.copy(alpha = if (editing) 1f else 0f), bubbleShape)
-                .background(palette.surfaceLow, bubbleShape)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-        ) {
-            Text(
-                text = message.visibleContent,
-                style = V4Type.bodyLg.copy(fontSize = bodySize),
-                color = palette.onSurface,
-            )
         }
         if (message.cutOff) {
             Spacer(Modifier.height(4.dp))
@@ -737,7 +740,7 @@ private fun AssistantTurn(
         Modifier
             .fillMaxWidth()
             .v4StaggerEnter(index.coerceAtMost(6))
-            .padding(top = 8.dp, bottom = 8.dp),
+            .padding(top = 4.dp, bottom = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -838,8 +841,8 @@ private fun AssistantTurn(
                     color = palette.onSurfaceVariant,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(palette.surfaceLow, RoundedCornerShape(3.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .background(palette.surfaceLow.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                 )
             }
         }
@@ -862,7 +865,7 @@ private fun AssistantTurn(
                     }
                 },
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         if (split.answer.isNotEmpty()) {
             V4Markdown(split.answer, bodySize = bodySize)
         } else if (hasReasoning) {
@@ -893,8 +896,6 @@ private fun AssistantTurn(
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        V4Divider()
     }
 }
 
@@ -975,8 +976,8 @@ private fun StreamingTurn(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(palette.surfaceLow, RoundedCornerShape(3.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .background(palette.surfaceLow.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
         }
@@ -1043,7 +1044,6 @@ private fun ProcessingTurn(
 @Composable
 private fun Composer(
     vm: ChatViewModel,
-    bottomNavVisible: Boolean,
     onAcceptedSend: () -> Unit,
     onPickImage: () -> Unit,
     onPickDocument: () -> Unit,
@@ -1063,11 +1063,7 @@ private fun Composer(
     // A33: the send glyph recoils once when the message is committed.
     val sendScope = rememberCoroutineScope()
     val sendScale = remember { Animatable(1f) }
-    val bottomInsets = if (bottomNavVisible) {
-        WindowInsets.ime.only(WindowInsetsSides.Bottom)
-    } else {
-        WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)
-    }
+    val bottomInsets = WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)
 
     fun submitMessage() {
         if (state.busy) return
@@ -1088,11 +1084,10 @@ private fun Composer(
         Modifier
             .fillMaxWidth()
             .background(palette.background)
-            .windowInsetsPadding(bottomInsets),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .windowInsetsPadding(bottomInsets)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        V4StructuralRule()
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             if (vm.dictating) {
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -1168,7 +1163,13 @@ private fun Composer(
             // A send is valid with text, with an attachment, or with a draft carried
             // across a model reload; the view model makes the final call.
             val canDispatch = state.canDispatch
-            Row(verticalAlignment = Alignment.Bottom) {
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.surfaceLow, RoundedCornerShape(24.dp))
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            ) {
                 V4IconButton(LbIcons.Attach, "Composer tools", onClick = { toolsOpen = true })
                 // A42: the composer grows with its content instead of jumping.
                 Box(
@@ -1185,6 +1186,7 @@ private fun Composer(
                         // Drafting is independent of the engine: an idle unload must not
                         // lock the field the next question is typed into.
                         enabled = true,
+                        showUnderline = false,
                         keyboardActions = KeyboardActions(onSend = { submitMessage() }),
                     )
                 }
@@ -1220,8 +1222,10 @@ private fun Composer(
                 }
             }
             if (vm.used > 0 && vm.capacity > 0 && vm.settings.showContextBar) {
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     V4ProgressTrack(
                         fraction = state.contextFraction,
                         modifier = Modifier.weight(1f),
@@ -1237,7 +1241,6 @@ private fun Composer(
                 }
             }
         }
-    }
 
     if (toolsOpen) {
         ComposerToolsSheet(
@@ -1468,17 +1471,12 @@ private fun UnloadNotice(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
 private fun EngineLockSurface(
     failure: String,
     canReload: Boolean,
-    bottomNavVisible: Boolean = true,
     onRecover: () -> Unit,
     onModelHub: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalV4Palette.current
-    val bottomInsets = if (bottomNavVisible) {
-        WindowInsets.ime.only(WindowInsetsSides.Bottom)
-    } else {
-        WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)
-    }
+    val bottomInsets = WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)
     Column(
         Modifier
             .fillMaxWidth()
@@ -1539,14 +1537,14 @@ private fun EmptyConversation(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        CantileverSlice(size = 44.dp)
-        Spacer(Modifier.height(10.dp))
-        Text("NEW WORKSPACE", style = V4Type.displayLgMobile, color = palette.onSurface)
+        CantileverSlice(size = 40.dp)
+        Spacer(Modifier.height(6.dp))
+        Text("LittleBit Chat", style = V4Type.headlineLg, color = palette.onSurface)
         Text(
-            "Local GGUF · no telemetry · your drafts stay on this device",
+            "Local GGUF · no telemetry · drafts stay on this device",
             style = V4Type.bodySm,
             color = palette.onSurfaceVariant,
         )
@@ -1562,7 +1560,6 @@ private fun EmptyConversation(
                 animationSpec = tween(if (localMotion.reduced) 0 else 180),
                 label = "no-model-drop",
             )
-            Spacer(Modifier.height(10.dp))
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -1581,7 +1578,7 @@ private fun EmptyConversation(
                 V4Button("OPEN MODEL HUB", onOpenModelHub, variant = V4ButtonVariant.GHOST, compact = true)
             }
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
         V4SectionRule("Suggested prompts")
         prompts.forEachIndexed { index, prompt ->
             Row(
@@ -1589,21 +1586,13 @@ private fun EmptyConversation(
                     .fillMaxWidth()
                     .v4StaggerEnter(index)
                     .clickable { onPrompt(prompt) }
-                    .padding(vertical = 12.dp),
+                    .padding(vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(prompt, style = V4Type.bodyMd, color = palette.onSurface, modifier = Modifier.weight(1f))
                 Icon(LbIcons.ChevronRight, contentDescription = null, tint = palette.onSurfaceVariant, modifier = Modifier.size(16.dp))
             }
-            V4Divider()
         }
-        Spacer(Modifier.height(14.dp))
-        V4Button(
-            "MODEL HUB →",
-            onOpenModelHub,
-            variant = V4ButtonVariant.OUTLINE,
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
 }
 

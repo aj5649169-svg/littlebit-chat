@@ -8,6 +8,7 @@ import com.littlebit.chat.ui.v4.MdBlock
 import com.littlebit.chat.ui.v4.MdParser
 import com.littlebit.chat.ui.v4.V4CineEvent
 import com.littlebit.chat.ui.v4.V4Route
+import com.littlebit.chat.ui.v4.V4RouteStack
 import com.littlebit.chat.ui.v4.clampLorePage
 import com.littlebit.chat.ui.v4.hasResidualSecrets
 import com.littlebit.chat.ui.v4.redactSecrets
@@ -216,5 +217,23 @@ class V4ReleaseRegressionTest {
         assertFalse(V4CineEvent.entries.any { it.name == "FIRST_RESPONSE" })
         assertFalse(V4Route.entries.any { it.name == "ICONS" })
         assertEquals("Model & Engine", SettingsSearch.byId("model")?.title)
+    }
+
+    @Test
+    fun routeStackTracksMultiStepSettingsAndRelocatedDestinations() {
+        var history = V4RouteStack.push("", V4Route.CHAT, V4Route.SETTINGS)
+        history = V4RouteStack.push(history, V4Route.SETTINGS, V4Route.TOOLS)
+        history = V4RouteStack.push(history, V4Route.TOOLS, V4Route.LOREBOOKS)
+        assertEquals("CHAT,SETTINGS,TOOLS", history)
+
+        val (step1, h1) = V4RouteStack.pop(history)
+        assertEquals(V4Route.TOOLS, step1)
+        val (step2, h2) = V4RouteStack.pop(h1)
+        assertEquals(V4Route.SETTINGS, step2)
+        val (step3, h3) = V4RouteStack.pop(h2)
+        assertEquals(V4Route.CHAT, step3)
+        assertEquals("", h3)
+
+        assertEquals("", V4RouteStack.push(history, V4Route.TOOLS, V4Route.CHAT))
     }
 }

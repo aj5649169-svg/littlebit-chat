@@ -27,10 +27,13 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -111,7 +114,6 @@ fun V4ModelHubScreen(
     vm: ChatViewModel,
     onBack: () -> Unit,
     onOpenStudio: () -> Unit,
-    onMenu: () -> Unit = onBack,
 ) {
     val context = LocalContext.current
     val palette = LocalV4Palette.current
@@ -162,11 +164,12 @@ fun V4ModelHubScreen(
             }
     }
 
+    val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Column(Modifier.fillMaxSize().background(palette.background).statusBarsPadding()) {
         V4ScreenHeader(
             title = "Model Hub",
             subtitle = if (vm.isLoaded) vm.activeBackendLabel else "no model loaded",
-            onMenu = onMenu,
+            onBack = onBack,
             actions = {
                 // A23/A24: the linked models are one tap away, so switching does not
                 // require scrolling the catalogue back to the installed list.
@@ -186,7 +189,7 @@ fun V4ModelHubScreen(
                     start = 16.dp,
                     end = 16.dp,
                     top = 4.dp,
-                    bottom = 32.dp,
+                    bottom = 32.dp + bottomInset,
                 ),
             ) {
                 item(key = "budget") {

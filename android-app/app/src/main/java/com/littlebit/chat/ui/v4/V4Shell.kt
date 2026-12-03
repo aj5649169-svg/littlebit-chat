@@ -16,19 +16,15 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -64,7 +60,6 @@ import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Type
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
 import com.littlebit.chat.ui.v4.motion.V4Ease
-import com.littlebit.chat.ui.v4.motion.v4StaggerEnter
 
 /**
  * The v4 application shell.
@@ -108,6 +103,29 @@ private val tabs = listOf(
     NavTab(V4Route.SETTINGS, "SETTINGS", LbIcons.Settings),
 )
 
+internal object V4RouteStack {
+    private const val MAX_DEPTH = 12
+
+    fun push(history: String, current: V4Route, target: V4Route): String {
+        if (target == V4Route.CHAT) return ""
+        if (target == current) return history
+        val entries = if (history.isBlank()) emptyList() else history.split(',')
+        return (entries + current.name).takeLast(MAX_DEPTH).joinToString(",")
+    }
+
+    fun pop(history: String): Pair<V4Route, String> {
+        if (history.isBlank()) return V4Route.CHAT to ""
+        val entries = history.split(',')
+        for (index in entries.lastIndex downTo 0) {
+            val resolved = V4Route.entries.firstOrNull { it.name == entries[index] }
+            if (resolved != null) {
+                return resolved to entries.take(index).joinToString(",")
+            }
+        }
+        return V4Route.CHAT to ""
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
@@ -115,16 +133,13 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
     val motion = LocalV4Motion.current
     val settings = vm.settings
     var routeName by rememberSaveable { mutableStateOf(V4Route.CHAT.name) }
-    // The route that opened the current one. Back pops this, it does not teleport
-    // to Chat from a screen that was reached from Workspace or Tools.
-    var routeBack by rememberSaveable { mutableStateOf(V4Route.CHAT.name) }
+    var routeHistory by rememberSaveable { mutableStateOf("") }
     val requestedRoute = V4Route.entries.firstOrNull { it.name == routeName } ?: V4Route.CHAT
     val route =
         if (requestedRoute == V4Route.CLOUD && !vm.cloudSupported) V4Route.CHAT else requestedRoute
     var drawerOpen by remember { mutableStateOf(false) }
-    // A25: tablet widths move the five destinations into a vertical rail beside
-    // the content, and the rail can collapse to its icon column. Both are real
-    // layout states, not scale tricks: collapsed labels are never drawn.
+    // A25: tablet widths move destinations into a collapsible vertical rail beside
+    // the content; phone layouts stay full-screen without a bottom bar.
     val windowConfig = androidx.compose.ui.platform.LocalConfiguration.current
     val wideLayout = windowConfig.screenWidthDp >= 720
     var railCollapsed by remember { mutableStateOf(windowConfig.screenWidthDp < 900) }
@@ -140,8 +155,6 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
     var lastBackend by rememberSaveable { mutableStateOf("") }
     var lastTheme by rememberSaveable { mutableStateOf(settings.theme) }
     var lastAccent by rememberSaveable { mutableStateOf(settings.accent) }
-    val imeVisible = WindowInsets.isImeVisible
-    val showBottomNav = !wideLayout && !imeVisible
     var backProgress by remember { mutableFloatStateOf(0f) }
     val cinematic = rememberCinematicThemeController()
     val drawerOffset = remember { Animatable(1f) }
@@ -156,19 +169,20 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
 
     fun go(target: V4Route) {
         if (target == V4Route.CLOUD && !vm.cloudSupported) {
+            routeHistory = ""
             routeName = V4Route.CHAT.name
             drawerOpen = false
             return
         }
-        if (target.name != route.name) routeBack = route.name
+        routeHistory = V4RouteStack.push(routeHistory, route, target)
         routeName = target.name
         drawerOpen = false
     }
 
     fun goBack() {
-        val previous = V4Route.entries.firstOrNull { it.name == routeBack } ?: V4Route.CHAT
+        val (previous, remaining) = V4RouteStack.pop(routeHistory)
+        routeHistory = remaining
         routeName = previous.name
-        routeBack = V4Route.CHAT.name
     }
 
     // A12: velocity-free but cancellable drawer slide; instant under reduced motion.
@@ -364,7 +378,6 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
                         onOpenDiagnostics = { go(V4Route.DIAGNOSTICS) },
                         onOpenInspector = { go(V4Route.INSPECTOR) },
                         onToggleTheme = { origin -> requestTheme(settings, motion, cinematic, palette.isDark, origin) },
-                        bottomNavVisible = showBottomNav,
                     )
                     V4Route.CHAT_CONTROLS -> V4ChatControlsScreen(
                         vm = vm,
@@ -383,6 +396,7 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
                         onOpenSettings = { go(V4Route.SETTINGS) },
                         onOpenDiagnostics = { go(V4Route.DIAGNOSTICS) },
                         onOpenTools = { go(V4Route.TOOLS) },
+                        onBack = { goBack() },
                     )
                     V4Route.CLOUD -> V4CloudScreen(vm, onBack = { goBack() })
                     V4Route.SETTINGS -> V4AppearanceScreen(
@@ -394,6 +408,21 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
                         onOpenEngineSettings = { go(V4Route.ENGINE_SETTINGS) },
                         onOpenDiagnostics = { go(V4Route.DIAGNOSTICS) },
                         onExportChats = vm::exportChatsJson,
+                        onOpenWorkspace = { go(V4Route.WORKSPACE) },
+                        onOpenTools = { go(V4Route.TOOLS) },
+                        onOpenModelHub = { go(V4Route.MODEL_HUB) },
+                        onOpenChat = { go(V4Route.CHAT) },
+                        onNewChat = {
+                            vm.createChat()
+                            go(V4Route.CHAT)
+                        },
+                        onOpenChatControls = { go(V4Route.CHAT_CONTROLS) },
+                        sessionCount = vm.sortedSessions.size,
+                        activeModelSummary = when {
+                            vm.isLoaded -> "${vm.modelName?.substringAfterLast('/')?.substringAfterLast('\\') ?: "Loaded"} · ${vm.activeBackendLabel}"
+                            vm.lastModelName != null -> "${vm.lastModelName?.substringAfterLast('/')?.substringAfterLast('\\')} (unloaded)"
+                            else -> "Model Hub · load, link & download GGUF / vision weights"
+                        },
                     )
                     V4Route.DIAGNOSTICS -> V4DiagnosticsScreen(
                         vm = vm,
@@ -410,13 +439,12 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
                         onOpenStudio = { go(V4Route.STUDIO) },
                         onOpenDiagnostics = { go(V4Route.DIAGNOSTICS) },
                         onOpenCloud = { go(V4Route.CLOUD) },
-                        onBack = { go(V4Route.CHAT) },
+                        onBack = { goBack() },
                     )
                     V4Route.MODEL_HUB -> V4ModelHubScreen(
                         vm = vm,
                         onBack = { goBack() },
                         onOpenStudio = { go(V4Route.STUDIO) },
-                        onMenu = { drawerOpen = true },
                     )
                     V4Route.STUDIO -> V4StudioScreen(vm) { goBack() }
                     V4Route.ASSISTANTS -> V4AssistantsScreen(
@@ -426,17 +454,18 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
                     )
                     V4Route.INSPECTOR -> V4InspectorScreen(vm, onBack = { goBack() })
                     V4Route.PLUGINS -> V4PluginsScreen(vm, onBack = { goBack() })
-                    V4Route.ENGINE_SETTINGS -> SettingsScreen(vm = vm, onBack = { goBack() })
+                    V4Route.ENGINE_SETTINGS -> SettingsScreen(
+                        vm = vm,
+                        onBack = { goBack() },
+                        onOpenWorkspace = { go(V4Route.WORKSPACE) },
+                        onOpenTools = { go(V4Route.TOOLS) },
+                        onOpenModelHub = { go(V4Route.MODEL_HUB) },
+                        onOpenChatControls = { go(V4Route.CHAT_CONTROLS) },
+                        onOpenChat = { go(V4Route.CHAT) },
+                    )
                 }
                 }
             }
-            }
-
-            if (showBottomNav) {
-                BottomNavigation(
-                    current = route,
-                    onSelect = { go(it) },
-                )
             }
         }
 
@@ -627,58 +656,7 @@ private fun TabletRail(
     }
 }
 
-/**
- * Five destinations, each a whole area of the product. The active tab is marked
- * by a `2dp` primary rule and primary ink, not by a filled block, so the bar
- * stays a navigation instrument rather than another panel.
- */
-@Composable
-private fun BottomNavigation(current: V4Route, onSelect: (V4Route) -> Unit) {
-    val palette = LocalV4Palette.current
-    Column(Modifier.fillMaxWidth().background(palette.background)) {
-        V4Divider()
-        Row(Modifier.fillMaxWidth().navigationBarsPadding()) {
-            tabs.forEachIndexed { index, tab ->
-                val active = routeBelongsTo(current, tab.route)
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .heightIn(min = 56.dp)
-                        .v4StaggerEnter(index, staggerMs = 24, travelDp = 6f)
-                        .clickable { onSelect(tab.route) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Box(
-                        Modifier
-                            .width(18.dp)
-                            .height(2.dp)
-                            .background(if (active) palette.primary else Color.Transparent),
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Icon(
-                        tab.icon,
-                        contentDescription = tab.label,
-                        tint = if (active) palette.primary else palette.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        tab.label,
-                        style = V4Type.control.copy(fontSize = 8.sp, letterSpacing = 0.4.sp),
-                        color = if (active) palette.primary else palette.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-    }
-}
-
-private fun isRootRoute(route: V4Route): Boolean = when (route) {
-    V4Route.CHAT, V4Route.WORKSPACE, V4Route.TOOLS, V4Route.SETTINGS -> true
-    else -> false
-}
+private fun isRootRoute(route: V4Route): Boolean = route == V4Route.CHAT
 
 /** A02: a one-shot perimeter draw, skipped entirely under reduced motion. */
 @Composable

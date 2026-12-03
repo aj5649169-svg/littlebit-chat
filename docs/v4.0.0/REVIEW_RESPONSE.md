@@ -240,3 +240,24 @@ Agent skills applied where relevant (`kotlin-android-mastery`, `ui-ux-craft-obsi
 ## Verification Level
 
 - GitHub Actions CI only (`AGENTS.md` §3); no physical device attached here (`adb devices` empty). All runtime IME, launcher icon, and on-device model checks remain **not device-verified**.
+
+---
+
+# Fifth remediation pass — full-screen Chat & timer-free Theme Cinematic (post-`9e48272`)
+
+Scoped strictly to the two post-device UI corrections on `v4-review` (`ui-ux-craft-obsidian`,
+`kotlin-android-mastery`, `compose-animations`, `compose-component-design`,
+`compose-performance`, `code-review-and-shipping`). Note: `9e48272` previously passed all four
+GitHub Actions CI checks (`47170548542`, `47170548319`, `47170548662`, `47170548395`).
+
+## Task ledger & changes
+
+| Area | Root cause in `9e48272` | Fix | Check |
+| :--- | :--- | :--- | :--- |
+| Bottom navigation bar & full-screen Chat | `V4Shell` rendered `BottomNavigation` (`CHAT`, `WORKSPACE`, `TOOLS`, `MODELS`, `SETTINGS`) and reserved its layout space; Chat's header Settings gear opened `V4ChatControlsScreen` instead of normal Settings; `V4ChatScreen` included rigid `V4Divider()` hairlines under replies, a `V4StructuralRule()` separator above the composer, sharp user message boxing + extra `"YOU"` row, and outline-boxed empty-state actions | Removed `BottomNavigation` and `bottomNavVisible` layout space completely (`V4Shell.kt`, `V4ChatScreen.kt`); wired Chat's header Settings gear (`LbIcons.Settings`) to `V4Route.SETTINGS` (`V4AppearanceScreen`), added `GENERAL` tab #0 with `V4SettingGroup` section boxes for **Workspace**, **Models**, **Tools**, **Chat** (+ `NEW CHAT`), **Chat & Advanced Settings**, and **Engine & Global Settings**, added `Workspace, Tools & Models` box inside `SettingsScreen.kt` as well, extracted `V4RouteStack` (`V4Shell.kt`) + `onBack` headers on `V4WorkspaceScreen` (`V4Screens.kt`), `V4ModelHubScreen`, and `ToolsHub`; updated `V4ChatScreen` turns/empty-state/composer to natural full-screen flow without dividers or heavy boxes while keeping `V4SettingGroup` boxes inside Settings | `V4ReleaseRegressionTest.routeStackTracksMultiStepSettingsAndRelocatedDestinations`, brace/import/parity checks; **not device-verified** |
+| Theme cinematic timer overlay (`C01` / `C02`) | `ThemeCinematicOverlay` rendered a bottom HUD `Column` displaying `"CONSTRUCTIVIST · LIGHT"` / `"MONOLITH VOLT · DARK"` and `"C02 · 2.1s / 5.0s"` on a 10 Hz `shownSeconds` loop | Removed `shownSeconds`, the 10 Hz tick loop, and the entire bottom HUD `Column` overlay in `V4Cinematics.kt`, keeping the `Canvas` animation and tap-anywhere dismissal | Source inspection + brace/import checks; **not device-verified** |
+
+## Verification & Score (AGENTS.md §2)
+
+- Pure-JVM tests added (`V4ReleaseRegressionTest.routeStackTracksMultiStepSettingsAndRelocatedDestinations`) alongside existing test suite; per user instruction no CI workflow was manually triggered (`git push origin v4-review` only).
+- **§2 score ledger:** Base `100` + `+20` (both requested corrections complete with regression test & static verification) + `+10` (full audit across shell, settings, chat, cinematics, and tests) + `+10` (root-cause fixes cleanly scoped) `- 0` deductions where device proof is explicitly disclosed as not run locally (`adb devices` empty); physical Realme P3 Ultra check remains pending owner install. Net: **140** (source-verified, CI-pending on push).

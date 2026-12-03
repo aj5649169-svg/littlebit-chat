@@ -20,7 +20,7 @@ Counts: B=0, I=150, N=0, P=0, R=0
 | **A08** | Local Model Ready Lock | `I` | `V4ModelHubScreen:269` · V4ModelHubScreen ModelReadyStamp settles on the loaded model after the engine reports ready |
 | **A09** | Cloud Credential Lock | `I` | v4/V4Cinematics.kt (LaunchAssemblyOverlay), V4Brand.kt, V4Screens.kt (masked field) |
 | **A10** | Workspace Gate Transition | `I` | V4Shell AnimatedContent route gate: root targets slide in from the left, leaves from the right |
-| **A11** | Navigation Grid Reveal | `I` | five bottom-nav tiles use v4StaggerEnter (24ms, 6dp) |
+| **A11** | Navigation Grid Reveal | `I` | Phone bottom nav removed (full-screen chat); Workspace/Tools/Models relocated into Settings; tablet rail (`>=720dp`) retains staggered destinations |
 | **A12** | Rail Drawer Fling Physics | `I` | drawer slide in v4/V4Shell.kt (offset read in draw phase) |
 | **A13** | Predictive Back Peel | `I` | V4Shell PredictiveBackHandler drives backProgress and commits only on completion |
 | **A14** | Active Tile Inversion | `I` | DestinationTile polarity inversion, V4Screens.kt |
@@ -150,7 +150,7 @@ Counts: B=0, I=150, N=0, P=0, R=0
 | **A138** | Trace Clear Wipe | `I` | V4DiagnosticsScreen.kt, V4Shell.kt safe-mode banner |
 | **A139** | Trace Export Confirm | `I` | V4DiagnosticsScreen.kt, V4Shell.kt safe-mode banner |
 | **A140** | Crash Recovery Banner | `I` | V4DiagnosticsScreen.kt, V4Shell.kt safe-mode banner |
-| **A141** | Light/Dark Polarity Shift | `I` | `V4Cinematics`: ThemeCinematicOverlay shifts palette, commits at keyframe, displays centered edition target readout, and finishes cleanly on tap anywhere without a visible `SKIP` button |
+| **A141** | Light/Dark Polarity Shift | `I` | `V4Cinematics`: ThemeCinematicOverlay shifts palette, commits at keyframe, renders only the full-screen animation without any HUD/timer overlay, and finishes cleanly on tap anywhere |
 | **A142** | Brutalist Button Press | `I` | v4PressOffset in V4Components/V4Motion; v4RuleDraw in sections |
 | **A143** | Structural Divider Draw | `I` | v4PressOffset in V4Components/V4Motion; v4RuleDraw in sections |
 | **A144** | Tooltip Stamp | `I` | V4Components.kt V4IconButton: hold-to-reveal tooltip popup, disabled under reduced motion |
@@ -165,8 +165,8 @@ Counts: B=0, I=150, N=0, P=0, R=0
 
 | ID | Title | Full ms | Status | Implementation / blocker |
 | :--- | :--- | ---: | :--- | :--- |
-| **C01** | Constructivist -> Monolith Volt | 5000 | `I` | v4/V4Cinematics.kt drawConstructivistToVolt; commits at 52% |
-| **C02** | Monolith Volt -> Constructivist | 5000 | `I` | v4/V4Cinematics.kt drawVoltToConstructivist; commits at 45% |
+| **C01** | Constructivist -> Monolith Volt | 5000 | `I` | `v4/V4Cinematics.kt` `drawConstructivistToVolt`; commits at 52%; tap anywhere dismisses; zero HUD/timer overlay |
+| **C02** | Monolith Volt -> Constructivist | 5000 | `I` | `v4/V4Cinematics.kt` `drawVoltToConstructivist`; commits at 45%; tap anywhere dismisses; zero HUD/timer overlay |
 | **C03** | First Application Launch | 3200 | `I` | LaunchAssemblyOverlay horizon sweep + 00..100 calibration + zone lock |
 | **C04** | Cinematic Cantilever Slice Assembly | 2800 | `I` | CantileverSlice(assembly) inside LaunchAssemblyOverlay |
 | **C05** | Onboarding Completion | 2400 | `I` | V4EventCinematics ONBOARDING; trigger: first launch completion |

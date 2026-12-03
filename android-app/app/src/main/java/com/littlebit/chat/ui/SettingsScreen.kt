@@ -115,7 +115,15 @@ private fun queryRam(context: Context): RamInfo {
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
+fun SettingsScreen(
+    vm: ChatViewModel,
+    onBack: () -> Unit,
+    onOpenWorkspace: () -> Unit = {},
+    onOpenTools: () -> Unit = {},
+    onOpenModelHub: () -> Unit = {},
+    onOpenChatControls: () -> Unit = {},
+    onOpenChat: () -> Unit = onBack,
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -222,6 +230,31 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                             focusManager.clearFocus(force = true)
                             keyboardController?.hide()
                             page = target
+                        },
+                        onOpenWorkspace = {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            onOpenWorkspace()
+                        },
+                        onOpenTools = {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            onOpenTools()
+                        },
+                        onOpenModelHub = {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            onOpenModelHub()
+                        },
+                        onOpenChatControls = {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            onOpenChatControls()
+                        },
+                        onOpenChat = {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            onOpenChat()
                         },
                     )
                 }
@@ -733,13 +766,68 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
  * The settings landing view: five category cards and a working search, so a
  * setting is one tap away instead of buried at the bottom of a long scroll.
  */
+private data class HubLink(
+    val title: String,
+    val detail: String,
+    val keywords: String,
+    val onClick: () -> Unit,
+)
+
 @Composable
-private fun SettingsHub(onOpen: (String) -> Unit) {
+private fun SettingsHub(
+    onOpen: (String) -> Unit,
+    onOpenWorkspace: () -> Unit = {},
+    onOpenTools: () -> Unit = {},
+    onOpenModelHub: () -> Unit = {},
+    onOpenChatControls: () -> Unit = {},
+    onOpenChat: () -> Unit = {},
+) {
     var query by remember { mutableStateOf("") }
     val needle = query.trim()
     val shown = SettingsSearch.matching(needle)
     val palette = LocalV4Palette.current
     val focusManager = LocalFocusManager.current
+    val hubLinks = listOf(
+        HubLink(
+            "Workspace",
+            "Conversation archive, search, pin, rename & delete",
+            "workspace archive conversations history chats",
+            onOpenWorkspace,
+        ),
+        HubLink(
+            "Models",
+            "Model Hub: load, link & download GGUF / vision weights",
+            "models hub gguf vision download local switch",
+            onOpenModelHub,
+        ),
+        HubLink(
+            "Tools",
+            "Image Studio, Characters, Lorebooks, Inspector, Plugins & Cloud",
+            "tools studio image characters lorebooks inspector plugins cloud",
+            onOpenTools,
+        ),
+        HubLink(
+            "Chat & Advanced Settings",
+            "Fast mode, Reasoning budget, Author's note, Voice & Samplers",
+            "chat advanced settings author note voice tts sampler",
+            onOpenChatControls,
+        ),
+        HubLink(
+            "Chat",
+            "Return to full-screen conversation",
+            "chat conversation",
+            onOpenChat,
+        ),
+    )
+    val queryWords = needle.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val shownLinks = if (queryWords.isEmpty()) {
+        hubLinks
+    } else {
+        hubLinks.filter { link ->
+            val haystack = "${link.title} ${link.detail} ${link.keywords}"
+            queryWords.all { word -> haystack.contains(word, ignoreCase = true) }
+        }
+    }
     Column(
         Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -749,7 +837,7 @@ private fun SettingsHub(onOpen: (String) -> Unit) {
             onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth(),
             label = "Search settings",
-            placeholder = "Search theme, model, vulkan, kv, prompt…",
+            placeholder = "Search theme, model, workspace, tools, prompt…",
             singleLine = true,
             minHeight = 48.dp,
             imeAction = ImeAction.Search,
@@ -760,7 +848,7 @@ private fun SettingsHub(onOpen: (String) -> Unit) {
             semanticsLabel = "Search settings",
         )
         Spacer(Modifier.height(2.dp))
-        if (shown.isEmpty()) {
+        if (shown.isEmpty() && shownLinks.isEmpty()) {
             V4SettingGroup(title = "No matches") {
                 Text(
                     "No settings match \"$needle\".",
@@ -809,6 +897,19 @@ private fun SettingsHub(onOpen: (String) -> Unit) {
                     tint = palette.primary,
                     modifier = Modifier.size(18.dp),
                 )
+            }
+        }
+        if (shownLinks.isNotEmpty()) {
+            V4SettingGroup("Workspace, Tools & Models") {
+                shownLinks.forEachIndexed { idx, link ->
+                    if (idx > 0) V4Divider()
+                    V4SettingRow(
+                        title = link.title,
+                        detail = link.detail,
+                        onClick = link.onClick,
+                        control = { Text("→", style = V4Type.titleMd, color = palette.primary) },
+                    )
+                }
             }
         }
         Spacer(Modifier.height(4.dp))

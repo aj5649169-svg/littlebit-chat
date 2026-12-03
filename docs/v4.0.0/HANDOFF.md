@@ -476,3 +476,14 @@ for Realme P3 Ultra (RMX5030, Android 16).
 - Deductions disclosed honestly: no local Gradle/device environment (`adb devices` empty), so
   IME insets, launcher icon rendering, and on-device model streaming remain CI-only until tested
   on Realme P3 Ultra.
+
+---
+
+## Post-`9e48272` targeted UI corrections
+
+See [REVIEW_RESPONSE.md](./REVIEW_RESPONSE.md) ("Fifth remediation pass") for the removal of
+the phone `BottomNavigation` bar, relocation of Workspace / Tools / Models / Chat into bordered
+section boxes inside normal Settings (`V4AppearanceScreen` & `SettingsScreen`) accessed from the
+Chat header Settings gear, full-screen divider-free Chat styling, and removal of the visible
+`C01`/`C02` timer HUD overlay in `ThemeCinematicOverlay` while preserving animation and
+tap-anywhere dismissal. Physical device verification remains pending on Realme P3 Ultra.

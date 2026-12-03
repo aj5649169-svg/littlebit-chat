@@ -62,6 +62,7 @@ import kotlinx.coroutines.withContext
  * keyboard.
  */
 private enum class SettingsTab(val label: String) {
+    GENERAL("GENERAL"),
     THEME("THEME"),
     MOTION("MOTION"),
     READING("READING"),
@@ -76,6 +77,14 @@ fun V4AppearanceScreen(
     onOpenEngineSettings: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onExportChats: () -> String,
+    onOpenWorkspace: () -> Unit = {},
+    onOpenTools: () -> Unit = {},
+    onOpenModelHub: () -> Unit = {},
+    onOpenChat: () -> Unit = onBack,
+    onNewChat: () -> Unit = onBack,
+    onOpenChatControls: () -> Unit = {},
+    sessionCount: Int = 0,
+    activeModelSummary: String = "Load, link & download GGUF / vision weights",
 ) {
     val palette = LocalV4Palette.current
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -123,6 +132,7 @@ fun V4AppearanceScreen(
         V4ScreenHeader(
             title = "Settings",
             subtitle = when (tab) {
+                SettingsTab.GENERAL -> "workspace · tools · models · chat"
                 SettingsTab.THEME -> "edition · surfaces"
                 SettingsTab.MOTION -> "timing · haptics · cinematics"
                 SettingsTab.READING -> "type · overlays"
@@ -148,6 +158,17 @@ fun V4AppearanceScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             when (tab) {
+                SettingsTab.GENERAL -> GeneralTab(
+                    sessionCount = sessionCount,
+                    activeModelSummary = activeModelSummary,
+                    onOpenWorkspace = onOpenWorkspace,
+                    onOpenTools = onOpenTools,
+                    onOpenModelHub = onOpenModelHub,
+                    onOpenChat = onOpenChat,
+                    onNewChat = onNewChat,
+                    onOpenChatControls = onOpenChatControls,
+                    onOpenEngineSettings = onOpenEngineSettings,
+                )
                 SettingsTab.THEME -> ThemeTab(settings, onRequestTheme)
                 SettingsTab.MOTION -> MotionTab(settings)
                 SettingsTab.READING -> ReadingTab(settings)
@@ -178,6 +199,78 @@ fun V4AppearanceScreen(
                 settings.systemPrompt = text
                 promptOpen = false
             },
+        )
+    }
+}
+
+@Composable
+private fun GeneralTab(
+    sessionCount: Int,
+    activeModelSummary: String,
+    onOpenWorkspace: () -> Unit,
+    onOpenTools: () -> Unit,
+    onOpenModelHub: () -> Unit,
+    onOpenChat: () -> Unit,
+    onNewChat: () -> Unit,
+    onOpenChatControls: () -> Unit,
+    onOpenEngineSettings: () -> Unit,
+) {
+    val palette = LocalV4Palette.current
+    V4SettingGroup("Workspace, Tools & Models") {
+        V4SettingRow(
+            "Workspace",
+            if (sessionCount == 1) {
+                "1 saved conversation · archive, search, pin & rename"
+            } else {
+                "$sessionCount saved conversations · archive, search, pin & rename"
+            },
+            onClick = onOpenWorkspace,
+            control = { Text("→", style = V4Type.titleMd, color = palette.primary) },
+        )
+        V4Divider()
+        V4SettingRow(
+            "Models",
+            activeModelSummary,
+            onClick = onOpenModelHub,
+            control = { Text("→", style = V4Type.titleMd, color = palette.primary) },
+        )
+        V4Divider()
+        V4SettingRow(
+            "Tools",
+            "Image Studio, Characters, Lorebooks, Inspector, Plugins & Traces",
+            onClick = onOpenTools,
+            control = { Text("→", style = V4Type.titleMd, color = palette.primary) },
+        )
+        V4Divider()
+        V4SettingRow(
+            "Chat",
+            "Return to conversation or start a fresh thread",
+            onClick = onOpenChat,
+            control = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    V4Chip("NEW CHAT", selected = false, onClick = onNewChat)
+                    Text("→", style = V4Type.titleMd, color = palette.primary)
+                }
+            },
+        )
+    }
+
+    V4SettingGroup("Chat & Engine Settings") {
+        V4SettingRow(
+            "Chat & Advanced Settings",
+            "Fast mode, Reasoning budget, Author's note, Voice & Samplers",
+            onClick = onOpenChatControls,
+            control = { Text("→", style = V4Type.titleMd, color = palette.primary) },
+        )
+        V4Divider()
+        V4SettingRow(
+            "Engine & Global Settings",
+            "Searchable settings · Model & Engine, Prompt & Samplers, Storage, Privacy",
+            onClick = onOpenEngineSettings,
+            control = { Text("→", style = V4Type.titleMd, color = palette.primary) },
         )
     }
 }

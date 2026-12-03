@@ -612,7 +612,11 @@ fun V4Segmented(
                 ) {
                     Text(
                         text = option.uppercase(),
-                        style = V4Type.control.copy(fontSize = 10.sp),
+                        style = if (options.size >= 5) {
+                            V4Type.control.copy(fontSize = 9.sp, letterSpacing = 0.25.sp)
+                        } else {
+                            V4Type.control.copy(fontSize = 10.sp)
+                        },
                         color = if (active) p.primary else p.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -653,6 +657,7 @@ fun V4Field(
     minLines: Int = 1,
     maxLines: Int = Int.MAX_VALUE,
     boxed: Boolean = false,
+    showUnderline: Boolean = true,
     leadingIcon: ImageVector? = null,
     onClear: (() -> Unit)? = null,
     /** Accessibility name for the editable control itself, not a sibling label. */
@@ -765,12 +770,14 @@ fun V4Field(
                             }
                             innerTextField()
                         }
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(if (focused) 2.dp else 1.dp)
-                                .background(if (focused) p.primary else p.outlineVariant.copy(alpha = if (enabled) 0.6f else 0.25f)),
-                        )
+                        if (showUnderline) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(if (focused) 2.dp else 1.dp)
+                                    .background(if (focused) p.primary else p.outlineVariant.copy(alpha = if (enabled) 0.6f else 0.25f)),
+                            )
+                        }
                     }
                 }
             },

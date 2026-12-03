@@ -7,7 +7,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -48,7 +47,6 @@ import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Palette
 import com.littlebit.chat.ui.theme.V4Type
 import com.littlebit.chat.ui.v4.motion.rememberV4Haptics
-import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.sin
 
@@ -193,7 +191,6 @@ fun ThemeCinematicOverlay(
     val palette = LocalV4Palette.current
     val haptics = rememberV4Haptics()
     val progress = remember(request.id) { Animatable(0f) }
-    var shownSeconds by remember(request.id) { mutableStateOf(0f) }
 
     BackHandler(enabled = true) { controller.skip() }
 
@@ -218,14 +215,6 @@ fun ThemeCinematicOverlay(
         controller.complete(request)
     }
 
-    // A 10 Hz label tick: the HUD shows elapsed time without recomposing at 60 Hz.
-    LaunchedEffect(request.id) {
-        while (progress.value < 1f) {
-            shownSeconds = progress.value * request.durationMs / 1000f
-            delay(100)
-        }
-    }
-
     val from = if (request.fromDark) monolithPalette(palette) else constructivistPalette(palette)
     val to = if (request.targetDark) monolithPalette(palette) else constructivistPalette(palette)
 
@@ -245,27 +234,6 @@ fun ThemeCinematicOverlay(
             } else {
                 drawVoltToConstructivist(palette, from, to, request.origin, p)
             }
-        }
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 84.dp)
-                .background(palette.surfaceLowest)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = if (request.targetDark) "MONOLITH VOLT · DARK" else "CONSTRUCTIVIST · LIGHT",
-                style = V4Type.control.copy(fontSize = 10.sp, letterSpacing = 1.sp),
-                color = palette.primary,
-            )
-            Text(
-                text = "${if (request.targetDark) "C01" else "C02"} · " +
-                    "${"%.1f".format(shownSeconds)}s / ${"%.1f".format(request.durationMs / 1000f)}s",
-                style = V4Type.monoSm,
-                color = palette.onSurfaceVariant,
-            )
         }
     }
 }
