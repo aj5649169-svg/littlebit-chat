@@ -203,8 +203,10 @@ An authenticated push from the worktree was sent to `main` instead of the featur
 ### Verification for this pass
 
 - Detekt passed for `3d65c12` (run `47053643948`).
-- Android Lint for `3d65c12` was still running when this section was written; the
-  final state is in the completion report below.
+- Android Lint passed for `4daa64b` (run `47055850211`, both flavours, offline and
+  standard) after two source-level compile fixes were applied and re-run:
+  missing `ExperimentalLayoutApi` opt-ins in `V4ModelHubScreen` and
+  `V4InspectorScreen`, and `BackEventCompat.progress` in `V4Shell`.
 - Static audits: brace/paren balance, unused-import sweep, no remaining import of
   a deleted screen, and a declaration-level dependency scan before each delete.
 - No device or emulator exists, so no runtime, sensor, animation-timing or APK
