@@ -69,6 +69,12 @@ class OfflineTtsController(context: Context) {
     /** Bumped per speak/stop so callbacks from a replaced reply are ignored. */
     private var session = 0
 
+    /** The utterance the platform engine is currently speaking, if any. */
+    private var activeUtteranceId = ""
+
+    /** Bumped per submission so a paused clause gets a fresh utterance id. */
+    private var submission = 0L
+
     /** Message waiting for the engine to finish initialising. */
     private var pending: String? = null
 
@@ -371,6 +377,8 @@ class OfflineTtsController(context: Context) {
             queue = null
             pending = null
             _speakingId.value = null
+            // A rejected voice is terminal: the bar must not stay preparing.
+            _preparing.value = false
             return@onMain
         }
         runCatching { tts.setOnUtteranceProgressListener(listener) }
@@ -437,11 +445,14 @@ class OfflineTtsController(context: Context) {
         // that onRangeStart reports against.
         clauseLength = chunk.length
         _clauseProgress.value = 0f
+        submission += 1
+        val utterance = "s$current:clause:$index:$submission"
+        activeUtteranceId = utterance
         val result = tts.speak(
             chunk,
             TextToSpeech.QUEUE_FLUSH,
             Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f) },
-            "s$current:clause:$index",
+            utterance,
         )
         if (result != TextToSpeech.SUCCESS) {
             _needsInstall.value = true
@@ -456,15 +467,19 @@ class OfflineTtsController(context: Context) {
     private val listener = object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String?) = Unit
 
-        override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
-            if (utteranceId?.startsWith("s$session:") != true) return
+        override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) = onMain {
+            // The bundle can call this from a binder thread; Main ordering keeps the
+            // id check and the length read atomic with a replacement.
+            if (utteranceId == null || utteranceId != activeUtteranceId) return@onMain
             val length = clauseLength
             if (length > 0) _clauseProgress.value = (end.toFloat() / length).coerceIn(0f, 1f)
         }
 
         override fun onDone(utteranceId: String?) = onMain {
-            _clauseProgress.value = 0f
+            // Ownership first: a delayed completion for a replaced reply must not
+            // clear the active reply's fraction.
             if (utteranceId?.startsWith("s$session:") != true || _paused.value) return@onMain
+            _clauseProgress.value = 0f
             val tts = engine.get() ?: return@onMain
             val active = queue ?: return@onMain
             if (active.advance()) speakCurrent(tts, session) else finish()
@@ -547,6 +562,10 @@ class OfflineTtsController(context: Context) {
         pending = null
         _speakingId.value = null
         _paused.value = false
+        // Every terminal failure clears preparation, so no request can leave the
+        // playback bar preparing after a neural backend or the platform refused.
+        _preparing.value = false
+        activeUtteranceId = ""
         _message.value = text
         runCatching { engine.get()?.stop() }
         focus.abandon()

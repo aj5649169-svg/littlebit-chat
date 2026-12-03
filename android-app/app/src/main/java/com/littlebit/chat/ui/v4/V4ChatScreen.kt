@@ -157,8 +157,16 @@ fun V4ChatScreen(
     val onMic: () -> Unit = {
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-        if (vm.dictating) vm.stopDictation() else if (granted) vm.startDictation()
-        else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        if (vm.dictating) {
+            vm.stopDictation()
+        } else if (granted) {
+            // Permission granted outside the dialog (app settings) still retires a
+            // stale denial notice.
+            micDenied = false
+            vm.startDictation()
+        } else {
+            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
     // Slow-processing notice timer: elapsed time only, never used as progress.

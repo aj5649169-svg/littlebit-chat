@@ -152,3 +152,49 @@ re-checked against this head. Findings already fixed at `e919431` are listed und
 | Skip vendored skill-doc findings with reason | done | row above |
 | Compile and run tests | **CI** | pushed; the `static-analysis`/`qodana`/CodeQL and APK workflows run on GitHub |
 | Device verification | **not done** | no device on this host |
+
+## Third remediation pass — final head of this response
+
+Findings from the overflow review comments that were still valid at `4216a9f`.
+
+| Finding | Correction |
+| :--- | :--- |
+| `MotionPolicy`: haptics ignored the reduced-motion gate | `allowHaptics` now requires `!reduced`; a system animation scale of 0 also suppresses them |
+| `V4Motion`: inference start/stop replayed entrance animations | `v4StaggerEnter` keys its effect on `reduced` and `quality`, so a busy-state change no longer restarts the stagger |
+| `V4Markdown`: a table directly before a fence merged rows | the pending table is flushed before the fence branch opens the code block |
+| `V4Components`: header `animateContentSize` ignored reduced motion | the modifier is omitted when `motion.reduced`, so subtitle/compact changes are instant |
+| `V4ChatScreen`: read-aloud label came from a local click flag | the row receives the controller's `speakingId`; the label and action follow the actual utterance |
+| `V4ChatScreen`: stale microphone denial notice | the already-granted path clears `micDenied` before starting dictation |
+| `V4ChatControlsScreen`: microphone meter had no source | the meter renders `vm.asr.rms`, the platform recogniser's measured level; the idle rule is only the no-amplitude fallback |
+| `V4ChatControlsScreen`: KV-cache toggle overstated its behaviour | label and copy now describe restoring saved caches plus the explicit SAVE action |
+| `V4ModelHubScreen`: cancel message promised a kept `.part` | the message no longer claims what remains on disk |
+| `V4LorebookScreen`: reader moved even when the deletion was refused | the page clamp runs only when `saveLorebook` returns `true` |
+| `V4StudioScreen`: reveal never animated (`animateFloatAsState(1f)`) | an `Animatable` starts at 0 for each new image and animates to 1; reduced motion snaps |
+| `V4Shell`: header Back recorded the current screen as its own return route | every header Back uses `goBack()`, the same pop the system Back uses |
+| `V4Shell` / `V4Cinematics`: pending theme lost on recreation, and Skip committed twice | the pending target lives in a process-scoped holder that is applied once on restore; the keyframe commit is tracked so Skip cannot write the theme again |
+| `MainActivity`: cold-start mark replayed after recreation | `V4App(freshLaunch = …)` gates the launch mark on a genuinely new activity instance |
+| `V4Screens`: failed-share cleanup reported success unconditionally | the status distinguishes a removed file from one that could not be removed |
+| `ChatViewModel` / `OpenAiCloudClient`: auth classified by message text, 503 counted down as rate limiting | `CloudHttpException` carries the status code; classification uses it. `Retry-After` is honoured only for 429 |
+| `OfflineTtsController`: five minors | clause progress resets when a session is armed and only after the ownership check in `onDone`; `onRangeStart` is marshalled to Main and compared against the full active utterance id (fresh id per submission); every terminal failure clears `_preparing` |
+| `docs/DISCREPANCIES.md` rows 5 and 8: RMS described as absent | both rows now describe the platform RMS meter and its idle fallback |
+| `docs/TRACEABILITY.md` BK02 | marked `P` (tap/button turn only; drag scrubbing not wired) |
+| `docs/v4.0.0/HANDOFF.md` head line | labelled as a historical ledger with the recorded checkpoints |
+
+Still-valid findings deliberately not changed:
+
+| Finding | Reason |
+| :--- | :--- |
+| `V4EventCinematics` C11 bars animate without measured audio; C09 studio reveal not drawn in the event cinematic | the event cinematic is a stylised reticle overlay, not the RMS meter, and wiring live audio into it would change the approved C11 design. The real meter now shows measured RMS. Left for a design decision |
+| `V4Shell`: full navigation history rather than one return step | the shell keeps one return route by design; a stack is a navigation-model change, not a defect fix |
+| `V4ChatScreen:808` stagger on source badges | the effect is keyed on index and policy, so a streamed update does not restart an already-running badge animation |
+| `.agents/skills/**` findings (13) | vendored third-party skill prose; see the second-pass table |
+
+### Verification level for this pass
+
+- GitHub Actions only (AGENTS.md §3). `671f3c0` passed both APK flavours, Detekt, Android Lint,
+  Qodana, and all four CodeQL languages.
+- This pass adds one JVM case (`tableBeforeAFenceIsEmittedFirst`) and changes runtime state in
+  `OfflineTtsController`, so it is CI-gated like the previous commit.
+- Not device-verified: read-aloud behaviour, the studio reveal, theme recreation, and the
+  accessibility labels.
+- Dependabot alerts are disabled for this repository, so no advisory run applies.

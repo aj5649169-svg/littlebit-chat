@@ -1,7 +1,9 @@
 # LittleBit Chat v4.0.0 — implementation handoff
 
-Branch under work: `freebuff/e6bbc5cdad0415349f9a35ce-v4`, pushed to `v4-review` (PR #38, base `main`).
-Checkpoint of this session: `a4fdbf8` then `80ca0b5` (plus the batch recorded below).
+Branch under work: `v4-review` (PR #38, base `main`). This file is a historical ledger of
+the build sessions that produced v4.0.0, not a statement about the current head; the
+current review response lives in `REVIEW_RESPONSE.md`.
+Checkpoints recorded here: `a4fdbf8`, `80ca0b5`, `e919431`, `671f3c0`, `4216a9f`.
 Baseline: v3.2.0 presentation layer (Obsidian-Amber, rounded pills, amber splash).
 
 ## Task ledger
