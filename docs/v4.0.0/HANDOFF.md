@@ -457,3 +457,22 @@ why this handoff says "verified to CI level" and not "done".
 The score block under "Owner acceptance score (AGENTS.md §2)" earlier in this file and the
 "Open items" list belong to pass 2 and are superseded by this section; they are kept for
 the audit trail rather than rewritten.
+
+---
+
+## UI/UX remediation handoff (post-`db8e718` pass)
+
+See [REVIEW_RESPONSE.md](./REVIEW_RESPONSE.md) ("Fourth remediation pass") and
+[TRACEABILITY.md](./TRACEABILITY.md) for the exact per-area root causes, relocated Chat
+Settings / **Advanced Settings** controls, bounded APK/installed-size inventory (`100,564,007` B
+offline debug APK; `useLegacyPackaging = true`), and pending physical-device verification steps
+for Realme P3 Ultra (RMX5030, Android 16).
+
+### §2 acceptance ledger (this pass)
+
+- Code, unit-test, and documentation remediation complete for all 7 P0/P1 clusters across Kotlin,
+  XML drawables, and `llama_jni.cpp` while keeping offline flavor parity (`INTERNET`-free), stored
+  history/preferences, and `AGENTS.md` protected paths intact.
+- Deductions disclosed honestly: no local Gradle/device environment (`adb devices` empty), so
+  IME insets, launcher icon rendering, and on-device model streaming remain CI-only until tested
+  on Realme P3 Ultra.

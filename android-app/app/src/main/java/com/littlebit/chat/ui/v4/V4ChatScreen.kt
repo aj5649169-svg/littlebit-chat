@@ -24,27 +24,37 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -64,17 +74,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import com.littlebit.chat.data.ChatMessage
-import com.littlebit.chat.ui.ChatViewModel
-import com.littlebit.chat.ui.theme.LocalV4Palette
-import com.littlebit.chat.ui.theme.V4Type
-import com.littlebit.chat.ui.v4.motion.v4StaggerEnter
 import com.littlebit.chat.engine.ThermalGuard
+import com.littlebit.chat.engine.ThinkBlocks
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -98,6 +108,7 @@ import kotlinx.coroutines.flow.first
  * comes from the reply timing the engine reported, and a modal is never used
  * for a recoverable inference error.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun V4ChatScreen(
     vm: ChatViewModel,
@@ -108,6 +119,7 @@ fun V4ChatScreen(
     onOpenDiagnostics: () -> Unit,
     onOpenInspector: () -> Unit,
     onToggleTheme: (Offset) -> Unit,
+    bottomNavVisible: Boolean = true,
 ) {
     val palette = LocalV4Palette.current
     val context = LocalContext.current
@@ -117,6 +129,9 @@ fun V4ChatScreen(
     val sessionId = state.activeSessionId
     val listState = key(sessionId) { rememberLazyListState() }
     var positionedAtLatest by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var pendingSendScroll by remember { mutableStateOf(false) }
+    var modelControlOpen by rememberSaveable { mutableStateOf(false) }
+    val imeVisible = WindowInsets.isImeVisible
     val hasOlderMessages = vm.hasOlderMessages
     val scope = rememberCoroutineScope()
     // A53: the title stays, the subtitle goes once the transcript is scrolled, so
@@ -184,20 +199,34 @@ fun V4ChatScreen(
         }
     }
 
-    // Start at the newest message once the list exists, then follow updates
-    // only while the reader remains near the tail.
-    LaunchedEffect(sessionId, state.messages.size, state.stream.length, state.busy) {
+    // Start at the newest message once the list exists, scroll to newly accepted sends,
+    // and follow updates only while the reader remains near the tail.
+    LaunchedEffect(sessionId, state.messages.size, state.stream.length, state.busy, pendingSendScroll, imeVisible) {
         if (!positionedAtLatest && state.messages.isNotEmpty()) {
             snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
             val newestMessage = state.messages.lastIndex + if (hasOlderMessages) 1 else 0
             listState.scrollToItem(newestMessage)
             positionedAtLatest = true
-        } else if (positionedAtLatest) {
+        } else if (pendingSendScroll && state.messages.isNotEmpty()) {
+            snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
             val layout = listState.layoutInfo
-            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: return@LaunchedEffect
-            if (lastVisible >= layout.totalItemsCount - 2) {
-                val target = layout.totalItemsCount - 1
-                if (motion.reduced) listState.scrollToItem(target) else listState.animateScrollToItem(target)
+            val target = (layout.totalItemsCount - 1).coerceAtLeast(0)
+            if (motion.reduced) listState.scrollToItem(target) else listState.animateScrollToItem(target)
+            pendingSendScroll = false
+            positionedAtLatest = true
+        } else if (positionedAtLatest && !listState.isScrollInProgress) {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull() ?: return@LaunchedEffect
+            if (lastVisible.index >= layout.totalItemsCount - 2) {
+                val target = (layout.totalItemsCount - 1).coerceAtLeast(0)
+                val viewportH = (layout.viewportEndOffset - layout.viewportStartOffset).coerceAtLeast(0)
+                if (lastVisible.index == target && lastVisible.size > viewportH && viewportH > 0) {
+                    listState.scrollToItem(target, (lastVisible.size - viewportH).coerceAtLeast(0))
+                } else if (motion.reduced) {
+                    listState.scrollToItem(target)
+                } else {
+                    listState.animateScrollToItem(target)
+                }
             }
         }
     }
@@ -217,9 +246,16 @@ fun V4ChatScreen(
                     // A22: the edition badge flips to its other face when the
                     // session moves between the offline engine and the cloud path.
                     EditionBadge(standard = vm.cloudMode && !vm.isLoaded)
+                    // Preserved model-control chip icon -> quick model switch / Hub / Engine settings.
+                    V4IconButton(
+                        LbIcons.ModelControl,
+                        "Model controls",
+                        onClick = { modelControlOpen = true },
+                    )
+                    // Dedicated, clearly recognizable Settings gear -> opens Chat Settings (+ Advanced Settings).
                     V4IconButton(
                         LbIcons.Settings,
-                        "Chat controls",
+                        "Chat settings",
                         onClick = onOpenControls,
                     )
                     // A78: the theme control turns half a revolution as the
@@ -306,22 +342,33 @@ fun V4ChatScreen(
                                 onDelete = { vm.removeMessage(index) },
                             )
                         } else {
+                            val split = remember(message.visibleContent) {
+                                ThinkBlocks.split(message.visibleContent)
+                            }
+                            val copyable = split.answer.ifBlank { split.think.orEmpty() }
+                            val ownedThinkingSeconds = if (
+                                vm.lastThinkingOwner == (message.id to message.activeVariant)
+                            ) {
+                                vm.lastThinkingSeconds
+                            } else {
+                                null
+                            }
                             AssistantTurn(
                                 message = message,
                                 index = index,
                                 bodySize = bodySize,
                                 speaking = speakingId == message.id,
                                 isLast = index == state.messages.lastIndex,
-                                thinkingSeconds = vm.lastThinkingSeconds,
-                                onCopy = { clipboard.setText(AnnotatedString(message.visibleContent)) },
+                                thinkingSeconds = ownedThinkingSeconds,
+                                onCopy = { clipboard.setText(AnnotatedString(copyable)) },
                                 onRetry = { vm.regenerate(index) },
                                 onContinue = { vm.continueReply(index) },
                                 onDelete = { vm.removeMessage(index) },
                                 onEdit = {
                                     editingId = message.id
-                                    editDraft = message.visibleContent
+                                    editDraft = copyable.ifBlank { message.visibleContent }
                                 },
-                                onListen = { vm.speak(message.id, message.visibleContent) },
+                                onListen = { vm.speak(message.id, copyable) },
                                 onStopListen = { vm.stopSpeaking() },
                                 onVariant = { delta -> if (delta < 0) vm.prevVariant(index) else vm.nextVariant(index) },
                                 onOpenInspector = onOpenInspector,
@@ -492,6 +539,7 @@ fun V4ChatScreen(
             EngineLockSurface(
                 failure = engineLock,
                 canReload = vm.lastModelName != null,
+                bottomNavVisible = bottomNavVisible,
                 onRecover = {
                     vm.dismissEngineFailure()
                     if (vm.lastModelName != null) vm.reloadLastModel() else onOpenModelHub()
@@ -505,6 +553,8 @@ fun V4ChatScreen(
         } else {
             Composer(
                 vm = vm,
+                bottomNavVisible = bottomNavVisible,
+                onAcceptedSend = { pendingSendScroll = true },
                 onPickImage = {
                     imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
@@ -517,6 +567,16 @@ fun V4ChatScreen(
                 onOpenControls = onOpenControls,
             )
         }
+    }
+
+    if (modelControlOpen) {
+        ChatModelControlDialog(
+            vm = vm,
+            onDismiss = { modelControlOpen = false },
+            onOpenModelHub = { modelControlOpen = false; onOpenModelHub() },
+            onOpenControls = { modelControlOpen = false; onOpenControls() },
+            onOpenSettings = { modelControlOpen = false; onOpenSettings() },
+        )
     }
 
     editingId?.let { id ->
@@ -563,7 +623,7 @@ private fun UserTurn(
         Modifier
             .fillMaxWidth()
             .v4StaggerEnter(index.coerceAtMost(6))
-            .padding(top = 14.dp, bottom = 6.dp),
+            .padding(top = 8.dp, bottom = 4.dp),
         horizontalAlignment = Alignment.End,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -632,10 +692,11 @@ private fun AssistantTurn(
     onOpenInspector: () -> Unit,
 ) {
     val palette = LocalV4Palette.current
-    val clipboard = LocalClipboardManager.current
     var reasoningOpen by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    val split = remember(message.visibleContent) { ThinkBlocks.split(message.visibleContent) }
+    val hasReasoning = !split.think.isNullOrBlank()
     // A35: the policy is captured during composition. A CompositionLocal may not
     // be read from a remember factory or from the LaunchedEffect coroutine.
     val motion = LocalV4Motion.current
@@ -672,7 +733,7 @@ private fun AssistantTurn(
         Modifier
             .fillMaxWidth()
             .v4StaggerEnter(index.coerceAtMost(6))
-            .padding(top = 12.dp, bottom = 14.dp),
+            .padding(top = 8.dp, bottom = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -717,7 +778,6 @@ private fun AssistantTurn(
                                 menu = false
                                 onCopy()
                                 copied = true
-                                clipboard.setText(AnnotatedString(message.visibleContent))
                             },
                         ),
                         V4GridAction("Edit", onClick = { menu = false; onEdit() }),
@@ -740,7 +800,12 @@ private fun AssistantTurn(
             }
         }
 
-        if (isLast && thinkingSeconds != null && thinkingSeconds > 0) {
+        if (hasReasoning) {
+            val label = if (thinkingSeconds != null && thinkingSeconds > 0.0) {
+                "REASONING · ${String.format("%.1f", thinkingSeconds)}s"
+            } else {
+                "REASONING"
+            }
             Spacer(Modifier.height(4.dp))
             Row(
                 Modifier
@@ -750,7 +815,7 @@ private fun AssistantTurn(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "REASONING · ${String.format("%.1f", thinkingSeconds)}s",
+                    label,
                     style = V4Type.control.copy(fontSize = 9.sp),
                     color = palette.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
@@ -764,11 +829,13 @@ private fun AssistantTurn(
             }
             if (reasoningOpen) {
                 Text(
-                    "The model evaluated this prompt for ${String.format("%.1f", thinkingSeconds)}s before the first token. " +
-                        "Raw reasoning text is only available when the model template emits it.",
+                    split.think.orEmpty(),
                     style = V4Type.monoSm,
                     color = palette.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.surfaceLow, RoundedCornerShape(3.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                 )
             }
         }
@@ -791,14 +858,22 @@ private fun AssistantTurn(
                     }
                 },
         )
-        Spacer(Modifier.height(8.dp))
-        V4Markdown(message.visibleContent, bodySize = bodySize)
+        Spacer(Modifier.height(6.dp))
+        if (split.answer.isNotEmpty()) {
+            V4Markdown(split.answer, bodySize = bodySize)
+        } else if (hasReasoning) {
+            Text(
+                "Reasoning captured above; no final answer text emitted.",
+                style = V4Type.bodySm,
+                color = palette.onSurfaceVariant,
+            )
+        }
         if (message.cutOff) {
             Spacer(Modifier.height(4.dp))
             Text("REPLY CUT OFF", style = V4Type.monoSm, color = v4StatusInk(V4Tone.WARNING))
         }
         if (message.sources.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 // A50: a reply's sources arrive one after another instead of as a
                 // block, so each badge reads as a separate citation.
@@ -814,7 +889,7 @@ private fun AssistantTurn(
                 }
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         V4Divider()
     }
 }
@@ -829,28 +904,34 @@ private fun StreamingTurn(
 ) {
     val palette = LocalV4Palette.current
     val motion = LocalV4Motion.current
-    // A36: every appended chunk steps the body in from 0.82 alpha. The value is
-    // read inside graphicsLayer, so the reveal costs the draw phase only.
-    val reveal = remember { Animatable(1f) }
-    var revealedLength by remember { mutableIntStateOf(text.length) }
-    LaunchedEffect(text.length) {
-        if (text.length > revealedLength && !motion.reduced) {
-            reveal.snapTo(0.82f)
-            reveal.animateTo(1f, tween(motion.duration(100), easing = V4Ease.Struct))
+    val split = remember(text) { ThinkBlocks.split(text, streaming = true) }
+    val hasReasoning = !split.think.isNullOrBlank()
+    var reasoningExpanded by remember { mutableStateOf(false) }
+    // One-shot entrance only: never flash whole-message alpha on every token delta.
+    val reveal = remember { Animatable(if (motion.reduced) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        if (motion.reduced) {
+            reveal.snapTo(1f)
+        } else {
+            reveal.animateTo(1f, tween(motion.duration(140), easing = V4Ease.Struct))
         }
-        revealedLength = text.length
     }
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(top = 12.dp, bottom = 10.dp),
+            .graphicsLayer { alpha = reveal.value }
+            .padding(top = 8.dp, bottom = 8.dp),
     ) {
         // A59: the first token replaces the processing block and ignites this rule.
         Box(Modifier.fillMaxWidth().height(2.dp).v4RuleDraw().background(palette.primary))
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (cancelling) "CANCELLING" else "STREAMING",
+                when {
+                    cancelling -> "CANCELLING"
+                    split.answer.isEmpty() && hasReasoning -> "REASONING"
+                    else -> "STREAMING"
+                },
                 style = V4Type.control.copy(fontSize = 9.sp, letterSpacing = 1.sp),
                 color = if (cancelling) v4StatusInk(V4Tone.WARNING) else palette.primary,
             )
@@ -859,11 +940,47 @@ private fun StreamingTurn(
             Spacer(Modifier.weight(1f))
             Text("${elapsedSeconds}s", style = V4Type.monoSm.copy(fontSize = 9.sp), color = palette.onSurfaceVariant)
         }
-        Spacer(Modifier.height(8.dp))
-        Box(Modifier.graphicsLayer { alpha = reveal.value }) {
-            V4Markdown(text, bodySize = bodySize)
+        if (hasReasoning) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { reasoningExpanded = !reasoningExpanded }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "REASONING CHANNEL",
+                    style = V4Type.control.copy(fontSize = 9.sp),
+                    color = palette.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    if (reasoningExpanded || split.answer.isEmpty()) LbIcons.ChevronDown else LbIcons.ChevronRight,
+                    contentDescription = if (reasoningExpanded) "Collapse live reasoning" else "Expand live reasoning",
+                    tint = palette.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            if (reasoningExpanded || split.answer.isEmpty()) {
+                Text(
+                    text = split.think.orEmpty(),
+                    style = V4Type.monoSm,
+                    color = palette.onSurfaceVariant,
+                    maxLines = if (reasoningExpanded) Int.MAX_VALUE else 6,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.surfaceLow, RoundedCornerShape(3.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
         }
-        Spacer(Modifier.height(12.dp))
+        if (split.answer.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            V4Markdown(split.answer, bodySize = bodySize)
+        }
+        Spacer(Modifier.height(8.dp))
         V4ProgressTrack(fraction = null, active = !cancelling)
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -922,6 +1039,8 @@ private fun ProcessingTurn(
 @Composable
 private fun Composer(
     vm: ChatViewModel,
+    bottomNavVisible: Boolean,
+    onAcceptedSend: () -> Unit,
     onPickImage: () -> Unit,
     onPickDocument: () -> Unit,
     onMic: () -> Unit,
@@ -933,19 +1052,40 @@ private fun Composer(
 ) {
     val palette = LocalV4Palette.current
     val motion = LocalV4Motion.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val state by vm.uiState.collectAsState()
     var toolsOpen by remember { mutableStateOf(false) }
     // A33: the send glyph recoils once when the message is committed.
     val sendScope = rememberCoroutineScope()
     val sendScale = remember { Animatable(1f) }
+    val bottomInsets = if (bottomNavVisible) {
+        WindowInsets.ime.only(WindowInsetsSides.Bottom)
+    } else {
+        WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)
+    }
+
+    fun submitMessage() {
+        if (state.busy) return
+        if (vm.send()) {
+            if (!motion.reduced) {
+                sendScope.launch {
+                    sendScale.snapTo(0.82f)
+                    sendScale.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 700f))
+                }
+            }
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            onAcceptedSend()
+        }
+    }
 
     Column(
         Modifier
             .fillMaxWidth()
             .background(palette.background)
-            .imePadding()
-            .navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .windowInsetsPadding(bottomInsets),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         V4StructuralRule()
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -1041,6 +1181,7 @@ private fun Composer(
                         // Drafting is independent of the engine: an idle unload must not
                         // lock the field the next question is typed into.
                         enabled = true,
+                        keyboardActions = KeyboardActions(onSend = { submitMessage() }),
                     )
                 }
                 V4IconButton(
@@ -1064,15 +1205,7 @@ private fun Composer(
                         V4IconButton(
                             LbIcons.Send,
                             "Send message",
-                            onClick = {
-                                if (!motion.reduced) {
-                                    sendScope.launch {
-                                        sendScale.snapTo(0.82f)
-                                        sendScale.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 700f))
-                                    }
-                                }
-                                vm.send()
-                            },
+                            onClick = ::submitMessage,
                             // Attachment-only turns and a draft carried across a model
                             // reload are valid; the view model validates, not the button.
                             selected = canDispatch,
@@ -1190,7 +1323,7 @@ private fun ComposerToolsSheet(
             }
             Spacer(Modifier.height(8.dp))
             V4Button(
-                "ALL CHAT CONTROLS →",
+                "CHAT & ADVANCED SETTINGS →",
                 onClick = onOpenControls,
                 variant = V4ButtonVariant.GHOST,
                 compact = true,
@@ -1331,17 +1464,22 @@ private fun UnloadNotice(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
 private fun EngineLockSurface(
     failure: String,
     canReload: Boolean,
+    bottomNavVisible: Boolean = true,
     onRecover: () -> Unit,
     onModelHub: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalV4Palette.current
+    val bottomInsets = if (bottomNavVisible) {
+        WindowInsets.ime.only(WindowInsetsSides.Bottom)
+    } else {
+        WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)
+    }
     Column(
         Modifier
             .fillMaxWidth()
             .background(palette.surfaceLow)
-            .imePadding()
-            .navigationBarsPadding(),
+            .windowInsetsPadding(bottomInsets),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         V4StructuralRule()
@@ -1396,11 +1534,12 @@ private fun EmptyConversation(
     Column(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 24.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         CantileverSlice(size = 44.dp)
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
         Text("NEW WORKSPACE", style = V4Type.displayLgMobile, color = palette.onSurface)
         Text(
             "Local GGUF · no telemetry · your drafts stay on this device",
@@ -1419,7 +1558,7 @@ private fun EmptyConversation(
                 animationSpec = tween(if (localMotion.reduced) 0 else 180),
                 label = "no-model-drop",
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -1438,7 +1577,7 @@ private fun EmptyConversation(
                 V4Button("OPEN MODEL HUB", onOpenModelHub, variant = V4ButtonVariant.GHOST, compact = true)
             }
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(14.dp))
         V4SectionRule("Suggested prompts")
         prompts.forEachIndexed { index, prompt ->
             Row(
@@ -1446,7 +1585,7 @@ private fun EmptyConversation(
                     .fillMaxWidth()
                     .v4StaggerEnter(index)
                     .clickable { onPrompt(prompt) }
-                    .padding(vertical = 14.dp),
+                    .padding(vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(prompt, style = V4Type.bodyMd, color = palette.onSurface, modifier = Modifier.weight(1f))
@@ -1454,7 +1593,7 @@ private fun EmptyConversation(
             }
             V4Divider()
         }
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(14.dp))
         V4Button(
             "MODEL HUB →",
             onOpenModelHub,
@@ -1531,10 +1670,10 @@ private fun EditionBadge(standard: Boolean) {
         turn.snapTo(-1f)
         turn.animateTo(0f, tween(180, easing = V4Ease.Arch))
     }
-    Box(Modifier.padding(horizontal = 4.dp)) {
+    Box(Modifier.padding(horizontal = 2.dp)) {
         Text(
             if (face) "STANDARD" else "OFFLINE",
-            style = V4Type.control.copy(fontSize = 9.sp, letterSpacing = 1.sp),
+            style = V4Type.control.copy(fontSize = 9.sp, letterSpacing = 0.8.sp),
             color = if (face) palette.onSurfaceVariant else palette.primary,
             modifier = Modifier
                 .graphicsLayer {
@@ -1542,8 +1681,121 @@ private fun EditionBadge(standard: Boolean) {
                     cameraDistance = 12f * density
                 }
                 .border(1.dp, palette.outlineVariant, RoundedCornerShape(4.dp))
-                .padding(horizontal = 6.dp, vertical = 3.dp),
+                .padding(horizontal = 5.dp, vertical = 3.dp),
         )
+    }
+}
+
+@Composable
+private fun ChatModelControlDialog(
+    vm: ChatViewModel,
+    onDismiss: () -> Unit,
+    onOpenModelHub: () -> Unit,
+    onOpenControls: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val palette = LocalV4Palette.current
+    val linked = vm.linkedModels
+    val currentModel = vm.modelName?.let(::modelLabel)
+        ?: vm.lastModelName?.let { "${modelLabel(it)} (unloaded)" }
+        ?: "No model loaded"
+    Dialog(onDismissRequest = onDismiss) {
+        V4SheetSurface {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("MODEL CONTROL", style = V4Type.titleSm, color = palette.onSurface, modifier = Modifier.weight(1f))
+                V4IconButton(LbIcons.Close, "Close model control", onDismiss, iconSize = 16.dp)
+            }
+            Spacer(Modifier.height(6.dp))
+            V4SettingGroup(title = "Active engine") {
+                Text(currentModel, style = V4Type.bodyMd, color = palette.onSurface)
+                Text(
+                    when {
+                        vm.isLoaded -> "${vm.activeBackendLabel} · context ${vm.used} / ${vm.capacity}"
+                        vm.cloudMode && vm.cloudSupported -> "Standard Cloud routing · ${vm.settings.cloudModel.ifBlank { "select model" }}"
+                        vm.lastModelName != null -> "Idle unloaded · tap Reload or switch weights"
+                        else -> "Import or select a GGUF model to begin"
+                    },
+                    style = V4Type.monoSm,
+                    color = palette.onSurfaceVariant,
+                )
+                if (!vm.isLoaded && vm.lastModelName != null) {
+                    Spacer(Modifier.height(6.dp))
+                    V4Button(
+                        "RELOAD LAST MODEL",
+                        onClick = {
+                            onDismiss()
+                            vm.reloadLastModel()
+                        },
+                        variant = V4ButtonVariant.PRIMARY,
+                        compact = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            if (linked.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                V4SettingGroup(title = "Quick switch") {
+                    Column(Modifier.fillMaxWidth()) {
+                        linked.take(5).forEach { (path, name) ->
+                            val active = path == vm.activeModelPath
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !active && !vm.busy) {
+                                        onDismiss()
+                                        runCatching { vm.loadModelFromUri(Uri.parse(path)) }
+                                    }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(6.dp)
+                                        .background(if (active) palette.primary else palette.outline),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    name,
+                                    style = V4Type.bodySm,
+                                    color = if (active) palette.primary else palette.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (active) {
+                                    Text("ACTIVE", style = V4Type.control.copy(fontSize = 9.sp), color = palette.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            V4Button(
+                "OPEN MODEL HUB →",
+                onClick = onOpenModelHub,
+                variant = V4ButtonVariant.OUTLINE,
+                compact = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                V4Button(
+                    "CHAT SETTINGS",
+                    onClick = onOpenControls,
+                    variant = V4ButtonVariant.GHOST,
+                    compact = true,
+                    modifier = Modifier.weight(1f),
+                )
+                V4Button(
+                    "APP SETTINGS",
+                    onClick = onOpenSettings,
+                    variant = V4ButtonVariant.GHOST,
+                    compact = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
     }
 }
 

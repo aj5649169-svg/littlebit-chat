@@ -3,11 +3,24 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Warm luminous amber Obsidian-Amber launcher mark. -->
+    <!-- Approved v4 Cantilever Slice identity scaled into the 66dp adaptive safe zone [21..87]. -->
     <path
-        android:fillColor="#F59E0B"
-        android:pathData="M54,30c-13.25,0 -24,8.95 -24,20c0,6.23 3.42,11.79 8.76,15.41l-2.26,8.59l9.93,-5.12c2.4,0.72 4.96,1.12 7.57,1.12c13.25,0 24,-8.95 24,-20s-10.75,-20 -24,-20z" />
+        android:pathData="M54.0,25.4 a28.6,28.6 0 1,0 0,57.2 a28.6,28.6 0 1,0 0,-57.2"
+        android:strokeWidth="3.3"
+        android:strokeColor="#F4F4F0"
+        android:strokeLineCap="butt" />
     <path
-        android:fillColor="#111216"
-        android:pathData="M57.5,42l-9,12h6l-2.5,10l9,-12h-6z" />
+        android:pathData="M82.6,54.0 A28.6,28.6 0 0,1 54.0,82.6"
+        android:strokeWidth="5.5"
+        android:strokeColor="#F4F4F0"
+        android:strokeLineCap="butt" />
+    <path
+        android:fillColor="#F4F4F0"
+        android:pathData="M39.7,35.3L48.5,35.3L48.5,61.7L54.6,61.7L47.85,71.6L39.7,71.6Z" />
+    <path
+        android:fillColor="#F4F4F0"
+        android:pathData="M59.5,61.7L69.4,61.7L69.4,71.6L52.43,71.6Z" />
+    <path
+        android:fillColor="#D9FF00"
+        android:pathData="M63.9,33.1L49.6,52.9L58.95,52.9L45.2,74.9L62.8,55.1L53.45,55.1Z" />
 </vector>

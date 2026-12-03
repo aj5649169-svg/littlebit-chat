@@ -33,7 +33,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,7 +55,6 @@ import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Type
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
 import com.littlebit.chat.ui.v4.motion.V4Ease
-import com.littlebit.chat.ui.v4.motion.v4StaggerEnter
 import java.io.File
 import kotlinx.coroutines.launch
 
@@ -77,7 +75,6 @@ fun V4WorkspaceScreen(
     onOpenSettings: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenTools: () -> Unit,
-    onOpenIcons: () -> Unit,
 ) {
     val palette = LocalV4Palette.current
     val context = LocalContext.current
@@ -791,38 +788,6 @@ fun V4CloudScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         )
                     }
                     V4Toggle(checked = vm.cloudMode, onCheckedChange = { vm.updateCloudMode(it) })
-                }
-            }
-        }
-    }
-}
-
-/** IC01: the icon showcase, mapped to the same catalogue the app uses. */
-@Composable
-fun V4IconsScreen(onBack: () -> Unit) {
-    val palette = LocalV4Palette.current
-    Column(Modifier.fillMaxSize().background(palette.background).statusBarsPadding()) {
-        V4ScreenHeader(
-            title = "Icon library",
-            subtitle = "${LbIcons.catalogue.size} architectural vectors",
-            onBack = onBack,
-        )
-        LazyColumn(
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(LbIcons.catalogue) { (name, vector) ->
-                Column {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(vector, contentDescription = name, tint = palette.primary, modifier = Modifier.size(24.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Text(name, style = V4Type.monoMd, color = palette.onSurface, modifier = Modifier.weight(1f))
-                        Text("24 × 24", style = V4Type.monoSm.copy(fontSize = 9.sp), color = palette.onSurfaceVariant)
-                    }
-                    V4Divider()
                 }
             }
         }

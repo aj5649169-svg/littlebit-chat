@@ -1244,10 +1244,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun reloadLastModel() {
-        val path = settings.lastModelPath ?: return
-        if (path.startsWith("content://")) { loadModelFromUri(Uri.parse(path)); return }
+        startReloadLastModel()
+    }
+
+    private fun startReloadLastModel(): Boolean {
+        val path = settings.lastModelPath ?: return false
+        if (path.startsWith("content://")) { loadModelFromUri(Uri.parse(path)); return true }
         val file = File(path)
-        if (file.isFile) loadLocalModel(file) else chatError = "Previously loaded model is missing: $path"
+        return if (file.isFile) {
+            loadLocalModel(file)
+            true
+        } else {
+            chatError = "Previously loaded model is missing: $path"
+            false
+        }
     }
 
     fun dismissChatError() {
@@ -2516,22 +2526,31 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun send() {
+    /**
+     * Submit the current composer draft. Returns `true` only when the send (or
+     * reload-and-replay) transaction is accepted so callers only dismiss the
+     * keyboard on an accepted dispatch.
+     */
+    fun send(): Boolean {
         val decision = SendGuard.decide(sendSnapshot())
         Diagnostics.record("chat", "SEND_TAP", "gate=${decision.gate}")
         // A remembered model is reloaded first and then replays the draft; it
         // must not read as "no model loaded".
         if (decision.gate == SendGuard.Gate.RELOAD) {
-            sendAfterLoad = currentSession?.id to input
-            reloadLastModel()
-            return
+            val savedSessionId = currentSession?.id
+            val savedInput = input
+            if (startReloadLastModel()) {
+                sendAfterLoad = savedSessionId to savedInput
+                return true
+            }
+            return false
         }
         if (decision.gate == SendGuard.Gate.READY) {
-            sendFrom(null)
-            return
+            return sendFrom(null)
         }
         // EMPTY is the only intentional no-op: the composer has nothing to send.
         decision.message?.let { failSend("Send gate", it) }
+        return false
     }
 
     /**
@@ -3868,19 +3887,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val output = StringBuilder(seedText)
-        // Callback-local thinking timers: the native callback must not read or
-        // write Compose state. Only the coalesced result is posted to Main.
-        var localThinkingStart = 0L
-        var localThinkingSeconds: Double? = null
-        if (output.isNotEmpty()) {
-            val initNow = android.os.SystemClock.elapsedRealtime()
-            if (output.indexOf(ThinkBlocks.SHORT_OPEN) >= 0 || output.indexOf("<thinking>") >= 0) {
-                localThinkingStart = initNow
-                ui { thinkingStartMs = initNow }
-                if (output.indexOf(ThinkBlocks.SHORT_CLOSE) >= 0 || output.indexOf("</thinking>") >= 0) {
-                    localThinkingSeconds = 0.1
-                    ui { lastThinkingSeconds = 0.1 }
-                }
+        // Callback-local reasoning clock: native callbacks must not read or write
+        // Compose state, and empty `<think>\n\n</think>` delimiters never emit a
+        // fake `0.1s` timer.
+        val reasoningTracker = com.littlebit.chat.engine.ReasoningTracker().apply {
+            if (output.isNotEmpty()) {
+                seed(output.toString(), android.os.SystemClock.elapsedRealtime())
+                if (thinkingStartedMs > 0L) ui { thinkingStartMs = thinkingStartedMs }
+                completedSeconds?.let { elapsed -> ui { lastThinkingSeconds = elapsed } }
             }
         }
         val maxDelimLen = maxOf(
@@ -3888,6 +3902,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             ThinkBlocks.SHORT_CLOSE.length,
             "<thinking>".length,
             "</thinking>".length,
+            "<|channel>".length,
+            "<channel|>".length,
         )
         var nextSave = android.os.SystemClock.elapsedRealtime() + 2000L
         var saveJob: Job? = null
@@ -3899,24 +3915,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val scanStart = (output.length - maxDelimLen).coerceAtLeast(0)
             output.append(piece)
             val now = android.os.SystemClock.elapsedRealtime()
-            if (localThinkingSeconds == null) {
-                if (localThinkingStart == 0L && (
-                        output.indexOf(ThinkBlocks.SHORT_OPEN, scanStart) >= 0 ||
-                            output.indexOf("<thinking>", scanStart) >= 0
-                        )
-                ) {
-                    localThinkingStart = now
-                    ui { thinkingStartMs = now }
-                }
-                if (localThinkingStart > 0L && (
-                        output.indexOf(ThinkBlocks.SHORT_CLOSE, scanStart) >= 0 ||
-                            output.indexOf("</thinking>", scanStart) >= 0
-                        )
-                ) {
-                    localThinkingSeconds = ((now - localThinkingStart).coerceAtLeast(100L)) / 1000.0
-                    val elapsed = localThinkingSeconds
-                    ui { lastThinkingSeconds = elapsed }
-                }
+            val prevStarted = reasoningTracker.thinkingStartedMs
+            val completed = reasoningTracker.onAccumulated(output, scanStart, now)
+            if (prevStarted == 0L && reasoningTracker.thinkingStartedMs > 0L) {
+                val started = reasoningTracker.thinkingStartedMs
+                ui { thinkingStartMs = started }
+            }
+            if (completed != null) {
+                ui { lastThinkingSeconds = completed }
             }
             // At most one Compose update per 32 ms window; the final text is
             // flushed immediately after the native call returns.
@@ -4070,12 +4076,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         )
         if (engine.isLoaded) updateMetrics()
         val finalText = output.toString()
+        val finalThinkingSeconds = reasoningTracker.finalizeAt(finalText, nativeReturnedAt)
         coalescer.reset(finalText)
         publishStream(finalText)
         val resident = residentBytes()
         uiNow {
             lastTokens = result.tokens
             lastTps = result.tokensPerSec
+            lastThinkingSeconds = finalThinkingSeconds
             val sameSession = currentSession?.id == targetSessionId
             val resolvedReplaced = if (sameSession && targetMessageId != null) {
                 currentMessages.firstOrNull { it.id == targetMessageId }
@@ -4105,7 +4113,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             if (message.content.isNotBlank() && stillOwned && currentSession?.id == targetSessionId) {
                 if (targetMessageId == null) {
                     currentMessages.add(message)
-                    if (localThinkingSeconds != null) {
+                    if (finalThinkingSeconds != null) {
                         lastThinkingOwner = message.id to 0
                     }
                 } else {
@@ -4121,7 +4129,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 searchQuery = message.searchQuery,
                                 timing = timing,
                             )
-                            if (localThinkingSeconds != null) {
+                            if (finalThinkingSeconds != null) {
                                 lastThinkingOwner = targetMessageId to previous.activeVariant
                             }
                         } else {
@@ -4147,7 +4155,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 searchQuery = message.searchQuery,
                                 timing = timing,
                             )
-                            if (localThinkingSeconds != null) {
+                            if (finalThinkingSeconds != null) {
                                 lastThinkingOwner = targetMessageId to swiped.activeVariant
                             }
                         }
@@ -5296,6 +5304,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         regeneratingMessageId = targetMessageId
         isGenerating = true
         streamActive = true
+        thinkingStartMs = 0L
+        lastThinkingSeconds = null
+        lastThinkingOwner = null
         coalescer.reset()
         publishStream("")
         isPrefilling = false
@@ -5304,15 +5315,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         cloudJob = viewModelScope.launch {
             val thinking = StringBuilder()
             val answer = StringBuilder()
+            var cloudThinkingStart = 0L
+            var cloudThinkingSeconds: Double? = null
             val backend = "Cloud · ${preset.label}"
             fun render(): String = buildString {
-                if (thinking.isNotEmpty()) append(ThinkBlocks.SHORT_OPEN).append(thinking).append(ThinkBlocks.SHORT_CLOSE)
+                if (thinking.any { !it.isWhitespace() }) {
+                    append(ThinkBlocks.SHORT_OPEN).append(thinking).append(ThinkBlocks.SHORT_CLOSE)
+                }
                 append(answer)
             }.also(::publishStream)
             fun commitCloudReply(replyText: String, cutOff: Boolean) {
                 if (replyText.isBlank() || currentSession?.id != targetSessionId) return
+                val hasReasoning = cloudThinkingSeconds != null && ThinkBlocks.hasMeaningfulReasoning(replyText)
                 if (targetMessageId == null) {
-                    currentMessages.add(ChatMessage("assistant", replyText, cutOff = cutOff, backend = backend))
+                    val committed = ChatMessage("assistant", replyText, cutOff = cutOff, backend = backend)
+                    currentMessages.add(committed)
+                    if (hasReasoning) lastThinkingOwner = committed.id to 0
                 } else {
                     val resolvedIdx = currentMessages.indexOfFirst { it.id == targetMessageId }
                     if (resolvedIdx < 0) return
@@ -5325,6 +5343,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         previous.swipeTo(replyText, now = System.currentTimeMillis())
                     }
                     currentMessages[resolvedIdx] = swiped.copy(cutOff = cutOff, backend = backend)
+                    if (hasReasoning) lastThinkingOwner = targetMessageId to swiped.activeVariant
                 }
             }
             try {
@@ -5356,25 +5375,50 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) {
                     cloudClient.stream(request) { chunk ->
                         if (stopRequested) throw CancellationException("Stopped")
-                        if (chunk.reasoning.isNotEmpty()) thinking.append(chunk.reasoning)
-                        if (chunk.content.isNotEmpty()) answer.append(chunk.content)
                         val now = android.os.SystemClock.elapsedRealtime()
+                        if (chunk.reasoning.isNotEmpty()) {
+                            thinking.append(chunk.reasoning)
+                            if (cloudThinkingStart == 0L && chunk.reasoning.any { !it.isWhitespace() }) {
+                                cloudThinkingStart = now
+                                ui { thinkingStartMs = now }
+                            }
+                        }
+                        if (chunk.content.isNotEmpty()) {
+                            if (cloudThinkingStart > 0L && cloudThinkingSeconds == null && chunk.content.any { !it.isWhitespace() }) {
+                                cloudThinkingSeconds = ((now - cloudThinkingStart).coerceAtLeast(100L)) / 1000.0
+                                val elapsed = cloudThinkingSeconds
+                                ui { lastThinkingSeconds = elapsed }
+                            }
+                            answer.append(chunk.content)
+                        }
                         if (now >= nextUpdate) {
                             render()
                             nextUpdate = now + 32L
                         }
                     }
                 }
+                if (cloudThinkingStart > 0L && cloudThinkingSeconds == null && thinking.any { !it.isWhitespace() }) {
+                    cloudThinkingSeconds = ((android.os.SystemClock.elapsedRealtime() - cloudThinkingStart).coerceAtLeast(100L)) / 1000.0
+                    lastThinkingSeconds = cloudThinkingSeconds
+                }
                 val completed = render()
                 commitCloudReply(completed, cutOff = false)
                 publishStream("")
                 syncActiveToStore()
             } catch (expected: CancellationException) {
+                if (cloudThinkingStart > 0L && cloudThinkingSeconds == null && thinking.any { !it.isWhitespace() }) {
+                    cloudThinkingSeconds = ((android.os.SystemClock.elapsedRealtime() - cloudThinkingStart).coerceAtLeast(100L)) / 1000.0
+                    lastThinkingSeconds = cloudThinkingSeconds
+                }
                 // A stop mid-stream still commits what arrived, so the reply is kept.
                 commitCloudReply(render(), cutOff = true)
                 publishStream("")
                 syncActiveToStore()
             } catch (e: Exception) {
+                if (cloudThinkingStart > 0L && cloudThinkingSeconds == null && thinking.any { !it.isWhitespace() }) {
+                    cloudThinkingSeconds = ((android.os.SystemClock.elapsedRealtime() - cloudThinkingStart).coerceAtLeast(100L)) / 1000.0
+                    lastThinkingSeconds = cloudThinkingSeconds
+                }
                 val partial = render()
                 commitCloudReply(partial, cutOff = true)
                 publishStream("")

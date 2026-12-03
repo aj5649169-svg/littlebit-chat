@@ -144,7 +144,8 @@ fun V4AppearanceScreen(
                 .verticalScroll(rememberScrollState())
                 .imePadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             when (tab) {
                 SettingsTab.THEME -> ThemeTab(settings, onRequestTheme)
@@ -184,88 +185,89 @@ fun V4AppearanceScreen(
 @Composable
 private fun ThemeTab(settings: SettingsStore, onRequestTheme: (Boolean, Offset) -> Unit) {
     val palette = LocalV4Palette.current
-    V4SectionRule("Edition")
-    Text(
-        if (palette.isDark) "MONOLITH VOLT" else "CONSTRUCTIVIST GRID",
-        style = V4Type.headlineMd,
-        color = palette.onSurface,
-    )
-    Text(
-        if (palette.isDark) {
-            "Matte obsidian, acid volt instrumentation, hairline structure."
-        } else {
-            "Drafting steel, technical ink, signal crimson structure."
-        },
-        style = V4Type.bodySm,
-        color = palette.onSurfaceVariant,
-    )
-    Spacer(Modifier.height(14.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        V4Button(
-            "CONSTRUCTIVIST",
-            onClick = { onRequestTheme(false, Offset.Zero) },
-            variant = if (!palette.isDark) V4ButtonVariant.PRIMARY else V4ButtonVariant.OUTLINE,
-            compact = true,
-            modifier = Modifier.weight(1f),
+    V4SettingGroup("Edition") {
+        Text(
+            if (palette.isDark) "MONOLITH VOLT" else "CONSTRUCTIVIST GRID",
+            style = V4Type.headlineMd,
+            color = palette.onSurface,
         )
-        V4Button(
-            "MONOLITH VOLT",
-            onClick = { onRequestTheme(true, Offset.Zero) },
-            variant = if (palette.isDark) V4ButtonVariant.PRIMARY else V4ButtonVariant.OUTLINE,
-            compact = true,
-            modifier = Modifier.weight(1f),
+        Text(
+            if (palette.isDark) {
+                "Matte obsidian, acid volt instrumentation, hairline structure."
+            } else {
+                "Drafting steel, technical ink, signal crimson structure."
+            },
+            style = V4Type.bodySm,
+            color = palette.onSurfaceVariant,
         )
-    }
-    Spacer(Modifier.height(8.dp))
-    Text(
-        "C01 / C02 · 5.0 s touch-origin reconstruction — skippable, never delays engine work.",
-        style = V4Type.monoSm.copy(fontSize = 9.sp),
-        color = palette.onSurfaceVariant,
-    )
-    V4Divider()
-    V4SettingRow(
-        "Follow system",
-        "Use the device light/dark setting instead of a fixed edition",
-        control = {
-            V4Toggle(
-                checked = settings.theme == "System",
-                onCheckedChange = { follow ->
-                    settings.theme = when {
-                        follow -> "System"
-                        palette.isDark -> "Dark"
-                        else -> "Light"
-                    }
-                },
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            V4Button(
+                "CONSTRUCTIVIST",
+                onClick = { onRequestTheme(false, Offset.Zero) },
+                variant = if (!palette.isDark) V4ButtonVariant.PRIMARY else V4ButtonVariant.OUTLINE,
+                compact = true,
+                modifier = Modifier.weight(1f),
             )
-        },
-    )
-    V4Divider()
-    V4SettingRow(
-        "AMOLED pure black",
-        "Monolith Volt surfaces step to #000000; hairlines keep the perimeter",
-        control = {
-            V4Toggle(
-                checked = settings.theme == "AMOLED Pure Black",
-                onCheckedChange = { enabled ->
-                    settings.theme = if (enabled) "AMOLED Pure Black" else "Dark"
-                },
+            V4Button(
+                "MONOLITH VOLT",
+                onClick = { onRequestTheme(true, Offset.Zero) },
+                variant = if (palette.isDark) V4ButtonVariant.PRIMARY else V4ButtonVariant.OUTLINE,
+                compact = true,
+                modifier = Modifier.weight(1f),
             )
-        },
-    )
-    V4Divider()
-    Spacer(Modifier.height(12.dp))
-    V4SectionRule("Surface ladder")
-    Row(Modifier.fillMaxWidth().height(48.dp)) {
-        for (color in listOf(palette.surfaceLowest, palette.surfaceLow, palette.background, palette.surfaceHigh)) {
-            Box(Modifier.weight(1f).height(48.dp).background(color))
         }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "C01 / C02 · 5.0 s touch-origin reconstruction — tap anywhere to dismiss, never delays engine work.",
+            style = V4Type.monoSm.copy(fontSize = 9.sp),
+            color = palette.onSurfaceVariant,
+        )
+        V4Divider()
+        V4SettingRow(
+            "Follow system",
+            "Use the device light/dark setting instead of a fixed edition",
+            control = {
+                V4Toggle(
+                    checked = settings.theme == "System",
+                    onCheckedChange = { follow ->
+                        settings.theme = when {
+                            follow -> "System"
+                            palette.isDark -> "Dark"
+                            else -> "Light"
+                        }
+                    },
+                )
+            },
+        )
+        V4Divider()
+        V4SettingRow(
+            "AMOLED pure black",
+            "Monolith Volt surfaces step to #000000; hairlines keep the perimeter",
+            control = {
+                V4Toggle(
+                    checked = settings.theme == "AMOLED Pure Black",
+                    onCheckedChange = { enabled ->
+                        settings.theme = if (enabled) "AMOLED Pure Black" else "Dark"
+                    },
+                )
+            },
+        )
     }
-    Text(
-        "lowest · low · canvas · high — hierarchy without outlines",
-        style = V4Type.monoSm.copy(fontSize = 9.sp),
-        color = palette.onSurfaceVariant,
-        modifier = Modifier.padding(top = 6.dp),
-    )
+
+    V4SettingGroup("Surface ladder") {
+        Row(Modifier.fillMaxWidth().height(48.dp)) {
+            for (color in listOf(palette.surfaceLowest, palette.surfaceLow, palette.background, palette.surfaceHigh)) {
+                Box(Modifier.weight(1f).height(48.dp).background(color))
+            }
+        }
+        Text(
+            "lowest · low · canvas · high",
+            style = V4Type.monoSm.copy(fontSize = 9.sp),
+            color = palette.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
 }
 
 @Composable
@@ -276,178 +278,182 @@ private fun MotionTab(settings: SettingsStore) {
     val preview = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
 
-    V4SectionRule("Microinteraction quality")
-    V4Segmented(
-        options = MotionQuality.entries.map { it.label },
-        selectedIndex = MotionQuality.byLabel(settings.v4MotionQuality).ordinal,
-        onSelect = { index -> settings.v4MotionQuality = MotionQuality.entries[index].label },
-    )
-    Spacer(Modifier.height(8.dp))
-    Text(
-        "Effective: ${if (motion.reduced) "REDUCED (instant state changes)" else "scale ${motion.microScale}"} · " +
-            "OS animations ${if (motion.systemAnimationsDisabled) "off" else "on"} · " +
-            "device pressure ${if (motion.heavyLoad) "high" else "nominal"}",
-        style = V4Type.monoSm.copy(fontSize = 10.sp),
-        color = palette.onSurfaceVariant,
-    )
-    Spacer(Modifier.height(10.dp))
-    // A129: the sample block demonstrates the selected timing only. Motion is
-    // never used as a progress indicator for work.
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(34.dp)
-            .background(palette.surfaceLow)
-            .padding(4.dp),
-    ) {
-        Box(
-            Modifier
-                .width(44.dp)
-                .height(26.dp)
-                .graphicsLayer { translationX = preview.value * (size.width - 44.dp.toPx()) }
-                .background(palette.primary),
+    V4SettingGroup("Microinteraction quality") {
+        V4Segmented(
+            options = MotionQuality.entries.map { it.label },
+            selectedIndex = if (settings.reduceMotion) MotionQuality.REDUCED.ordinal else MotionQuality.byLabel(settings.v4MotionQuality).ordinal,
+            onSelect = { index ->
+                val chosen = MotionQuality.entries[index]
+                settings.v4MotionQuality = chosen.label
+                settings.reduceMotion = chosen == MotionQuality.REDUCED
+            },
         )
-    }
-    Spacer(Modifier.height(8.dp))
-    V4Button(
-        "RUN TIMING SAMPLE",
-        onClick = {
-            scope.launch {
-                val duration = motion.duration(320)
-                if (duration == 0) {
-                    preview.snapTo(if (preview.value > 0.5f) 0f else 1f)
-                } else {
-                    preview.animateTo(if (preview.value > 0.5f) 0f else 1f, tween(duration, easing = V4Ease.Struct))
-                }
-            }
-        },
-        variant = V4ButtonVariant.OUTLINE,
-        compact = true,
-    )
-    V4Divider()
-
-    V4SectionRule("Cinematics")
-    V4Segmented(
-        options = CinematicMode.entries.map { it.label },
-        selectedIndex = CinematicMode.byLabel(settings.v4Cinematics).ordinal,
-        onSelect = { index -> settings.v4Cinematics = CinematicMode.entries[index].label },
-    )
-    Text(
-        "Full, shortened or off. Cinematics own their own clock and can always be skipped; inference and downloads never wait for them.",
-        style = V4Type.monoSm.copy(fontSize = 9.sp),
-        color = palette.onSurfaceVariant,
-        modifier = Modifier.padding(top = 6.dp),
-    )
-    V4Divider()
-
-    V4SectionRule("Touch & devices")
-    V4SettingRow(
-        "Haptics",
-        "Threshold ticks only · follows the system setting",
-        control = { V4Toggle(checked = settings.haptics, onCheckedChange = { settings.haptics = it }) },
-    )
-    V4Divider()
-    V4SettingRow(
-        "Sensor parallax",
-        "Opt-in ±3dp cover tilt; disabled during inference and power saving",
-        control = { V4Toggle(checked = settings.v4SensorMotion, onCheckedChange = { settings.v4SensorMotion = it }) },
-    )
-    V4Divider()
-    V4Expander(
-        title = "Motion reference",
-        subtitle = "What each level changes",
-        expanded = referenceOpen,
-        onToggle = { referenceOpen = !referenceOpen },
-    ) {
+        Spacer(Modifier.height(6.dp))
         Text(
-            "FULL · all geometry and material cues.\nBALANCED · geometry only, no secondary pulses.\nMINIMAL · state changes with short fades.\nRESERVED · R01/R02 remain unimplemented and unreachable.",
-            style = V4Type.monoSm,
+            "Effective: ${if (motion.reduced) "REDUCED (instant state changes)" else "scale ${motion.microScale}"} · " +
+                "OS animations ${if (motion.systemAnimationsDisabled) "off" else "on"} · " +
+                "device pressure ${if (motion.heavyLoad) "high" else "nominal"}",
+            style = V4Type.monoSm.copy(fontSize = 10.sp),
             color = palette.onSurfaceVariant,
         )
+        Spacer(Modifier.height(6.dp))
+        // A129: the sample block demonstrates the selected timing only. Motion is
+        // never used as a progress indicator for work.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .background(palette.surfaceLowest)
+                .padding(4.dp),
+        ) {
+            Box(
+                Modifier
+                    .width(44.dp)
+                    .height(26.dp)
+                    .graphicsLayer { translationX = preview.value * (size.width - 44.dp.toPx()) }
+                    .background(palette.primary),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        V4Button(
+            "RUN TIMING SAMPLE",
+            onClick = {
+                scope.launch {
+                    val duration = motion.duration(320)
+                    if (duration == 0) {
+                        preview.snapTo(if (preview.value > 0.5f) 0f else 1f)
+                    } else {
+                        preview.animateTo(if (preview.value > 0.5f) 0f else 1f, tween(duration, easing = V4Ease.Struct))
+                    }
+                }
+            },
+            variant = V4ButtonVariant.OUTLINE,
+            compact = true,
+        )
+    }
+
+    V4SettingGroup("Cinematics") {
+        V4Segmented(
+            options = CinematicMode.entries.map { it.label },
+            selectedIndex = CinematicMode.byLabel(settings.v4Cinematics).ordinal,
+            onSelect = { index -> settings.v4Cinematics = CinematicMode.entries[index].label },
+        )
+        Text(
+            "Full, shortened or off. Tap anywhere to dismiss active cinematics; inference and downloads never wait for them.",
+            style = V4Type.monoSm.copy(fontSize = 9.sp),
+            color = palette.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+
+    V4SettingGroup("Touch & devices") {
+        V4SettingRow(
+            "Haptics",
+            "Threshold ticks only · follows the system setting",
+            control = { V4Toggle(checked = settings.haptics, onCheckedChange = { settings.haptics = it }) },
+        )
+        V4Divider()
+        V4SettingRow(
+            "Sensor parallax",
+            "Opt-in ±3dp cover tilt; disabled during inference and power saving",
+            control = { V4Toggle(checked = settings.v4SensorMotion, onCheckedChange = { settings.v4SensorMotion = it }) },
+        )
+        V4Divider()
+        V4Expander(
+            title = "Motion reference",
+            subtitle = "What each level changes",
+            expanded = referenceOpen,
+            onToggle = { referenceOpen = !referenceOpen },
+        ) {
+            Text(
+                "FULL · all geometry and material cues.\nBALANCED · geometry only, no secondary pulses.\nMINIMAL · state changes with short fades.\nRESERVED · R01/R02 remain unimplemented and unreachable.",
+                style = V4Type.monoSm,
+                color = palette.onSurfaceVariant,
+            )
+        }
     }
     Text(
         "Visual animation is independent of loading, evaluation and inference. No animation advances a progress value.",
         style = V4Type.monoSm.copy(fontSize = 9.sp),
         color = palette.onSurfaceVariant,
-        modifier = Modifier.padding(top = 10.dp),
     )
 }
 
 @Composable
 private fun ReadingTab(settings: SettingsStore) {
     val palette = LocalV4Palette.current
-    V4SectionRule("Message text")
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 6.dp)) {
-        Text("Size", style = V4Type.bodyMd, color = palette.onSurface, modifier = Modifier.weight(1f))
-        V4IconButton(
-            LbIcons.Back,
-            "Smaller text",
-            onClick = { settings.font = (settings.font - 1).coerceIn(11, 26) },
-            iconSize = 16.dp,
-        )
-        Text(
-            "${settings.font} pt",
-            style = V4Type.monoMd,
-            color = palette.onSurface,
-            modifier = Modifier.padding(horizontal = 10.dp),
-        )
-        V4IconButton(
-            LbIcons.ChevronRight,
-            "Larger text",
-            onClick = { settings.font = (settings.font + 1).coerceIn(11, 26) },
-            iconSize = 16.dp,
-        )
-    }
-    Text(
-        "Space Grotesk body, Syne headings, JetBrains Mono telemetry. The system font scale still applies on top.",
-        style = V4Type.bodySm,
-        color = palette.onSurfaceVariant,
-    )
-    V4Divider()
-    V4SettingRow(
-        "Context meter",
-        "Thin usage rule under the composer",
-        control = { V4Toggle(checked = settings.showContextBar, onCheckedChange = { settings.showContextBar = it }) },
-    )
-    V4Divider()
-
-    V4SectionRule("Performance caption")
-    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        for (option in listOf("Off", "Minimal", "Detailed")) {
-            V4Chip(
-                option,
-                selected = settings.captionMode.equals(option, true),
-                onClick = { settings.captionMode = option },
-                modifier = Modifier.weight(1f),
+    V4SettingGroup("Message text") {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+            Text("Size", style = V4Type.bodyMd, color = palette.onSurface, modifier = Modifier.weight(1f))
+            V4IconButton(
+                LbIcons.Back,
+                "Smaller text",
+                onClick = { settings.font = (settings.font - 1).coerceIn(11, 26) },
+                iconSize = 16.dp,
+            )
+            Text(
+                "${settings.font} pt",
+                style = V4Type.monoMd,
+                color = palette.onSurface,
+                modifier = Modifier.padding(horizontal = 10.dp),
+            )
+            V4IconButton(
+                LbIcons.ChevronRight,
+                "Larger text",
+                onClick = { settings.font = (settings.font + 1).coerceIn(11, 26) },
+                iconSize = 16.dp,
             )
         }
+        Text(
+            "Space Grotesk body, Syne headings, JetBrains Mono telemetry. The system font scale still applies on top.",
+            style = V4Type.bodySm,
+            color = palette.onSurfaceVariant,
+        )
+        V4Divider()
+        V4SettingRow(
+            "Context meter",
+            "Thin usage rule under the composer",
+            control = { V4Toggle(checked = settings.showContextBar, onCheckedChange = { settings.showContextBar = it }) },
+        )
     }
-    Text(
-        "Applies to the telemetry caption after a completed reply. It is derived from measured timing only.",
-        style = V4Type.monoSm.copy(fontSize = 9.sp),
-        color = palette.onSurfaceVariant,
-        modifier = Modifier.padding(top = 6.dp),
-    )
-    V4Divider()
 
-    V4SectionRule("Workspace")
-    V4SettingRow(
-        "Keep screen awake",
-        "Only while a reply is streaming",
-        control = { V4Toggle(checked = settings.keepAwake, onCheckedChange = { settings.keepAwake = it }) },
-    )
-    V4Divider()
-    V4SettingRow(
-        "Background unload",
-        settings.unloadPolicy,
-        onClick = {
-            val options = com.littlebit.chat.ui.BackgroundUnloadPolicy.APPEARANCE_OPTIONS
-            val next = options[(options.indexOf(settings.unloadPolicy) + 1).mod(options.size)]
-            settings.unloadPolicy = next
-        },
-        control = { Text("CYCLE →", style = V4Type.control.copy(fontSize = 9.sp), color = palette.primary) },
-    )
-    V4Divider()
+    V4SettingGroup("Performance caption") {
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            for (option in listOf("Off", "Minimal", "Detailed")) {
+                V4Chip(
+                    option,
+                    selected = settings.captionMode.equals(option, true),
+                    onClick = { settings.captionMode = option },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        Text(
+            "Applies to the telemetry caption after a completed reply. It is derived from measured timing only.",
+            style = V4Type.monoSm.copy(fontSize = 9.sp),
+            color = palette.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+
+    V4SettingGroup("Workspace") {
+        V4SettingRow(
+            "Keep screen awake",
+            "Only while a reply is streaming",
+            control = { V4Toggle(checked = settings.keepAwake, onCheckedChange = { settings.keepAwake = it }) },
+        )
+        V4Divider()
+        V4SettingRow(
+            "Background unload",
+            settings.unloadPolicy,
+            onClick = {
+                val options = com.littlebit.chat.ui.BackgroundUnloadPolicy.APPEARANCE_OPTIONS
+                val next = options[(options.indexOf(settings.unloadPolicy) + 1).mod(options.size)]
+                settings.unloadPolicy = next
+            },
+            control = { Text("CYCLE →", style = V4Type.control.copy(fontSize = 9.sp), color = palette.primary) },
+        )
+    }
 }
 
 private enum class BackupStage { IDLE, WRITING, DONE, FAILED }
@@ -465,69 +471,70 @@ private fun DataTab(
     val palette = LocalV4Palette.current
     // A126: the backup row reports the owner's real stage and payload size
     // instead of a synthetic percentage.
-    V4SectionRule("Prompt")
-    V4SettingRow(
-        "System prompt",
-        "${settings.systemPrompt.length} characters · ${settings.persona}",
-        onClick = onEditPrompt,
-        control = { Text("EDIT →", style = V4Type.control.copy(fontSize = 9.sp), color = palette.primary) },
-    )
-    V4Divider()
-    V4SettingRow(
-        "Author note",
-        if (settings.authorNote.isBlank()) "Empty · depth ${settings.authorNoteDepth}" else "${settings.authorNote.length} characters · depth ${settings.authorNoteDepth}",
-        control = { Text("IN PROMPT INSPECTOR", style = V4Type.control.copy(fontSize = 8.sp), color = palette.onSurfaceVariant) },
-    )
-    V4Divider()
+    V4SettingGroup("Prompt") {
+        V4SettingRow(
+            "System prompt",
+            "${settings.systemPrompt.length} characters · ${settings.persona}",
+            onClick = onEditPrompt,
+            control = { Text("EDIT →", style = V4Type.control.copy(fontSize = 9.sp), color = palette.primary) },
+        )
+        V4Divider()
+        V4SettingRow(
+            "Author note",
+            if (settings.authorNote.isBlank()) "Empty · depth ${settings.authorNoteDepth}" else "${settings.authorNote.length} characters · depth ${settings.authorNoteDepth}",
+            control = { Text("IN CHAT SETTINGS", style = V4Type.control.copy(fontSize = 8.sp), color = palette.onSurfaceVariant) },
+        )
+    }
 
-    V4SectionRule("Engine")
-    V4SettingRow(
-        "Engine settings",
-        "Vulkan offload, GPU layers, chat template and stop strings",
-        onClick = onOpenEngineSettings,
-        control = { Text("→", style = V4Type.titleMd, color = palette.primary) },
-    )
-    V4Divider()
-    V4SettingRow(
-        "Thinking budget",
-        settings.thinkingBudget,
-        control = { Text("ENGINE →", style = V4Type.control.copy(fontSize = 9.sp), color = palette.primary) },
-    )
-    V4Divider()
+    V4SettingGroup("Engine") {
+        V4SettingRow(
+            "Engine settings",
+            "Model & Engine, Prompt & Samplers, Storage, Privacy & Search",
+            onClick = onOpenEngineSettings,
+            control = { Text("→", style = V4Type.titleMd, color = palette.primary) },
+        )
+        V4Divider()
+        V4SettingRow(
+            "Thinking budget",
+            settings.thinkingBudget,
+            onClick = onOpenEngineSettings,
+            control = { Text("ENGINE →", style = V4Type.control.copy(fontSize = 9.sp), color = palette.primary) },
+        )
+    }
 
-    V4SectionRule("Backup")
-    V4SettingRow(
-        "Export chat backup",
-        when (exportStage) {
-            BackupStage.IDLE -> "Every stored conversation as JSON · streamed to the document you pick"
-            BackupStage.WRITING -> "WRITING · the export is being produced off the main thread"
-            BackupStage.DONE -> "EXPORTED · $exportDetail"
-            BackupStage.FAILED -> "FAILED · $exportDetail"
-        },
-        onClick = if (exportStage == BackupStage.WRITING) null else onExport,
-        control = {
-            Text(
-                when (exportStage) {
-                    BackupStage.WRITING -> "…"
-                    BackupStage.DONE -> "AGAIN →"
-                    else -> "EXPORT →"
-                },
-                style = V4Type.control.copy(fontSize = 9.sp),
-                color = if (exportStage == BackupStage.FAILED) palette.error else palette.primary,
-            )
-        },
-    )
-    V4Divider()
+    V4SettingGroup("Backup") {
+        V4SettingRow(
+            "Export chat backup",
+            when (exportStage) {
+                BackupStage.IDLE -> "Every stored conversation as JSON · streamed to the document you pick"
+                BackupStage.WRITING -> "WRITING · the export is being produced off the main thread"
+                BackupStage.DONE -> "EXPORTED · $exportDetail"
+                BackupStage.FAILED -> "FAILED · $exportDetail"
+            },
+            onClick = if (exportStage == BackupStage.WRITING) null else onExport,
+            control = {
+                Text(
+                    when (exportStage) {
+                        BackupStage.WRITING -> "…"
+                        BackupStage.DONE -> "AGAIN →"
+                        else -> "EXPORT →"
+                    },
+                    style = V4Type.control.copy(fontSize = 9.sp),
+                    color = if (exportStage == BackupStage.FAILED) palette.error else palette.primary,
+                )
+            },
+        )
+    }
 
-    V4SectionRule("Traces")
-    V4SettingRow(
-        "Diagnostics",
-        "Redacted in-memory trace · export after a successful write",
-        onClick = onOpenDiagnostics,
-        control = { Text("OPEN →", style = V4Type.control.copy(fontSize = 9.sp), color = palette.primary) },
-    )
-    V4Divider()
-    Spacer(Modifier.height(16.dp))
+    V4SettingGroup("Traces") {
+        V4SettingRow(
+            "Diagnostics",
+            "Redacted in-memory trace · export after a successful write",
+            onClick = onOpenDiagnostics,
+            control = { Text("OPEN →", style = V4Type.control.copy(fontSize = 9.sp), color = palette.primary) },
+        )
+    }
+    Spacer(Modifier.height(6.dp))
     Text(
         "LITTLEBIT CHAT v${com.littlebit.chat.BuildConfig.VERSION_NAME} · ${com.littlebit.chat.BuildConfig.FLAVOR.uppercase()} EDITION",
         style = V4Type.control.copy(fontSize = 9.sp),
@@ -564,6 +571,7 @@ private fun SystemPromptEditor(initial: String, onDismiss: () -> Unit, onSave: (
                         modifier = Modifier.fillMaxWidth(),
                         minHeight = 240.dp,
                         singleLine = false,
+                        boxed = true,
                         placeholder = "Instructions applied before every conversation…",
                     )
                 }

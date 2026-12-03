@@ -19,13 +19,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -93,7 +96,6 @@ enum class V4Route {
     ASSISTANTS,
     INSPECTOR,
     PLUGINS,
-    ICONS,
 }
 
 private data class NavTab(val route: V4Route, val label: String, val icon: ImageVector)
@@ -106,6 +108,7 @@ private val tabs = listOf(
     NavTab(V4Route.SETTINGS, "SETTINGS", LbIcons.Settings),
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
     val palette = LocalV4Palette.current
@@ -128,15 +131,17 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
     var drawerMounted by remember { mutableStateOf(false) }
     // A cold start may show the launch mark once. Recreating the activity (a
     // rotation) must not replay it, even though the saved flag is still false.
-    var launchVisible by remember { mutableStateOf(freshLaunch && !settings.v4Launched) }
+    var launchVisible by rememberSaveable { mutableStateOf(freshLaunch && !settings.v4Launched) }
     var cinematicEvent by remember { mutableStateOf<V4CineEvent?>(null) }
-    var workspaceSeen by remember { mutableStateOf(false) }
-    var inspectorSeen by remember { mutableStateOf(false) }
-    var loreSeen by remember { mutableStateOf(false) }
-    var visionSeen by remember { mutableStateOf(false) }
-    var lastBackend by remember { mutableStateOf("") }
-    var lastTheme by remember { mutableStateOf(settings.theme) }
-    var lastAccent by remember { mutableStateOf(settings.accent) }
+    var workspaceSeen by rememberSaveable { mutableStateOf(false) }
+    var inspectorSeen by rememberSaveable { mutableStateOf(false) }
+    var loreSeen by rememberSaveable { mutableStateOf(false) }
+    var visionSeen by rememberSaveable { mutableStateOf(false) }
+    var lastBackend by rememberSaveable { mutableStateOf("") }
+    var lastTheme by rememberSaveable { mutableStateOf(settings.theme) }
+    var lastAccent by rememberSaveable { mutableStateOf(settings.accent) }
+    val imeVisible = WindowInsets.isImeVisible
+    val showBottomNav = !wideLayout && !imeVisible
     var backProgress by remember { mutableFloatStateOf(0f) }
     val cinematic = rememberCinematicThemeController()
     val drawerOffset = remember { Animatable(1f) }
@@ -195,16 +200,6 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
             settings.v4FirstModelSeen = true
             cinematicEvent = V4CineEvent.MODEL_ACTIVATION
         }
-    }
-    // Only a generation that actually streamed and then stopped counts; loading
-    // history never fires it.
-    var wasStreaming by remember { mutableStateOf(false) }
-    LaunchedEffect(vm.streamActive) {
-        if (wasStreaming && !vm.streamActive && !settings.v4FirstResponseSeen) {
-            settings.v4FirstResponseSeen = true
-            cinematicEvent = V4CineEvent.FIRST_RESPONSE
-        }
-        wasStreaming = vm.streamActive
     }
     // C08: the downloader reported COMPLETE. The control shows the confirmed
     // transfer state; no hash verification is implied because none is performed.
@@ -276,12 +271,16 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
         lastBackend = label
     }
 
+    BackHandler(enabled = launchVisible) {
+        launchVisible = false
+        settings.v4Launched = true
+    }
     BackHandler(enabled = cinematicEvent != null) { cinematicEvent = null }
     BackHandler(enabled = drawerOpen) { drawerOpen = false }
     // A13: predictive back drives a bounded page push behind the gesture. The
     // gesture only navigates when the system completes it; a cancelled gesture
     // restores the exact route state.
-    PredictiveBackHandler(enabled = cinematicEvent == null && !drawerOpen && route != V4Route.CHAT) { progress ->
+    PredictiveBackHandler(enabled = !launchVisible && cinematicEvent == null && !drawerOpen && route != V4Route.CHAT) { progress ->
         var completed = false
         try {
             progress.collect { backProgress = it.progress }
@@ -365,6 +364,7 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
                         onOpenDiagnostics = { go(V4Route.DIAGNOSTICS) },
                         onOpenInspector = { go(V4Route.INSPECTOR) },
                         onToggleTheme = { origin -> requestTheme(settings, motion, cinematic, palette.isDark, origin) },
+                        bottomNavVisible = showBottomNav,
                     )
                     V4Route.CHAT_CONTROLS -> V4ChatControlsScreen(
                         vm = vm,
@@ -372,6 +372,7 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
                         onOpenDiagnostics = { go(V4Route.DIAGNOSTICS) },
                         onOpenInspector = { go(V4Route.INSPECTOR) },
                         onOpenModelHub = { go(V4Route.MODEL_HUB) },
+                        onOpenEngineSettings = { go(V4Route.ENGINE_SETTINGS) },
                     )
                     V4Route.WORKSPACE -> V4WorkspaceScreen(
                         vm = vm,
@@ -382,7 +383,6 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
                         onOpenSettings = { go(V4Route.SETTINGS) },
                         onOpenDiagnostics = { go(V4Route.DIAGNOSTICS) },
                         onOpenTools = { go(V4Route.TOOLS) },
-                        onOpenIcons = { go(V4Route.ICONS) },
                     )
                     V4Route.CLOUD -> V4CloudScreen(vm, onBack = { goBack() })
                     V4Route.SETTINGS -> V4AppearanceScreen(
@@ -400,7 +400,6 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
                         onBack = { goBack() },
                         onExported = { cinematicEvent = V4CineEvent.DIAGNOSTICS_SEAL },
                     )
-                    V4Route.ICONS -> V4IconsScreen(onBack = { goBack() })
                     V4Route.LOREBOOKS -> V4LorebookScreen(vm, onBack = { goBack() })
                     V4Route.TOOLS -> ToolsHub(
                         vm = vm,
@@ -408,7 +407,6 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
                         onOpenLorebooks = { go(V4Route.LOREBOOKS) },
                         onOpenCharacters = { go(V4Route.ASSISTANTS) },
                         onOpenPlugins = { go(V4Route.PLUGINS) },
-                        onOpenIcons = { go(V4Route.ICONS) },
                         onOpenStudio = { go(V4Route.STUDIO) },
                         onOpenDiagnostics = { go(V4Route.DIAGNOSTICS) },
                         onOpenCloud = { go(V4Route.CLOUD) },
@@ -434,7 +432,7 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
             }
             }
 
-            if (!wideLayout) {
+            if (showBottomNav) {
                 BottomNavigation(
                     current = route,
                     onSelect = { go(it) },
@@ -484,12 +482,10 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
         }
 
         if (launchVisible) {
-            val firstLaunch = !settings.v4Launched
             LaunchAssemblyOverlay(
                 onFinished = {
                     launchVisible = false
                     settings.v4Launched = true
-                    if (firstLaunch) cinematicEvent = V4CineEvent.ONBOARDING
                 },
                 durationMs = motion.cinematicDuration(3200),
             )
@@ -711,7 +707,7 @@ private fun routeBelongsTo(current: V4Route, tab: V4Route): Boolean = when (tab)
     V4Route.CHAT -> current == V4Route.CHAT || current == V4Route.CHAT_CONTROLS
     V4Route.TOOLS -> current == V4Route.TOOLS || current == V4Route.LOREBOOKS ||
         current == V4Route.ASSISTANTS || current == V4Route.PLUGINS ||
-        current == V4Route.INSPECTOR || current == V4Route.DIAGNOSTICS || current == V4Route.ICONS
+        current == V4Route.INSPECTOR || current == V4Route.DIAGNOSTICS
     V4Route.MODEL_HUB -> current == V4Route.MODEL_HUB || current == V4Route.STUDIO || current == V4Route.CLOUD
     V4Route.SETTINGS -> current == V4Route.SETTINGS || current == V4Route.ENGINE_SETTINGS
     else -> current == tab
@@ -896,7 +892,6 @@ private fun ToolsHub(
     onOpenLorebooks: () -> Unit,
     onOpenCharacters: () -> Unit,
     onOpenPlugins: () -> Unit,
-    onOpenIcons: () -> Unit,
     onOpenStudio: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenCloud: () -> Unit,
@@ -926,7 +921,6 @@ private fun ToolsHub(
                 ToolsRow("CLOUD API", "Provider, endpoint and masked credential", LbIcons.Cloud, onOpenCloud)
             }
             ToolsRow("DIAGNOSTICS", "Redacted trace, export and clear", LbIcons.Diagnostics, onOpenDiagnostics)
-            ToolsRow("ICON LIBRARY", "All ${LbIcons.catalogue.size} architectural vectors", LbIcons.Chat, onOpenIcons)
             Spacer(Modifier.height(24.dp))
         }
     }

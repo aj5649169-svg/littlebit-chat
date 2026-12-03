@@ -197,6 +197,7 @@ fun rememberV4MotionPolicy(
         cinematics = CinematicMode.byLabel(settings.v4Cinematics),
         sensorMotionPreference = settings.v4SensorMotion,
         hapticsEnabled = settings.haptics,
+        appReduceMotion = settings.reduceMotion,
         systemAnimationsDisabled = systemDisabled,
         heavyLoad = pressure.any,
         inferenceActive = inferenceActive,

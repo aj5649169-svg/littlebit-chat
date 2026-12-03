@@ -1512,8 +1512,8 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeGenerate(
                 }
             } else {
                 const auto last = prompt.find_last_not_of(" \r\n\t");
-                if (last != std::string::npos && last >= 6)
-                    e->thinking = prompt.compare(last - 6, 7, " thinking") == 0;
+                if (last != std::string::npos && last + 1 >= kThinkOpen.size())
+                    e->thinking = prompt.compare(last + 1 - kThinkOpen.size(), kThinkOpen.size(), kThinkOpen) == 0;
             }
             recordStage("thought_budget arch=%s budget=%d close_token=%d active=%d",
                         e->arch.c_str(), budget, e->close_thought, e->thinking ? 1 : 0);

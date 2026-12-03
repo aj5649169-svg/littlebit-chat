@@ -56,8 +56,21 @@ object LbIcons {
         vector("ic_chat", "M3 4h18v13H8l-5 4V4zM7 9h10M7 13h6")
     }
     val Menu: ImageVector by lazy { vector("ic_menu", "M3 6h18M3 12h12M3 18h18") }
+    /** Architectural chip / processor mark preserved for the header model-control action. */
+    val ModelControl: ImageVector by lazy {
+        vector("ic_model_control", "M4 4h16v16H4zM9 9h6v6H9zM12 2v2M12 20v2M2 12h2M20 12h2")
+    }
+    /** Recognizable 8-tooth architectural gear for Chat Settings and global Settings. */
     val Settings: ImageVector by lazy {
-        vector("ic_settings", "M4 4h16v16H4zM9 9h6v6H9zM12 2v2M12 20v2M2 12h2M20 12h2")
+        vector(
+            "ic_settings",
+            "M19.01 10.89L22.02 10.77L22.02 13.23L19.01 13.11L18.56 14.72L17.74 16.17L19.96 18.22" +
+                "L18.22 19.96L16.17 17.74L14.72 18.56L13.11 19.01L13.23 22.02L10.77 22.02L10.89 19.01" +
+                "L9.28 18.56L7.83 17.74L5.78 19.96L4.04 18.22L6.26 16.17L5.44 14.72L4.99 13.11L1.98 13.23" +
+                "L1.98 10.77L4.99 10.89L5.44 9.28L6.26 7.83L4.04 5.78L5.78 4.04L7.83 6.26L9.28 5.44" +
+                "L10.89 4.99L10.77 1.98L13.23 1.98L13.11 4.99L14.72 5.44L16.17 6.26L18.22 4.04L19.96 5.78" +
+                "L17.74 7.83L18.56 9.28ZM12 8.8a3.2 3.2 0 1 0 0 6.4a3.2 3.2 0 1 0 0-6.4z",
+        )
     }
     val Send: ImageVector by lazy {
         vector("ic_send", null, "M13 2L5 13h6l-2 9 10-12h-6l0-8z")

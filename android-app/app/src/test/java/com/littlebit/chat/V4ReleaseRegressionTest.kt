@@ -3,8 +3,11 @@ package com.littlebit.chat
 import com.littlebit.chat.net.CloudHttpException
 import com.littlebit.chat.ui.BackgroundUnloadPolicy
 import com.littlebit.chat.ui.ChatUiState
+import com.littlebit.chat.ui.SettingsSearch
 import com.littlebit.chat.ui.v4.MdBlock
 import com.littlebit.chat.ui.v4.MdParser
+import com.littlebit.chat.ui.v4.V4CineEvent
+import com.littlebit.chat.ui.v4.V4Route
 import com.littlebit.chat.ui.v4.clampLorePage
 import com.littlebit.chat.ui.v4.hasResidualSecrets
 import com.littlebit.chat.ui.v4.redactSecrets
@@ -204,5 +207,14 @@ class V4ReleaseRegressionTest {
             }
         }
         assertTrue(temporaryFolder.root.listFiles().orEmpty().isEmpty())
+    }
+
+    // --------------------------------------------------- v4.0.0 UI/UX repairs
+
+    @Test
+    fun firstResponseCinematicAndConsumerIconShowcaseRoutesAreRemoved() {
+        assertFalse(V4CineEvent.entries.any { it.name == "FIRST_RESPONSE" })
+        assertFalse(V4Route.entries.any { it.name == "ICONS" })
+        assertEquals("Model & Engine", SettingsSearch.byId("model")?.title)
     }
 }

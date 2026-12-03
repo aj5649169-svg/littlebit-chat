@@ -10,7 +10,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -28,11 +27,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.littlebit.chat.ui.theme.LocalV4Palette
@@ -73,10 +76,6 @@ enum class V4CineEvent(
     MODEL_ACTIVATION(
         "C06 · LOCAL MODEL ACTIVE", 2600,
         listOf("4-CELL MMAP MATRIX CHARGE", "BACKEND HANDSHAKE PULSE", "CANTILEVER IGNITION"),
-    ),
-    FIRST_RESPONSE(
-        "C07 · FIRST RESPONSE", 2200,
-        listOf("SEQUENCER COMPRESSION", "FIRST-TOKEN SPARK", "TELEMETRY STAMP"),
     ),
     MODEL_INSTALL(
         "C08 · MODEL DOWNLOADED", 2400,
@@ -168,16 +167,21 @@ fun V4EventCinematic(event: V4CineEvent?, onFinished: () -> Unit) {
             ]
         }
     }
+    val measurer = rememberTextMeasurer()
 
     Box(
         Modifier
             .fillMaxSize()
             .background(palette.background)
-            .clickable(interactionSource = interaction, indication = null) { finish() }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClickLabel = "Dismiss transition",
+            ) { finish() }
             .statusBarsPadding(),
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            drawEvent(active, anim.value, palette)
+            drawEvent(active, anim.value, palette, measurer)
         }
         Column(
             Modifier
@@ -197,22 +201,16 @@ fun V4EventCinematic(event: V4CineEvent?, onFinished: () -> Unit) {
                 color = v4StatusInk(palette, V4Tone.PRIMARY),
             )
             Text(
-                "TAP TO SKIP · ENGINE WORK CONTINUES INDEPENDENTLY",
+                "ENGINE WORK CONTINUES INDEPENDENTLY",
                 style = V4Type.monoSm.copy(fontSize = 8.sp),
                 color = palette.onSurfaceVariant,
                 textAlign = TextAlign.Start,
             )
         }
-        Text(
-            "SKIP",
-            style = V4Type.control.copy(fontSize = 9.sp),
-            color = palette.onSurfaceVariant,
-            modifier = Modifier.align(Alignment.TopEnd).padding(20.dp),
-        )
     }
 }
 
-private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette) {
+private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette, measurer: TextMeasurer) {
     val w = size.width
     val h = size.height
     val ink = palette.onSurface
@@ -234,26 +232,34 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
             val panelW = (w - 72.dp.toPx()) / 2f
             val panelH = h * 0.34f
             val top = h * 0.22f
+            val leftOffset = Offset(24.dp.toPx() - slide * w * 0.5f, top)
+            val rightOffset = Offset(48.dp.toPx() + panelW - slide * w * 0.5f, top)
+            val panelSize = Size(panelW, panelH)
             drawRect(
                 color = accent.copy(alpha = 0.10f + 0.12f * seal),
-                topLeft = Offset(24.dp.toPx() - slide * w * 0.5f, top),
-                size = Size(panelW, panelH),
+                topLeft = leftOffset,
+                size = panelSize,
             )
             drawRect(
                 color = ink.copy(alpha = 0.04f),
-                topLeft = Offset(48.dp.toPx() + panelW - slide * w * 0.5f, top),
-                size = Size(panelW, panelH),
+                topLeft = rightOffset,
+                size = panelSize,
             )
+            drawBoxLabel(measurer, "OFFLINE ENGINE", leftOffset, panelSize, ink.copy(alpha = 0.85f * (1f - slide * 0.6f)))
+            drawBoxLabel(measurer, "WORKSPACE", rightOffset, panelSize, muted.copy(alpha = 0.9f * (1f - slide * 0.6f)))
             drawLine(accent, Offset(24.dp.toPx(), top), Offset(24.dp.toPx() + panelW * seal, top), 2.dp.toPx())
             drawLine(accent, Offset(w - 24.dp.toPx(), top), Offset(w - 24.dp.toPx() - panelW * seal, top), 2.dp.toPx())
             if (stamp > 0f) {
                 val s = 0.6f + 0.4f * stamp
+                val stampTopLeft = Offset(w / 2f - 110.dp.toPx() * s, h * 0.62f)
+                val stampSize = Size(220.dp.toPx() * s, 34.dp.toPx())
                 drawRect(
                     color = ink,
-                    topLeft = Offset(w / 2f - 110.dp.toPx() * s, h * 0.62f),
-                    size = Size(220.dp.toPx() * s, 34.dp.toPx()),
+                    topLeft = stampTopLeft,
+                    size = stampSize,
                     style = Stroke(2.dp.toPx()),
                 )
+                drawBoxLabel(measurer, "LITTLEBIT WORKSPACE", stampTopLeft, stampSize, ink.copy(alpha = stamp))
             }
         }
 
@@ -270,13 +276,18 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
             drawRect(accent, Offset(left, top), Size(width * fill, 12.dp.toPx()))
             val gap = 8.dp.toPx()
             val cellW = (width - gap * 3f) / 4f
+            val rowTop = top + 34.dp.toPx()
+            val rowHeight = 54.dp.toPx() * (0.5f + land * 0.5f)
             for (index in 0 until 4) {
                 val lit = phase(p, 0.55f + index * 0.05f, 0.72f + index * 0.05f)
                 drawRect(
                     ink.copy(alpha = 0.05f + 0.09f * lit),
-                    Offset(left + index * (cellW + gap), top + 34.dp.toPx()),
-                    Size(cellW, (54.dp.toPx() * (0.5f + land * 0.5f))),
+                    Offset(left + index * (cellW + gap), rowTop),
+                    Size(cellW, rowHeight),
                 )
+            }
+            if (land > 0.25f) {
+                drawBoxLabel(measurer, "MODEL DOWNLOADED", Offset(left, rowTop), Size(width, rowHeight), ink.copy(alpha = land))
             }
             drawLine(accent, Offset(left, h * 0.62f), Offset(left + width * seal, h * 0.62f), 2.dp.toPx())
         }
@@ -302,46 +313,11 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
                 drawLine(accent, Offset(left, y), Offset(left + total * pulse, y), 2.dp.toPx())
             }
             if (lit > 0f) {
-                drawRect(
-                    accent.copy(alpha = 0.18f * lit),
-                    Offset(w / 2f - 70.dp.toPx(), h * 0.58f),
-                    Size(140.dp.toPx(), 28.dp.toPx()),
-                )
-                drawRect(accent, Offset(w / 2f - 70.dp.toPx(), h * 0.58f), Size(140.dp.toPx() * lit, 2.dp.toPx()))
-            }
-        }
-
-        V4CineEvent.FIRST_RESPONSE -> {
-            val compress = phase(p, 0f, 0.35f)
-            val spark = phase(p, 0.35f, 0.75f)
-            val stamp = phase(p, 0.75f, 1f)
-            val ruleY = h * 0.44f
-            drawRect(
-                color = accent.copy(alpha = 0.25f + 0.35f * compress),
-                topLeft = Offset(w * 0.18f, ruleY - 10.dp.toPx() + 9.dp.toPx() * compress),
-                size = Size(w * 0.64f, 20.dp.toPx() * (1f - 0.9f * compress)),
-            )
-            if (spark > 0f) {
-                val path = Path().apply {
-                    moveTo(w * 0.18f, ruleY)
-                    var x = w * 0.18f
-                    var i = 0
-                    while (x < w * 0.18f + w * 0.64f * spark) {
-                        val dy = if (i % 2 == 0) -18.dp.toPx() else 18.dp.toPx()
-                        lineTo(x + 10.dp.toPx(), ruleY + dy * (1f - p))
-                        x += 20.dp.toPx()
-                        i++
-                    }
-                }
-                drawPath(path, accent, style = Stroke(2.dp.toPx()))
-            }
-            if (stamp > 0f) {
-                drawRect(
-                    muted.copy(alpha = 0.5f * stamp),
-                    Offset(w * 0.34f, ruleY + 56.dp.toPx()),
-                    Size(w * 0.32f, 22.dp.toPx()),
-                    style = Stroke(1.dp.toPx()),
-                )
+                val boxTopLeft = Offset(w / 2f - 90.dp.toPx(), h * 0.58f)
+                val boxSize = Size(180.dp.toPx(), 30.dp.toPx())
+                drawRect(accent.copy(alpha = 0.18f * lit), boxTopLeft, boxSize)
+                drawRect(accent, boxTopLeft, Size(180.dp.toPx() * lit, 2.dp.toPx()))
+                drawBoxLabel(measurer, "MODEL ACTIVE", boxTopLeft, boxSize, ink.copy(alpha = lit))
             }
         }
 
@@ -381,7 +357,12 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
                     Size(bandW - 2.dp.toPx(), frameH * visible),
                 )
             }
-            drawRect(ink.copy(alpha = lock * 0.9f), Offset(w * 0.12f, frameTop), Size(w * 0.76f, frameH), style = Stroke(1.dp.toPx()))
+            val frameTopLeft = Offset(w * 0.12f, frameTop)
+            val frameSize = Size(w * 0.76f, frameH)
+            drawRect(ink.copy(alpha = lock * 0.9f), frameTopLeft, frameSize, style = Stroke(1.dp.toPx()))
+            if (shutter > 0.2f) {
+                drawBoxLabel(measurer, "IMAGE STUDIO", frameTopLeft, frameSize, ink.copy(alpha = shutter.coerceIn(0.4f, 1f)))
+            }
         }
 
         V4CineEvent.CLOUD_CONNECT -> {
@@ -390,13 +371,13 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
             val badge = phase(p, 0.75f, 1f)
             val cy = h * 0.42f
             for (i in 0 until 3) {
-                val start = w * 0.30f + i * 30.dp.toPx()
+                val start = w * 0.24f + i * 30.dp.toPx()
                 val draw = (chevron * 3f - i).coerceIn(0f, 1f)
                 drawLine(
                     accent,
                     Offset(start, cy - 14.dp.toPx()),
                     Offset(start + 14.dp.toPx() + i * 4.dp.toPx(), cy),
-                    (2.dp.toPx()),
+                    2.dp.toPx(),
                     alpha = draw,
                 )
                 drawLine(
@@ -408,18 +389,17 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
                 )
             }
             if (wave > 0f) {
-                var x = w * 0.30f
-                while (x < w * 0.30f + w * 0.40f * wave) {
+                var x = w * 0.24f
+                while (x < w * 0.24f + w * 0.44f * wave) {
                     drawCircle(accent, 2.dp.toPx(), Offset(x, cy + 34.dp.toPx()), alpha = 0.8f)
                     x += 10.dp.toPx()
                 }
             }
             if (badge > 0f) {
-                drawRect(
-                    accent.copy(alpha = badge),
-                    Offset(w * 0.62f, cy - 12.dp.toPx()),
-                    Size(96.dp.toPx(), 24.dp.toPx()),
-                )
+                val badgeTopLeft = Offset(w * 0.56f, cy - 14.dp.toPx())
+                val badgeSize = Size(112.dp.toPx(), 28.dp.toPx())
+                drawRect(accent.copy(alpha = badge), badgeTopLeft, badgeSize)
+                drawBoxLabel(measurer, "CLOUD API", badgeTopLeft, badgeSize, palette.onPrimary.copy(alpha = badge))
             }
         }
 
@@ -510,10 +490,21 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
                 Offset(w - 22.dp.toPx(), h * 0.28f),
                 Size(2.dp.toPx(), h * 0.36f * perimeterLock),
             )
+            if (perimeterLock > 0.2f) {
+                val frameTopLeft = Offset(24.dp.toPx(), h * 0.34f)
+                val frameSize = Size(w - 48.dp.toPx(), 48.dp.toPx())
+                drawBoxLabel(
+                    measurer,
+                    "AMOLED PURE BLACK",
+                    frameTopLeft,
+                    frameSize,
+                    Color(0xFFF4F4F0).copy(alpha = perimeterLock),
+                )
+            }
             if (lock > 0f) {
                 drawRect(
                     Color.White.copy(alpha = 0.06f * lock),
-                    Offset(w * 0.22f, h * 0.40f),
+                    Offset(w * 0.22f, h * 0.44f),
                     Size(w * 0.56f, 2.dp.toPx()),
                 )
             }
@@ -526,14 +517,16 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
             val left = w * 0.10f
             val width = w * 0.80f
             val headerY = h * 0.22f - (1f - header.coerceAtMost(1f)) * 18.dp.toPx()
-            drawRect(ink.copy(alpha = 0.05f + 0.05f * header), Offset(left, headerY), Size(width, 44.dp.toPx()))
+            val headerSize = Size(width, 44.dp.toPx())
+            drawRect(ink.copy(alpha = 0.05f + 0.05f * header), Offset(left, headerY), headerSize)
             drawRect(accent, Offset(left, headerY), Size(width * header, 2.dp.toPx()))
+            if (header > 0.3f) {
+                drawBoxLabel(measurer, "HEADER CONTROLS", Offset(left, headerY), headerSize, ink.copy(alpha = header))
+            }
             if (stream > 0f) {
-                drawRect(
-                    ink.copy(alpha = 0.03f),
-                    Offset(left, headerY + 70.dp.toPx()),
-                    Size(width, h * 0.28f * stream),
-                )
+                val streamTopLeft = Offset(left, headerY + 70.dp.toPx())
+                val streamSize = Size(width, h * 0.28f * stream)
+                drawRect(ink.copy(alpha = 0.03f), streamTopLeft, streamSize)
                 for (i in 0 until 3) {
                     drawLine(
                         muted.copy(alpha = 0.35f * stream),
@@ -542,11 +535,18 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
                         1.dp.toPx(),
                     )
                 }
+                if (stream > 0.35f) {
+                    drawBoxLabel(measurer, "CONVERSATION WORKSPACE", streamTopLeft, streamSize, ink.copy(alpha = stream))
+                }
             }
             if (composer > 0f) {
                 val y = h * 0.68f
-                drawRect(ink.copy(alpha = 0.06f), Offset(left, y), Size(width, 46.dp.toPx()))
+                val composerSize = Size(width, 46.dp.toPx())
+                drawRect(ink.copy(alpha = 0.06f), Offset(left, y), composerSize)
                 drawRect(accent, Offset(left, y), Size(width * composer, 2.dp.toPx()))
+                if (composer > 0.3f) {
+                    drawBoxLabel(measurer, "MESSAGE COMPOSER", Offset(left, y), composerSize, ink.copy(alpha = composer))
+                }
             }
         }
 
@@ -554,24 +554,30 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
             val peel = phase(p, 0f, 0.40f)
             val boundary = phase(p, 0.40f, 0.80f)
             val lock = phase(p, 0.80f, 1f)
+            val strataLabels = listOf("PROMPT INSPECTOR", "SYSTEM PROMPT", "MEMORY & LORE")
             for (i in 0 until 3) {
                 val offset = (1f - peel) * 18.dp.toPx() * (i + 1)
+                val boxTopLeft = Offset(w * 0.12f + offset, h * 0.24f + i * 38.dp.toPx())
+                val boxSize = Size((w * 0.76f - offset * 2f).coerceAtLeast(1f), 32.dp.toPx())
                 drawRect(
                     if (i == 0) accent.copy(alpha = 0.16f) else ink.copy(alpha = 0.04f + 0.02f * i),
-                    Offset(w * 0.12f + offset, h * 0.24f + i * 34.dp.toPx()),
-                    Size(w * 0.76f - offset * 2f, 28.dp.toPx()),
+                    boxTopLeft,
+                    boxSize,
                 )
                 drawRect(
                     muted.copy(alpha = 0.25f * lock),
-                    Offset(w * 0.12f + offset, h * 0.24f + i * 34.dp.toPx()),
-                    Size(w * 0.76f - offset * 2f, 28.dp.toPx()),
+                    boxTopLeft,
+                    boxSize,
                     style = Stroke(1.dp.toPx()),
                 )
+                if (peel > 0.35f) {
+                    drawBoxLabel(measurer, strataLabels[i], boxTopLeft, boxSize, ink.copy(alpha = peel))
+                }
             }
             if (boundary > 0f) {
                 var x = w * 0.12f
                 while (x < w * 0.12f + w * 0.76f * boundary) {
-                    drawLine(muted, Offset(x, h * 0.48f), Offset(x, h * 0.48f + 10.dp.toPx()), 1.dp.toPx())
+                    drawLine(muted, Offset(x, h * 0.50f), Offset(x, h * 0.50f + 10.dp.toPx()), 1.dp.toPx())
                     x += 8.dp.toPx()
                 }
             }
@@ -581,23 +587,30 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
             val align = phase(p, 0f, 0.40f)
             val conduit = phase(p, 0.40f, 0.80f)
             val ready = phase(p, 0.80f, 1f)
-            val leftX = w * 0.22f
-            val rightX = w * 0.62f
+            val boxW = w * 0.24f
+            val boxH = 52.dp.toPx()
+            val leftX = w * 0.14f + (1f - align) * 10.dp.toPx()
+            val rightX = w * 0.62f - (1f - align) * 10.dp.toPx()
             val y = h * 0.30f
-            val gap = (18.dp.toPx() + (1f - align) * 40.dp.toPx())
-            drawRect(ink.copy(alpha = 0.05f), Offset(leftX, y), Size(w * 0.16f, w * 0.16f))
-            drawRect(ink.copy(alpha = 0.05f), Offset(rightX, y), Size(w * 0.16f, w * 0.16f))
+            drawRect(ink.copy(alpha = 0.08f), Offset(leftX, y), Size(boxW, boxH))
+            drawRect(ink.copy(alpha = 0.08f), Offset(rightX, y), Size(boxW, boxH))
+            drawBoxLabel(measurer, "MODEL", Offset(leftX, y), Size(boxW, boxH), ink.copy(alpha = 0.9f))
+            drawBoxLabel(measurer, "MMPROJ", Offset(rightX, y), Size(boxW, boxH), ink.copy(alpha = 0.9f))
             val effect = if (conduit >= 1f) null else PathEffect.dashPathEffect(floatArrayOf(8f, 8f), conduit * -40f)
             drawLine(
                 if (ready > 0f) accent else muted,
-                Offset(leftX + w * 0.16f, y + w * 0.08f),
-                Offset(rightX, y + w * 0.08f),
+                Offset(leftX + boxW, y + boxH / 2f),
+                Offset(rightX, y + boxH / 2f),
                 2.dp.toPx(),
                 pathEffect = effect,
                 alpha = 0.4f + 0.6f * conduit,
             )
             if (ready > 0f) {
-                drawRect(accent, Offset(w * 0.38f, h * 0.56f), Size(w * 0.24f * ready, 2.dp.toPx()))
+                val readyTopLeft = Offset(w * 0.28f, h * 0.54f)
+                val readySize = Size(w * 0.44f, 28.dp.toPx())
+                drawRect(accent.copy(alpha = 0.14f * ready), readyTopLeft, readySize)
+                drawRect(accent, readyTopLeft, Size(readySize.width * ready, 2.dp.toPx()))
+                drawBoxLabel(measurer, "VISION PAIRED", readyTopLeft, readySize, ink.copy(alpha = ready))
             }
         }
 
@@ -624,7 +637,11 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
                 }
             }
             if (preserve > 0f) {
-                drawRect(accent, Offset(w * 0.14f, h * 0.52f), Size(w * 0.72f * preserve, 2.dp.toPx()))
+                val fbTopLeft = Offset(w * 0.14f, h * 0.52f)
+                val fbSize = Size(w * 0.72f, 28.dp.toPx())
+                drawRect(ink.copy(alpha = 0.08f * preserve), fbTopLeft, fbSize)
+                drawRect(accent, fbTopLeft, Size(fbSize.width * preserve, 2.dp.toPx()))
+                drawBoxLabel(measurer, "CPU FALLBACK ACTIVE", fbTopLeft, fbSize, ink.copy(alpha = preserve))
             }
         }
 
@@ -632,23 +649,28 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
             val fan = phase(p, 0f, 0.40f)
             val seal = phase(p, 0.40f, 0.80f)
             val inject = phase(p, 0.80f, 1f)
+            val cardW = 128.dp.toPx()
+            val cardH = 110.dp.toPx()
             for (i in 0 until 4) {
-                val spread = (i - 1.5f) * 26.dp.toPx() * fan
+                val spread = (i - 1.5f) * 20.dp.toPx() * fan
                 drawRect(
                     ink.copy(alpha = 0.04f + 0.02f * i),
-                    Offset(w / 2f - 40.dp.toPx() + spread, h * 0.28f + i * 6.dp.toPx()),
-                    Size(80.dp.toPx(), 110.dp.toPx()),
+                    Offset(w / 2f - cardW / 2f + spread, h * 0.28f + i * 6.dp.toPx()),
+                    Size(cardW, cardH),
                 )
             }
+            val centerTopLeft = Offset(w / 2f - cardW / 2f, h * 0.28f)
+            val centerSize = Size(cardW, cardH)
             if (seal > 0f) {
                 drawRect(
                     accent,
-                    Offset(w / 2f - 40.dp.toPx(), h * 0.28f),
-                    Size(80.dp.toPx(), 110.dp.toPx()),
+                    centerTopLeft,
+                    centerSize,
                     style = Stroke(2.dp.toPx()),
                     alpha = seal,
                 )
             }
+            drawBoxLabel(measurer, "LOREBOOK ACTIVE", centerTopLeft, centerSize, ink.copy(alpha = 0.9f))
             if (inject > 0f) {
                 var y = h * 0.52f
                 while (y < h * 0.52f + 40.dp.toPx()) {
@@ -679,11 +701,15 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
                 )
             }
             if (seal > 0f) {
+                val sealW = 148.dp.toPx()
+                val sealH = 28.dp.toPx()
+                val sealTopLeft = Offset(w / 2f - sealW / 2f, h * 0.46f)
                 drawRect(
                     v4StatusInk(palette, V4Tone.SUCCESS).copy(alpha = seal),
-                    Offset(w * 0.56f, h * 0.46f),
-                    Size(120.dp.toPx() * seal, 24.dp.toPx()),
+                    sealTopLeft,
+                    Size(sealW * seal, sealH),
                 )
+                drawBoxLabel(measurer, "TRACE SEALED", sealTopLeft, Size(sealW, sealH), palette.onStatusFill.copy(alpha = seal))
             }
         }
 
@@ -693,12 +719,23 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
             val restore = phase(p, 0.80f, 1f)
             val rectTop = h * 0.26f
             val rectH = h * 0.34f
+            val boxTopLeft = Offset(w * 0.12f, rectTop)
+            val boxSize = Size((w * 0.76f * scan).coerceAtLeast(1f), rectH)
             drawRect(
                 v4StatusInk(palette, V4Tone.WARNING).copy(alpha = 0.45f + 0.25f * scan),
-                Offset(w * 0.12f, rectTop),
-                Size(w * 0.76f * scan, rectH),
+                boxTopLeft,
+                boxSize,
                 style = Stroke(1.dp.toPx()),
             )
+            if (scan > 0.3f) {
+                drawBoxLabel(
+                    measurer,
+                    "SAFE MODE · CPU",
+                    boxTopLeft,
+                    Size(boxSize.width, rectH * 0.55f),
+                    ink.copy(alpha = scan),
+                )
+            }
             if (toggle > 0f) {
                 drawRect(
                     palette.surfaceHigh,
@@ -716,6 +753,26 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
             }
         }
     }
+}
+
+private fun DrawScope.drawBoxLabel(
+    measurer: TextMeasurer,
+    text: String,
+    topLeft: Offset,
+    boxSize: Size,
+    color: Color,
+) {
+    if (boxSize.width < 24f || boxSize.height < 14f) return
+    val layout = measurer.measure(
+        text = text,
+        style = V4Type.control.copy(fontSize = 9.sp, letterSpacing = 0.7.sp, color = color),
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        constraints = Constraints(maxWidth = (boxSize.width - 10.dp.toPx()).toInt().coerceAtLeast(1)),
+    )
+    val dx = (boxSize.width - layout.size.width) / 2f
+    val dy = (boxSize.height - layout.size.height) / 2f
+    drawText(layout, topLeft = Offset(topLeft.x + dx, topLeft.y + dy))
 }
 
 private fun DrawScope.drawPerimeter(w: Float, h: Float, progress: Float, color: Color) {

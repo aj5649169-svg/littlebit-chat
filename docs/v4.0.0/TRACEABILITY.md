@@ -45,9 +45,9 @@ Counts: B=0, I=150, N=0, P=0, R=0
 | **A33** | Send Bolt Recoil | `I` | V4ChatScreen send glyph snaps to 0.82 and springs back on commit; reduced motion skips it |
 | **A34** | Stop Block Lock | `I` | Stop uses error-filled 48dp control |
 | **A35** | Assistant Rule Anchor | `I` | the 12x2 dp mark grows from `scaleY` 0 over 200 ms via `Animatable`, snapping under reduced motion |
-| **A36** | Token Chunk Reveal | `I` | V4ChatScreen.kt StreamingTurn: 100 ms alpha step reveal driven by the incoming chunk count, policy-scaled |
+| **A36** | Token Chunk Reveal | `I` | V4ChatScreen.kt StreamingTurn: smooth streaming update without per-token alpha flicker; split via `ThinkBlocks.split(..., streaming = true)` |
 | **A37** | Code Block Frame | `I` | V4Markdown code slab frame + COPY |
-| **A38** | Reasoning Trace Expand | `I` | reasoning trace toggle with real thinking seconds |
+| **A38** | Reasoning Trace Expand | `I` | reasoning trace toggle with real thinking seconds via `ReasoningTracker`; empty `<think>` blocks never emit a false `0.1s` badge |
 | **A39** | Copy Confirmation Stamp | `I` | COPY -> COPIED check with 1200ms reset |
 | **A40** | Regenerate Sweep | `I` | regeneration (new variant) and swipes replay a 1 dp rule that travels the measure and fades, drawn in the draw phase so it costs no recomposition |
 | **A41** | Composer Utility Strip | `I` | composer utility strip |
@@ -130,7 +130,7 @@ Counts: B=0, I=150, N=0, P=0, R=0
 | **A118** | Segmented Block Slide | `I` | V4Components.kt `V4Segmented`: the selected block slides between equal-width cells |
 | **A119** | Advanced Panel Unfold | `I` | V4ChatControlsScreen.kt: Min-P and DRY sit behind an Advanced sampling expander |
 | **A120** | System Prompt Inset Lift | `I` | V4AppearanceScreen.kt:459 system-prompt dialog body with `imePadding()` and a scroll container so the caret and SAVE stay above the keyboard |
-| **A121** | Settings Search Filter | `I` | V4Settings hub search filters the catalogue, rows stagger on entry |
+| **A121** | Settings Search Filter | `I` | SettingsScreen hub: bordered `V4Field` search bar (`LbIcons.Search` + clear button) filters settings with keyed rows and focus/IME cleanup on subpage push |
 | **A122** | AMOLED Black Switch | `I` | V4AppearanceScreen.kt:200 AMOLED pure black toggle writes the persisted theme; the palette swaps through the theme cinematic |
 | **A123** | Accent Swatch Stamp | `I` | V4Settings AccentSwatch springs the selected swatch with a 2dp rule |
 | **A124** | Text Size Live Preview | `I` | V4AppearanceScreen.kt ReadingTab: the Size stepper writes `settings.font` (11–26 pt) and the sample body re-renders at the new size; the OS font scale still applies on top |
@@ -138,7 +138,7 @@ Counts: B=0, I=150, N=0, P=0, R=0
 | **A126** | Backup Export Progress | `I` | Data tab exports through SAF `CreateDocument` with `vm.exportChatsJson()` on IO; stages WRITING / DONE / FAILED carry the real payload size |
 | **A127** | Cloud Connection Test | `I` | `V4Screens:554` · VERIFY runs the real listModels call; the result is the returned model count, no latency claim |
 | **A128** | Provider Preset Fill | `I` | V4Screens.kt:589 preset chips fill the endpoint/model fields from `CloudPreset`, never from a hardcoded success state |
-| **A129** | Motion Level Preview | `I` | V4AppearanceScreen.kt:228 MotionTab: the selected MotionQuality drives a sample block and the effective policy line |
+| **A129** | Motion Level Preview | `I` | V4AppearanceScreen.kt + MotionPolicy/V4Motion: MotionQuality + `SettingsStore.reduceMotion` directly drive `V4MotionPolicy.reduced` |
 | **A130** | Confirmation Toast | `I` | V4ChatControlsScreen.kt: DEFAULTS RESTORED stamp appears for 1.4 s after the real reset |
 | **A131** | Warning Banner Drop | `I` | V4ErrorModule enters with the 8dp v4StaggerEnter drop |
 | **A132** | Recoverable Error Slide | `I` | same V4ErrorModule entry; reduced motion snaps it |
@@ -150,7 +150,7 @@ Counts: B=0, I=150, N=0, P=0, R=0
 | **A138** | Trace Clear Wipe | `I` | V4DiagnosticsScreen.kt, V4Shell.kt safe-mode banner |
 | **A139** | Trace Export Confirm | `I` | V4DiagnosticsScreen.kt, V4Shell.kt safe-mode banner |
 | **A140** | Crash Recovery Banner | `I` | V4DiagnosticsScreen.kt, V4Shell.kt safe-mode banner |
-| **A141** | Light/Dark Polarity Shift | `I` | `V4Cinematics:151` · ThemeCinematicOverlay shifts the palette and commits at the choreography keyframe; shortened/disabled motion commits instantly |
+| **A141** | Light/Dark Polarity Shift | `I` | `V4Cinematics`: ThemeCinematicOverlay shifts palette, commits at keyframe, displays centered edition target readout, and finishes cleanly on tap anywhere without a visible `SKIP` button |
 | **A142** | Brutalist Button Press | `I` | v4PressOffset in V4Components/V4Motion; v4RuleDraw in sections |
 | **A143** | Structural Divider Draw | `I` | v4PressOffset in V4Components/V4Motion; v4RuleDraw in sections |
 | **A144** | Tooltip Stamp | `I` | V4Components.kt V4IconButton: hold-to-reveal tooltip popup, disabled under reduced motion |
@@ -171,7 +171,7 @@ Counts: B=0, I=150, N=0, P=0, R=0
 | **C04** | Cinematic Cantilever Slice Assembly | 2800 | `I` | CantileverSlice(assembly) inside LaunchAssemblyOverlay |
 | **C05** | Onboarding Completion | 2400 | `I` | V4EventCinematics ONBOARDING; trigger: first launch completion |
 | **C06** | First Local Model Activation | 2600 | `I` | V4EventCinematics MODEL_ACTIVATION; trigger: modelLoadSuccessVersion + isLoaded |
-| **C07** | First AI Response Ignition | 2200 | `I` | V4EventCinematics FIRST_RESPONSE; trigger: first completed assistant turn |
+| **C07** | First AI Response Ignition | — | `R` | Removed in v4 UI/UX repair pass (`V4CineEvent.FIRST_RESPONSE` and `V4Shell` trigger deleted so initial reply streams uninterrupted) |
 | **C08** | Model Installation Completion | 2400 | `I` | MODEL_INSTALL on ResumableModelDownloader.State.COMPLETE; no hash claim |
 | **C09** | Image Studio Artwork Reveal | 2800 | `I` | STUDIO_REVEAL; trigger vm.studioResult, studio is v4 |
 | **C10** | First Cloud Connection | 2200 | `I` | V4EventCinematics CLOUD_CONNECT; trigger: cloud mode + provider model list |
@@ -196,14 +196,14 @@ Counts: B=0, I=150, N=0, P=0, R=0
 | **BK04** | Bookmark & page assembly | 320 | `I` | `V4LorebookScreen:361` · bookmark ribbon drops under a spring (dampingRatio 0.55) from the top edge; reduced motion presents it flat |
 | **BK05** | Book close | 340 | `I` | reverse cover fold before returning to shelf |
 
-## IC01 — icon showcase
+## IC01 — icon suite (consumer showcase removed)
 
-`I` — all 26 catalogue vectors exist as native `ImageVector`s in
-`ui/v4/V4Icons.kt`, are listed in `LbIcons.catalogue`, are shown on the IC01
-screen (`V4IconsScreen`) and are used at production call sites (chat header,
-composer, drawer, workspace grid, cloud, diagnostics, lorebook, tools). The
-extended action set (back, import, save, check, warning, overflow, chevron,
-play, bolt) uses the same 24×24 square-miter language.
+`I` (`R` for consumer showcase route) — all 26 catalogue vectors plus extended actions and
+`ModelControl` (`ic_model_control`) exist as native `ImageVector`s in `ui/v4/V4Icons.kt`
+(including the upgraded 8-tooth geometric `Settings` gear) and are used at production call
+sites (chat header, composer, drawer, workspace grid, cloud, diagnostics, lorebook, tools).
+The consumer-facing showcase route (`V4Route.ICONS`, `V4IconsScreen`, `ToolsHub` `ICON LIBRARY`
+row, and `V4WorkspaceScreen.onOpenIcons`) was removed per the v4 UI/UX repair pass.
 
 ## R01 / R02 — reserved
 
@@ -235,14 +235,17 @@ environment, so no entry claims runtime behaviour, GPU behaviour, thermal
 behaviour or real inference output. `I` means "implemented and compile-verified",
 never "verified on hardware".
 
-## Verification status for the final head (2026-12-03)
+## Verification status (v4 UI/UX repair pass)
 
-Every row above is `I` (implemented) and none is `V` (verified on device). What the CI
-record adds on top of that: `476319c` and the docs-only `0126129` both compiled
-`:app:compileOfflineDebugKotlin` and `:app:compileStandardDebugKotlin`, ran
-`:app:testOfflineDebugUnitTest` and `:app:testStandardDebugUnitTest`, passed the JNI
-export check, Android Lint for both flavours, Detekt and CodeQL, and produced
-`app-offline-debug.apk` (sha256 `99c0cc1e76f7f2500a1db65b121538a8710d758e74ffa9c02a131b4abc5c3721`)
-whose packaged manifest carries no INTERNET or ACCESS_NETWORK_STATE permission. Qodana
-reports 16 non-blocking warnings (neutral). Nothing in this run executed on a phone, a
-tablet or an emulator, so no row here can be promoted to `V` on this evidence.
+The repair pass after `db8e718` is source-verified and gated on GitHub Actions CI for this
+commit (`:app:compileOfflineDebugKotlin`, `:app:compileStandardDebugKotlin`,
+`:app:testOfflineDebugUnitTest`, `:app:testStandardDebugUnitTest`, Detekt, Android Lint,
+CodeQL Advanced, and Qodana). Baseline size inventory from `Build Android APK` run
+`47133906105` (artifact `15737917783`, `app-debug-apk.zip` `105,048,286` B): uncompressed
+`app-offline-debug.apk` is `100,564,007` B (`95.9` MiB) and `app-standard-debug.apk` is
+`101,072,964` B (`96.4` MiB); `jniLibs.useLegacyPackaging = true` in `app/build.gradle.kts`
+extracts native arm64 engine libraries alongside the installed APK and dexopt artifacts,
+accounting for ~178 MB total installed footprint while bundled UI fonts (`470,864` B),
+`assets/models.json` (`34,382` B), and adaptive launcher XMLs (`1,425` B) are under 0.5 MB.
+Physical Realme P3 Ultra (RMX5030, Android 16) IME, UI, and launcher verification remains
+pending owner testing.

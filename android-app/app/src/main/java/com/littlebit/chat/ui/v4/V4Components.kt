@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -228,6 +229,55 @@ fun V4SectionRule(
                 .height(1.dp)
                 .background(p.outlineVariant.copy(alpha = 0.6f))
                 .v4RuleDraw(),
+        )
+    }
+}
+
+/**
+ * Architectural section container used in Settings, Chat Settings and Advanced
+ * Settings: bounded surface with explicit hairline border and leading structural
+ * anchor bar so configuration groups read clearly on every surface step.
+ */
+@Composable
+fun V4SettingGroup(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val p = LocalV4Palette.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(p.surfaceLow, SlabShape)
+            .border(1.dp, p.outlineVariant.copy(alpha = 0.75f), SlabShape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(10.dp).height(2.dp).background(p.primary))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = title.uppercase(),
+                style = V4Type.control,
+                color = p.onSurface,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (subtitle != null) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = subtitle,
+                style = V4Type.monoSm.copy(fontSize = 9.sp),
+                color = p.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            content = content,
         )
     }
 }
@@ -599,8 +649,12 @@ fun V4Field(
     enabled: Boolean = true,
     keyboardType: KeyboardType = KeyboardType.Text,
     imeAction: ImeAction = ImeAction.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
     minLines: Int = 1,
     maxLines: Int = Int.MAX_VALUE,
+    boxed: Boolean = false,
+    leadingIcon: ImageVector? = null,
+    onClear: (() -> Unit)? = null,
     /** Accessibility name for the editable control itself, not a sibling label. */
     semanticsLabel: String? = null,
 ) {
@@ -612,7 +666,7 @@ fun V4Field(
                 label.uppercase(),
                 style = V4Type.control.copy(fontSize = 9.sp),
                 color = p.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 2.dp),
+                modifier = Modifier.padding(bottom = 4.dp),
             )
         }
         BasicTextField(
@@ -625,6 +679,7 @@ fun V4Field(
             textStyle = (if (mono) V4Type.monoMd else V4Type.bodyMd).copy(color = p.onSurface),
             cursorBrush = SolidColor(p.primary),
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction),
+            keyboardActions = keyboardActions,
             visualTransformation = if (masked) PasswordVisualTransformation('•') else VisualTransformation.None,
             modifier = Modifier
                 .fillMaxWidth()
@@ -637,31 +692,86 @@ fun V4Field(
                     },
                 ),
             decorationBox = { innerTextField ->
-                Column(Modifier.fillMaxWidth()) {
-                    Box(
+                if (boxed) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = minHeight)
-                            .padding(horizontal = 2.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (value.isEmpty() && placeholder.isNotEmpty()) {
-                            Text(
-                                placeholder,
-                                style = (if (mono) V4Type.monoMd else V4Type.bodyMd),
-                                color = p.onSurfaceVariant.copy(alpha = 0.8f),
-                                maxLines = if (singleLine) 1 else 3,
-                                overflow = TextOverflow.Ellipsis,
+                            .background(p.surfaceLowest, SlabShape)
+                            .border(
+                                width = if (focused) 2.dp else 1.dp,
+                                color = if (focused) p.primary else p.outlineVariant.copy(alpha = if (enabled) 0.8f else 0.3f),
+                                shape = SlabShape,
                             )
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (leadingIcon != null) {
+                            Icon(
+                                leadingIcon,
+                                contentDescription = null,
+                                tint = if (focused) p.primary else p.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
                         }
-                        innerTextField()
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (value.isEmpty() && placeholder.isNotEmpty()) {
+                                Text(
+                                    placeholder,
+                                    style = (if (mono) V4Type.monoMd else V4Type.bodyMd),
+                                    color = p.onSurfaceVariant.copy(alpha = 0.8f),
+                                    maxLines = if (singleLine) 1 else 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            innerTextField()
+                        }
+                        if (onClear != null && value.isNotEmpty()) {
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clickable(role = Role.Button, onClick = onClear)
+                                    .semantics { contentDescription = "Clear text" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    LbIcons.Close,
+                                    contentDescription = null,
+                                    tint = p.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
                     }
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(if (focused) 2.dp else 1.dp)
-                            .background(if (focused) p.primary else p.outlineVariant.copy(alpha = if (enabled) 0.6f else 0.25f)),
-                    )
+                } else {
+                    Column(Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = minHeight)
+                                .padding(horizontal = 2.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (value.isEmpty() && placeholder.isNotEmpty()) {
+                                Text(
+                                    placeholder,
+                                    style = (if (mono) V4Type.monoMd else V4Type.bodyMd),
+                                    color = p.onSurfaceVariant.copy(alpha = 0.8f),
+                                    maxLines = if (singleLine) 1 else 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            innerTextField()
+                        }
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(if (focused) 2.dp else 1.dp)
+                                .background(if (focused) p.primary else p.outlineVariant.copy(alpha = if (enabled) 0.6f else 0.25f)),
+                        )
+                    }
                 }
             },
         )

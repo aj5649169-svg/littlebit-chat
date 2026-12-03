@@ -40,14 +40,16 @@ class V4MotionPolicyTest {
     @Test
     fun reducedQualityAndSystemSwitchBothForceInstantStateChanges() {
         val byPreference = V4MotionPolicy(quality = MotionQuality.REDUCED)
+        val byAppSwitch = V4MotionPolicy(quality = MotionQuality.FULL, appReduceMotion = true)
         val bySystem = V4MotionPolicy(quality = MotionQuality.FULL, systemAnimationsDisabled = true)
-        for (policy in listOf(byPreference, bySystem)) {
+        for (policy in listOf(byPreference, byAppSwitch, bySystem)) {
             assertTrue(policy.reduced)
             assertEquals(0, policy.duration(500))
             assertEquals(0, policy.duration(0))
             assertEquals(0, policy.cinematicDuration(5000))
             assertFalse(policy.allowContinuousLoops)
             assertFalse(policy.allowsCinematics)
+            assertFalse(policy.allowHaptics)
         }
     }
 

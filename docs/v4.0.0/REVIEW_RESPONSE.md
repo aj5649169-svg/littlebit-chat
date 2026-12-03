@@ -198,3 +198,45 @@ Still-valid findings deliberately not changed:
 - Not device-verified: read-aloud behaviour, the studio reveal, theme recreation, and the
   accessibility labels.
 - Dependabot alerts are disabled for this repository, so no advisory run applies.
+
+---
+
+# Fourth remediation pass — v4.0.0 physical-device UI/UX regressions (post-`db8e718`)
+
+Diagnosed and fixed against `v4-review` head `db8e718` before push; gated on GitHub Actions CI.
+Agent skills applied where relevant (`kotlin-android-mastery`, `ui-ux-craft-obsidian`,
+`compose-animations`, `compose-component-design`, `compose-performance`, `cpp-jni-systems`,
+`code-review-and-shipping`). No physical Android device was attached during this pass.
+
+## Fixed in this pass
+
+| Area | Root cause in `db8e718` | Fix | Verification / Check |
+| :--- | :--- | :--- | :--- |
+| Header Model Control vs Chat Settings + Advanced Settings | `LbIcons.Settings` drew a square CPU chip indistinguishable from model-control (`ic_local_ai`), and no dedicated Chat Settings gear existed | Preserved the chip vector as `LbIcons.ModelControl` (`ChatModelControlDialog`), upgraded `LbIcons.Settings` to an 8-tooth geometric gear opening `V4ChatControlsScreen` (`"Chat settings"`), relocated Reasoning budget, Route to cloud, Search the web, **Author's Note** + depth, samplers, stops, notification/unload telemetry into `GENERAL`/`CONTEXT`/`VOICE`/`ADVANCED` (`"Advanced Settings"`) tabs inside `V4SettingGroup` boxes | Source inspection + CI Kotlin compile / Lint / Detekt |
+| IME keyboard insets, empty gap & Send dismissal | `V4Shell` kept `BottomNavigation` visible under `imeVisible`, while `V4ChatScreen` composer stacked `imePadding().navigationBarsPadding()`, leaving empty bars above the keyboard; `Send` never cleared focus or hid IME; `EmptyConversation` did not scroll | `V4Shell` hides `BottomNavigation` whenever `WindowInsets.isImeVisible` (`bottomNavVisible = !wideLayout && !imeVisible`); composer uses `WindowInsets.ime` when bottom nav is visible or `WindowInsets.navigationBars.union(WindowInsets.ime)` when hidden; `ChatViewModel.send(): Boolean` returns `true` only on accepted dispatch, hiding IME & clearing focus only then while preserving draft on validation failure; `EmptyConversation` scrolls cleanly | `V4ReleaseRegressionTest` + `ChatUiState` / `SendGuard` JVM tests + CI compile |
+| Settings boxes, blank Search & `Model & Engine` bug | `SettingsField` was unboxed with blank placeholder text; `SettingsScreen` / `V4AppearanceScreen` sections lacked rectangular frames; `LazyColumn` lacked stable item keys and keyed `rememberLazyListState` while retaining search IME/focus on subpage push | Added `V4SettingGroup` rectangular `SlabShape` containers across `SettingsScreen`, `V4AppearanceScreen`, `V4ChatControlsScreen`, and `RamBanner`; boxed `SettingsField` (`boxed = true`) with `LbIcons.Search` and clear action; added `LaunchedEffect(page)` focus/IME cleanup, `Dispatchers.IO` RAM refresh, keyed `rememberLazyListState`, and unique `LazyColumn` item keys | Source inspection + CI compile / Lint / Detekt |
+| Reasoning `<think>` leaks, empty `0.1s` badge & token flicker | `llama_jni.cpp:1515` compared `" thinking"` against a 7-char slice instead of `kThinkOpen`; `V4ChatScreen` never split `<think>` blocks; `ChatViewModel` coerced empty `<think>` blocks to `0.1s`; `StreamingTurn` animated chunk alpha `0.82f -> 1f`; `AssistantTurn` rendered hardcoded placeholder thinking text | Fixed `llama_jni.cpp` to check `kThinkOpen`; enhanced `ThinkBlocks` to preserve literal tags inside fenced code, inline backticks, blockquotes, and quoted literals, handle empty/orphan tags, hold partial delimiters when `streaming = true`, and introduced `ReasoningTracker`; updated `ChatViewModel` & `V4ChatScreen` to render real `split.think` only when meaningful, omit false `0.1s` badges, and remove per-token alpha flicker | `ThinkBlocksTest` (empty block, orphan tag, streaming holdback, code/quote preservation, `ReasoningTracker`) + CI unit tests |
+| Cinematics (`SKIP`, C07, boxes, Reduce motion, rotation replay) | Visible `SKIP` / `SKIP >>` buttons cluttered transitions; `FIRST_RESPONSE` (C07) interrupted the first chat reply; drawn wireframe/overlay boxes lacked labels; `LaunchAssemblyOverlay` chained directly into `ONBOARDING`; `remember` replayed states across rotation; `SettingsStore.reduceMotion` never reached `V4MotionPolicy.reduced` | Removed `SKIP` / `SKIP >>` chrome while retaining tap-anywhere dismissal with consumer-friendly click semantics and single-shot completion; deleted `FIRST_RESPONSE` (`C07`) and `v4FirstResponseSeen`; added centered labels inside cinematic boxes; prevented consecutive launch -> onboarding chaining; switched `V4Shell` ephemeral overlay flags to `rememberSaveable`; wired `SettingsStore.reduceMotion` into `V4MotionPolicy.reduced` | `V4MotionPolicyTest` + `V4ReleaseRegressionTest` + CI unit tests |
+| Launcher icon identity | Legacy `#F59E0B` amber speech bubble still rendered in adaptive launcher drawables and round icon alias was missing | Replaced `ic_launcher_background.xml`, `ic_launcher_foreground.xml`, and `ic_launcher_monochrome.xml` with the obsidian **Cantilever Slice** vector identity (`#0B0B0C` / `#F4F4F0` / `#D9FF00`) and added `mipmap-anydpi/ic_launcher_round.xml` | XML parse check + CI resource packaging / Lint |
+| Consumer Icon Showcase route | `V4Route.ICONS` / `V4IconsScreen` / `ToolsHub` `ICON LIBRARY` row exposed an internal showcase page to consumers | Removed `V4Route.ICONS`, `V4IconsScreen`, `ToolsHub` row, and `V4WorkspaceScreen.onOpenIcons` while retaining all `LbIcons` vectors for production screens | `V4ReleaseRegressionTest` + `git grep` + CI compile |
+
+## Bounded APK Size & Storage Inventory (`db8e718` baseline, CI run `47133906105`)
+
+- Combined CI artifact `app-debug-apk.zip` (`15737917783`): `105,048,286` bytes.
+- Individual uncompressed APKs inside `app-debug-apk.zip` (outer ZIP central directory):
+  - `offline/debug/app-offline-debug.apk`: compressed `52,413,747` B, uncompressed **`100,564,007` B (~95.9 MiB)**.
+  - `standard/debug/app-standard-debug.apk`: compressed `52,634,189` B, uncompressed **`101,072,964` B (~96.4 MiB)**.
+- Separate `native-symbols` artifact (`15737997693`, `77,098,887` B) carries stripped debug symbols for `libc++_shared.so`, `libllama_jni.so`, and `libsd_jni.so` (outside APK install footprint).
+- Why ~178 MB installed on device: `android-app/app/build.gradle.kts:153-158` configures `jniLibs { useLegacyPackaging = true }`, so Android extracts the arm64 native inference libraries (`llama.cpp`, `MNN`, MediaPipe audio) on install in addition to storing the ~100.6 MB APK and ART dexopt cache.
+- Bundled UI assets (`jetbrains_mono_variable.ttf` `187,208` B, `space_grotesk_variable.ttf` `136,676` B, `syne_variable.ttf` `146,980` B = `470,864` B; `assets/models.json` `34,382` B; launcher XMLs `1,425` B) total under `0.5` MB.
+
+## Physical-Device Verification Checklist (Pending on Realme P3 Ultra, RMX5030, Android 16)
+
+1. Fresh install / update: verify **Cantilever Slice** adaptive & round launcher icons, single launch assembly (`SKIP`-free, tap-anywhere dismiss), zero `FIRST_RESPONSE` interruption on reply #1, and screen rotation without replaying `LaunchAssemblyOverlay` or workspace cinematics.
+2. Chat & IME: verify header `[Menu] [Badge] [ModelControl] [Settings Gear] [Theme Toggle]`, tap Composer -> bottom nav hides cleanly with zero blank gap above IME, draft invalid send -> keyboard stays open and draft intact, valid Send (`Done`/button) -> keyboard hides, focus clears, transcript scrolls cleanly to new turn; rotate with Settings Gear -> open Chat Settings + Advanced Settings (`Author's Note`, samplers, stops).
+3. Settings & Motion: open Settings -> verify boxed Search (`×` clear, `Model & Engine` push clears IME and keeps scroll stable) and `Appearance & Motion` -> toggle `Reduce motion` -> confirm cinematics and transitions become immediate.
+4. Reasoning & Streaming: test Qwen / DeepSeek / Gemma reasoning models on empty `<think></think>`, real `<think>...</think>`, and literal `<think>` inside Markdown code/quotes; confirm smooth streaming with zero false `0.1s` badges.
+
+## Verification Level
+
+- GitHub Actions CI only (`AGENTS.md` §3); no physical device attached here (`adb devices` empty). All runtime IME, launcher icon, and on-device model checks remain **not device-verified**.

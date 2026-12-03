@@ -49,6 +49,8 @@ data class V4MotionPolicy(
     val cinematics: CinematicMode = CinematicMode.FULL,
     val sensorMotionPreference: Boolean = false,
     val hapticsEnabled: Boolean = true,
+    /** Explicit in-app "Reduce motion" switch (`SettingsStore.reduceMotion`). */
+    val appReduceMotion: Boolean = false,
     /** OS "remove animations" / animator duration scale == 0. */
     val systemAnimationsDisabled: Boolean = false,
     /** Real device pressure: inference, diffusion, power save or thermal. */
@@ -57,8 +59,8 @@ data class V4MotionPolicy(
     val imageActive: Boolean = false,
     val memoryPressure: Boolean = false,
 ) {
-    /** Effective reduced motion: the OS switch and the explicit level both win. */
-    val reduced: Boolean get() = systemAnimationsDisabled || quality == MotionQuality.REDUCED
+    /** Effective reduced motion: OS switch, app Reduce Motion switch, or Reduced quality all win. */
+    val reduced: Boolean get() = systemAnimationsDisabled || appReduceMotion || quality == MotionQuality.REDUCED
 
     /** 1.0 full, 0.85 balanced, 0.5 performance, 0 reduced. */
     val microScale: Float

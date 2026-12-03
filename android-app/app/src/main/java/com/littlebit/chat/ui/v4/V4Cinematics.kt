@@ -10,7 +10,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -32,13 +31,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.littlebit.chat.ui.theme.LocalV4Palette
@@ -232,7 +235,8 @@ fun ThemeCinematicOverlay(
             .clickable(
                 interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                 indication = null,
-            ) { },
+                onClickLabel = "Dismiss theme transition",
+            ) { controller.skip() },
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val p = progress.value
@@ -242,30 +246,27 @@ fun ThemeCinematicOverlay(
                 drawVoltToConstructivist(palette, from, to, request.origin, p)
             }
         }
-        Row(
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 92.dp)
+                .padding(bottom = 84.dp)
                 .background(palette.surfaceLowest)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            Text(
+                text = if (request.targetDark) "MONOLITH VOLT · DARK" else "CONSTRUCTIVIST · LIGHT",
+                style = V4Type.control.copy(fontSize = 10.sp, letterSpacing = 1.sp),
+                color = palette.primary,
+            )
             Text(
                 text = "${if (request.targetDark) "C01" else "C02"} · " +
                     "${"%.1f".format(shownSeconds)}s / ${"%.1f".format(request.durationMs / 1000f)}s",
                 style = V4Type.monoSm,
-                color = palette.onSurface,
+                color = palette.onSurfaceVariant,
             )
-            V4Button("SKIP >>", onClick = controller::skip, compact = true)
         }
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 74.dp)
-                .width(1.dp)
-                .height(1.dp),
-        )
     }
 }
 
@@ -580,15 +581,26 @@ fun LaunchAssemblyOverlay(
     val palette = LocalV4Palette.current
     val haptics = rememberV4Haptics()
     val clock = remember { Animatable(0f) }
+    val measurer = rememberTextMeasurer()
+    var dismissed by remember { mutableStateOf(false) }
+
+    fun finishOnce(withHaptic: Boolean = false) {
+        if (!dismissed) {
+            dismissed = true
+            if (withHaptic) haptics.confirm()
+            onFinished()
+        }
+    }
+
+    BackHandler(enabled = true) { finishOnce() }
 
     LaunchedEffect(Unit) {
         if (durationMs <= 0) {
-            onFinished()
+            finishOnce()
             return@LaunchedEffect
         }
         clock.animateTo(1f, tween(durationMs, easing = LinearEasing))
-        haptics.confirm()
-        onFinished()
+        finishOnce(withHaptic = true)
     }
 
     Box(
@@ -598,7 +610,8 @@ fun LaunchAssemblyOverlay(
             .clickable(
                 interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                 indication = null,
-            ) { },
+                onClickLabel = "Dismiss launch transition",
+            ) { finishOnce() },
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.fillMaxSize()) {
@@ -634,18 +647,30 @@ fun LaunchAssemblyOverlay(
                 }
             }
 
-            // Three-zone wireframe lock.
+            // Three-zone wireframe lock with meaningful zone labels centered inside each container.
             val zones = phase(p, 0.35f, 0.8f)
             if (zones > 0f) {
-                val zoneHeight = (h * 0.12f) * zones
+                val zoneLabels = listOf("LOCAL WORKSPACE", "OFFLINE ENGINE", "HEADER CONTROLS")
+                val zoneHeight = (h * 0.10f) * zones
                 for (index in 0 until 3) {
-                    val top = h * 0.5f - 24.dp.toPx() - (index + 1) * (zoneHeight + 6.dp.toPx())
+                    val top = h * 0.5f - 28.dp.toPx() - (index + 1) * (zoneHeight + 6.dp.toPx())
+                    val boxTopLeft = Offset(margin, top)
+                    val boxSize = Size(w - margin * 2f, zoneHeight)
                     drawRect(
                         color = palette.outlineVariant.copy(alpha = 0.7f),
-                        topLeft = Offset(margin, top),
-                        size = Size(w - margin * 2f, zoneHeight),
+                        topLeft = boxTopLeft,
+                        size = boxSize,
                         style = Stroke(width = 1.dp.toPx()),
                     )
+                    if (zones > 0.45f) {
+                        drawLaunchBoxLabel(
+                            measurer = measurer,
+                            label = zoneLabels[index],
+                            topLeft = boxTopLeft,
+                            boxSize = boxSize,
+                            color = palette.onSurfaceVariant.copy(alpha = ((zones - 0.45f) / 0.55f).coerceIn(0f, 0.85f)),
+                        )
+                    }
                 }
                 drawRect(
                     color = palette.primary.copy(alpha = 0.5f * zones),
@@ -678,4 +703,24 @@ fun LaunchAssemblyOverlay(
                 .padding(bottom = 40.dp),
         )
     }
+}
+
+private fun DrawScope.drawLaunchBoxLabel(
+    measurer: TextMeasurer,
+    label: String,
+    topLeft: Offset,
+    boxSize: Size,
+    color: Color,
+) {
+    if (boxSize.width <= 16f || boxSize.height <= 12f) return
+    val layout = measurer.measure(
+        text = label,
+        style = V4Type.control.copy(fontSize = 9.sp, letterSpacing = 0.8.sp, color = color),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        constraints = Constraints(maxWidth = (boxSize.width - 12.dp.toPx()).toInt().coerceAtLeast(1)),
+    )
+    val dx = (boxSize.width - layout.size.width) / 2f
+    val dy = (boxSize.height - layout.size.height) / 2f
+    drawText(layout, topLeft = Offset(topLeft.x + dx, topLeft.y + dy))
 }

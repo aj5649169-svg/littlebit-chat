@@ -1,5 +1,6 @@
 package com.littlebit.chat
 
+import com.littlebit.chat.engine.ReasoningTracker
 import com.littlebit.chat.engine.ThinkBlocks
 import org.junit.Assert.*
 import org.junit.Test
@@ -113,5 +114,76 @@ class ThinkBlocksTest {
         assertFalse(split.answer.contains(ThinkBlocks.SHORT_OPEN))
         assertFalse(split.answer.contains(ThinkBlocks.SHORT_CLOSE))
         assertFalse(split.answer.contains("compare presets"))
+    }
+
+    @Test fun emptyReasoningBlockProducesNullThinkAndCleanAnswer() {
+        val raw = ThinkBlocks.SHORT_OPEN + "\n\n" + ThinkBlocks.SHORT_CLOSE + "\n\nHey! How can I help?"
+        val split = ThinkBlocks.split(raw)
+        assertNull(split.think)
+        assertEquals("Hey! How can I help?", split.answer)
+        assertFalse(ThinkBlocks.hasMeaningfulReasoning(raw))
+    }
+
+    @Test fun orphanLeadingCloseTagDoesNotLeakIntoAnswer() {
+        val raw = "\n\n" + ThinkBlocks.SHORT_CLOSE + "\n\nHello there."
+        val split = ThinkBlocks.split(raw)
+        assertNull(split.think)
+        assertEquals("Hello there.", split.answer)
+    }
+
+    @Test fun streamingHoldbackPreventsPartialTagFlicker() {
+        val open = ThinkBlocks.SHORT_OPEN
+        val splitOpenPartial = ThinkBlocks.split("Hello ${open.substring(0, 4)}", streaming = true)
+        assertEquals("Hello ", splitOpenPartial.answer)
+        assertNull(splitOpenPartial.think)
+
+        val splitClosePartial = ThinkBlocks.split("${open}step 1</thi", streaming = true)
+        assertEquals("step 1", splitClosePartial.think)
+        assertEquals("", splitClosePartial.answer)
+    }
+
+    @Test fun literalTagsInsideCodeOrQuotedExamplesArePreserved() {
+        val open = ThinkBlocks.SHORT_OPEN
+        val close = ThinkBlocks.SHORT_CLOSE
+        val raw = buildString {
+            append(open).append("internal plan").append(close).append("\n\n")
+            append("Use `$open` inline or `\"$open\"` when explaining.\n\n")
+            append("```xml\n$open\n  demo\n$close\n```\n\n")
+            append("> $open\n> quoted line\n> $close")
+        }
+        val split = ThinkBlocks.split(raw)
+        assertEquals("internal plan", split.think)
+        assertTrue(split.answer.contains("`$open`"))
+        assertTrue(split.answer.contains("\"$open\""))
+        assertTrue(split.answer.contains("```xml\n$open\n  demo\n$close\n```"))
+        assertTrue(split.answer.contains("> $open"))
+        val stripped = ThinkBlocks.strip(raw)
+        assertFalse(stripped.contains("internal plan"))
+        assertTrue(stripped.contains("```xml\n$open\n  demo\n$close\n```"))
+    }
+
+    @Test fun reasoningTrackerIgnoresEmptyDelimitersAndTimesRealReasoning() {
+        val open = ThinkBlocks.SHORT_OPEN
+        val close = ThinkBlocks.SHORT_CLOSE
+
+        val emptyTracker = ReasoningTracker()
+        val bufEmpty = StringBuilder()
+        bufEmpty.append(open)
+        assertNull(emptyTracker.onAccumulated(bufEmpty, 0, 100L))
+        assertEquals(0L, emptyTracker.thinkingStartedMs)
+        bufEmpty.append("\n\n").append(close)
+        assertNull(emptyTracker.onAccumulated(bufEmpty, open.length, 450L))
+        assertNull(emptyTracker.completedSeconds)
+        assertNull(emptyTracker.finalizeAt(bufEmpty.toString(), 600L))
+
+        val realTracker = ReasoningTracker()
+        val bufReal = StringBuilder()
+        bufReal.append(open).append("checking")
+        assertNull(realTracker.onAccumulated(bufReal, 0, 1000L))
+        assertEquals(1000L, realTracker.thinkingStartedMs)
+        bufReal.append(close).append("Hi!")
+        val elapsed = realTracker.onAccumulated(bufReal, open.length + 4, 2400L)
+        assertNotNull(elapsed)
+        assertEquals(1.4, elapsed!!, 0.01)
     }
 }
