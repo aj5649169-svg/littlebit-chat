@@ -108,8 +108,17 @@ fun v4StatusInk(palette: V4Palette, tone: V4Tone): Color {
         V4Tone.WARNING -> palette.warning
         V4Tone.ERROR -> palette.error
     }
-    val needsLift = palette.isDark && (tone == V4Tone.SUCCESS || tone == V4Tone.WARNING || tone == V4Tone.ERROR)
-    return if (needsLift) lerp(base, palette.onSurface, 0.62f) else base
+    // The approved palette stays untouched; only text ink is adjusted. Small
+    // 8–10 sp labels need 4.5:1, and two light-mode inks fall short on the
+    // background (primary ≈4.45:1, warning ≈4.18:1). Dark status inks are
+    // lifted toward the foreground; light primary/warning are darkened by the
+    // smallest step that clears the threshold on background and surfaceLow.
+    val lift = when {
+        palette.isDark && (tone == V4Tone.SUCCESS || tone == V4Tone.WARNING || tone == V4Tone.ERROR) -> 0.62f
+        !palette.isDark && (tone == V4Tone.PRIMARY || tone == V4Tone.WARNING) -> 0.16f
+        else -> 0f
+    }
+    return if (lift > 0f) lerp(base, palette.onSurface, lift) else base
 }
 
 @Composable
