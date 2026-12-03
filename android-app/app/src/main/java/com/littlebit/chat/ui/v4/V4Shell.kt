@@ -1,6 +1,7 @@
 package com.littlebit.chat.ui.v4
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -27,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,11 +43,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.littlebit.chat.data.ChatSession
-import com.littlebit.chat.studio.ImageStudio
 import com.littlebit.chat.ui.AssistantsScreen
 import com.littlebit.chat.ui.ChatViewModel
 import com.littlebit.chat.ui.ModelApproval
-import com.littlebit.chat.ui.ModelHubScreen
 import com.littlebit.chat.ui.PluginsScreen
 import com.littlebit.chat.ui.PromptInspectorScreen
 import com.littlebit.chat.ui.RamGuardDialog
@@ -115,6 +115,7 @@ fun V4App(vm: ChatViewModel) {
     var visionSeen by remember { mutableStateOf(false) }
     var lastBackend by remember { mutableStateOf("") }
     var lastTheme by remember { mutableStateOf(settings.theme) }
+    var backProgress by remember { mutableFloatStateOf(0f) }
     val cinematic = rememberCinematicThemeController()
     val drawerOffset = remember { Animatable(1f) }
 
@@ -162,6 +163,17 @@ fun V4App(vm: ChatViewModel) {
             cinematicEvent = V4CineEvent.FIRST_RESPONSE
         }
         wasStreaming = vm.streamActive
+    }
+    // C08: the downloader reported COMPLETE. The control shows the confirmed
+    // transfer state; no hash verification is implied because none is performed.
+    LaunchedEffect(vm.modelDownload?.state, vm.modelDownload?.modelId) {
+        val transfer = vm.modelDownload
+        if (transfer?.state == com.littlebit.chat.data.ResumableModelDownloader.State.COMPLETE &&
+            !settings.v4FirstInstallSeen
+        ) {
+            settings.v4FirstInstallSeen = true
+            cinematicEvent = V4CineEvent.MODEL_INSTALL
+        }
     }
     LaunchedEffect(vm.dictating) {
         if (vm.dictating && !settings.v4FirstVoiceSeen) {
@@ -217,7 +229,19 @@ fun V4App(vm: ChatViewModel) {
 
     BackHandler(enabled = cinematicEvent != null) { cinematicEvent = null }
     BackHandler(enabled = drawerOpen) { drawerOpen = false }
-    BackHandler(enabled = cinematicEvent == null && !drawerOpen && route != V4Route.CHAT) { go(V4Route.CHAT) }
+    // A13: predictive back drives a bounded page push behind the gesture. The
+    // gesture only navigates when the system completes it; a cancelled gesture
+    // restores the exact route state.
+    PredictiveBackHandler(enabled = cinematicEvent == null && !drawerOpen && route != V4Route.CHAT) { progress ->
+        var completed = false
+        try {
+            progress.collect { backProgress = it.value }
+            completed = true
+        } finally {
+            backProgress = 0f
+            if (completed) go(V4Route.CHAT)
+        }
+    }
 
     ModelApproval(vm)
     RamGuardDialog(vm)
@@ -245,7 +269,14 @@ fun V4App(vm: ChatViewModel) {
                 }
             }
 
-            Box(Modifier.weight(1f)) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .graphicsLayer {
+                        translationX = backProgress * 56.dp.toPx()
+                        alpha = 1f - backProgress * 0.2f
+                    },
+            ) {
                 when (route) {
                     V4Route.CHAT -> V4ChatScreen(
                         vm = vm,
@@ -303,13 +334,13 @@ fun V4App(vm: ChatViewModel) {
                         onOpenCloud = { go(V4Route.CLOUD) },
                         onBack = { go(V4Route.CHAT) },
                     )
-                    V4Route.MODEL_HUB -> ModelHubScreen(
+                    V4Route.MODEL_HUB -> V4ModelHubScreen(
                         vm = vm,
                         onBack = { go(V4Route.CHAT) },
                         onOpenStudio = { go(V4Route.STUDIO) },
                         onMenu = { drawerOpen = true },
                     )
-                    V4Route.STUDIO -> ImageStudio(vm) { go(V4Route.CHAT) }
+                    V4Route.STUDIO -> V4StudioScreen(vm) { go(V4Route.CHAT) }
                     V4Route.ASSISTANTS -> AssistantsScreen(
                         vm = vm,
                         onBack = { go(V4Route.TOOLS) },
