@@ -994,10 +994,14 @@ private fun HubSearchField(query: String, onQueryChange: (String) -> Unit) {
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = {}),
             decorationBox = { inner ->
-                if (query.isEmpty()) {
-                    Text("Search the catalogue", style = V4Type.bodySm, color = palette.onSurfaceVariant)
+                // The placeholder has to share one layout with the field, not sit
+                // beside it, so it is drawn behind the caret in a Box.
+                Box {
+                    if (query.isEmpty()) {
+                        Text("Search the catalogue", style = V4Type.bodySm, color = palette.onSurfaceVariant)
+                    }
+                    inner()
                 }
-                inner()
             },
         )
         if (query.isNotEmpty()) {
