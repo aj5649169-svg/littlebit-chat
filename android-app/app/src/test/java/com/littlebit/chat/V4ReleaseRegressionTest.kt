@@ -1,0 +1,129 @@
+package com.littlebit.chat
+
+import com.littlebit.chat.ui.v4.MdBlock
+import com.littlebit.chat.ui.v4.MdParser
+import com.littlebit.chat.ui.v4.clampLorePage
+import com.littlebit.chat.ui.v4.hasResidualSecrets
+import com.littlebit.chat.ui.v4.redactSecrets
+import com.littlebit.chat.ui.v4.timestampedExportName
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Regressions for the release-blocking review findings.
+ *
+ * Each case fails on the code as reviewed: ordered lists rendered as paragraphs,
+ * a four-backtick block closed by three backticks, code trailing spaces eaten by
+ * `trimEnd`, camelCase JSON credentials surviving redaction, and a lore page
+ * index left past the last entry after a delete.
+ */
+class V4ReleaseRegressionTest {
+
+    // ------------------------------------------------------------- markdown
+
+    @Test
+    fun oneAndTwoDigitOrderedItemsAreLists() {
+        val blocks = MdParser.parse("1. First\n2. Second\n12. Twelfth\n")
+        val bullets = blocks.filterIsInstance<MdBlock.Bullet>()
+        assertEquals(3, bullets.size)
+        assertTrue(bullets.all { it.ordered })
+        assertEquals(listOf(1, 2, 3), bullets.map { it.index })
+        assertEquals(listOf("First", "Second", "Twelfth"), bullets.map { it.text })
+    }
+
+    @Test
+    fun orderedMarkerWithoutTextStaysParagraph() {
+        val blocks = MdParser.parse("2024. was a year\n")
+        assertTrue(blocks.none { it is MdBlock.Bullet })
+        assertTrue(blocks.single() is MdBlock.Paragraph)
+    }
+
+    @Test
+    fun fourBacktickFenceIsNotClosedByThree() {
+        val source = "````kotlin\nval a = 1\n```\nval b = 2\n````\n"
+        val code = MdParser.parse(source).filterIsInstance<MdBlock.Code>().single()
+        assertEquals("kotlin", code.language)
+        assertEquals("val a = 1\n```\nval b = 2", code.body)
+    }
+
+    @Test
+    fun longerClosingFenceIsAccepted() {
+        val source = "```\nbody\n`````\n"
+        val code = MdParser.parse(source).filterIsInstance<MdBlock.Code>().single()
+        assertEquals("body", code.body)
+    }
+
+    @Test
+    fun tildeFenceIsCode() {
+        val code = MdParser.parse("~~~python\nprint(1)\n~~~\n").filterIsInstance<MdBlock.Code>().single()
+        assertEquals("python", code.language)
+        assertEquals("print(1)", code.body)
+    }
+
+    @Test
+    fun codeKeepsIndentationAndTrailingSpaces() {
+        val source = "```python\ns = \"\"\"line  \n    indented\n\"\"\"\n```\n"
+        val code = MdParser.parse(source).filterIsInstance<MdBlock.Code>().single()
+        assertEquals("s = \"\"\"line  \n    indented\n\"\"\"", code.body)
+    }
+
+    // ------------------------------------------------------------- redaction
+
+    @Test
+    fun camelCaseJsonCredentialsAreMasked() {
+        val out = redactSecrets(
+            "{\"authToken\":\"auth-secret-value\",\"access_token\":\"access-secret-value\"," +
+                "\"client_secret\":\"client-secret-value\"}",
+        )
+        assertFalse(out.contains("auth-secret-value"))
+        assertFalse(out.contains("access-secret-value"))
+        assertFalse(out.contains("client-secret-value"))
+        assertFalse(hasResidualSecrets(out))
+    }
+
+    @Test
+    fun prefixedQueryAndHeaderFormsAreMasked() {
+        val out = redactSecrets("POST ?x-api-key=query-secret-value\nX-Api-Key: header-secret-value")
+        assertFalse(out.contains("query-secret-value"))
+        assertFalse(out.contains("header-secret-value"))
+        assertFalse(hasResidualSecrets(out))
+    }
+
+    @Test
+    fun residualGateFlagsUnredactedCamelCaseCredential() {
+        // The gate must see the same key family the redactor does, otherwise a
+        // missed pattern is exported instead of blocked.
+        assertTrue(hasResidualSecrets("{\"authToken\":\"still-here\"}"))
+        assertTrue(hasResidualSecrets("authToken=still-here"))
+    }
+
+    @Test
+    fun samplerFieldsAreNotTreatedAsCredentials() {
+        val input = "max_tokens=4096 tokenCount: 812"
+        assertEquals(input, redactSecrets(input))
+        assertFalse(hasResidualSecrets(input))
+    }
+
+    // --------------------------------------------------------------- lorebook
+
+    @Test
+    fun lorePageIsClampedToTheRemainingEntries() {
+        assertEquals(0, clampLorePage(0, 0))
+        assertEquals(0, clampLorePage(7, 0))
+        assertEquals(3, clampLorePage(9, 3))
+        assertEquals(3, clampLorePage(3, 3))
+        assertEquals(0, clampLorePage(-2, 5))
+    }
+
+    // ----------------------------------------------------------------- export
+
+    @Test
+    fun everyExportGetsItsOwnFileName() {
+        val first = timestampedExportName("littlebit-diagnostics", "txt", 1_700_000_000_000L)
+        val second = timestampedExportName("littlebit-diagnostics", "txt", 1_700_000_000_001L)
+        assertEquals("littlebit-diagnostics-1700000000000.txt", first)
+        assertFalse(first == second)
+    }
+}

@@ -578,19 +578,33 @@ fun V4StudioScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     if (vm.isLoaded) "UNLOAD CHAT MODEL & GENERATE" else "GENERATE",
                     onClick = {
                         val dir = stagedDir ?: return@V4Button
+                        // Snapshot every parameter before the render is dispatched:
+                        // the lambda runs later, and a read of `st` inside it would
+                        // observe whatever the sliders say by then, not what the
+                        // button promised when it was tapped.
+                        val prompt = st.prompt
+                        val negative = st.negative
+                        val width = st.shape.first
+                        val height = st.shape.second
+                        val steps = st.steps
+                        val strength = st.strength
+                        val seed = st.seed.toLongOrNull() ?: -1L
+                        val fast = st.fastPreset
+                        val source = st.source
+                        val strokes = st.strokes.toList()
                         vm.renderImage(null) {
                             generateBundle(
                                 dir,
-                                st.source,
-                                st.strokes.toList(),
-                                st.prompt,
-                                st.negative,
-                                st.shape.first,
-                                st.shape.second,
-                                st.steps,
-                                st.strength,
-                                st.seed.toLongOrNull() ?: -1L,
-                                st.fastPreset,
+                                source,
+                                strokes,
+                                prompt,
+                                negative,
+                                width,
+                                height,
+                                steps,
+                                strength,
+                                seed,
+                                fast,
                             )
                         }
                     },
@@ -606,7 +620,19 @@ fun V4StudioScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 V4ErrorModule(
                     title = "Image engine",
                     message = message,
-                    actions = { V4Button("DISMISS", { error = "" }, variant = V4ButtonVariant.GHOST, compact = true) },
+                    actions = {
+                        V4Button(
+                            "DISMISS",
+                            {
+                                error = ""
+                                // The engine error is view-model state; clearing only
+                                // the local copy leaves the module on screen forever.
+                                vm.studioError = null
+                            },
+                            variant = V4ButtonVariant.GHOST,
+                            compact = true,
+                        )
+                    },
                 )
             }
 
@@ -656,8 +682,12 @@ fun V4StudioScreen(vm: ChatViewModel, onBack: () -> Unit) {
                             scope.launch {
                                 catchingCancellation {
                                     val uri = withContext(Dispatchers.IO) {
-                                        val file = File(context.cacheDir, "exports/LittleBit.png")
-                                        file.parentFile?.mkdirs()
+                                        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                                        pruneStagedExports(dir, keep = 4)
+                                        val file = File(
+                                            dir,
+                                            timestampedExportName("littlebit-image", "png", System.currentTimeMillis()),
+                                        )
                                         file.outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
                                         androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".exports", file)
                                     }

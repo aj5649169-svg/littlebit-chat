@@ -63,7 +63,8 @@ internal sealed interface MdBlock {
 
 internal object MdParser {
 
-    private val ORDERED = Regex("^\\d{1,3}\\.")
+    /** `1. ` / `12. ` at the very start of a line, marker and gap included. */
+    private val ORDERED = Regex("^\\d{1,3}\\.\\s+")
 
     /** Splits a message into blocks. Pure; no Android or Compose types. */
     fun parse(source: String): List<MdBlock> {
@@ -73,6 +74,8 @@ internal object MdParser {
         val code = StringBuilder()
         val table = ArrayList<List<String>>()
         var inCode = false
+        var fenceMarker = '`'
+        var fenceLength = 0
         var language = ""
         var orderedIndex = 0
 
@@ -93,23 +96,35 @@ internal object MdParser {
         for (rawLine in source.lineSequence()) {
             val line = rawLine.trimEnd()
             val trimmed = line.trimStart()
-            if (trimmed.startsWith("```")) {
-                if (inCode) {
-                    blocks += MdBlock.Code(language, code.toString().trimEnd())
-                    code.setLength(0)
-                    inCode = false
-                    language = ""
-                } else {
-                    flushParagraph()
-                    inCode = true
-                    language = trimmed.removePrefix("```").trim()
-                }
+            val fence = fenceRun(trimmed)
+            // CommonMark: the closing fence must use the opener's marker family,
+            // be at least as long, and carry nothing but whitespace after the run.
+            if (inCode && fence != null && fence.first == fenceMarker &&
+                fence.second >= fenceLength && trimmed.drop(fence.second).isBlank()
+            ) {
+                blocks += MdBlock.Code(language, code.toString().removeSuffix("\n"))
+                code.setLength(0)
+                inCode = false
+                language = ""
+                fenceMarker = '`'
+                fenceLength = 0
                 continue
             }
             if (inCode) {
-                code.append(line).append('\n')
+                // Literal content: indentation and trailing spaces inside a fence
+                // are data (a Python string literal keeps them), not padding.
+                code.append(rawLine).append('\n')
                 continue
             }
+            if (fence != null) {
+                flushParagraph()
+                inCode = true
+                fenceMarker = fence.first
+                fenceLength = fence.second
+                language = trimmed.drop(fence.second).trim()
+                continue
+            }
+            val orderedMatch = ORDERED.find(trimmed)?.takeIf { it.range.first == 0 }
             val cells = tableCells(trimmed)
             if (cells != null) {
                 flushParagraph()
@@ -140,13 +155,13 @@ internal object MdParser {
                     flushParagraph()
                     blocks += MdBlock.Bullet(ordered = false, index = 0, text = trimmed.drop(2).trim())
                 }
-                ORDERED.matches(trimmed.take(4)) -> {
+                orderedMatch != null -> {
                     flushParagraph()
                     orderedIndex += 1
                     blocks += MdBlock.Bullet(
                         ordered = true,
                         index = orderedIndex,
-                        text = trimmed.substringAfter('.').trim(),
+                        text = trimmed.substring(orderedMatch.range.last + 1).trim(),
                     )
                 }
                 else -> {
@@ -155,10 +170,18 @@ internal object MdParser {
                 }
             }
         }
-        if (inCode && code.isNotEmpty()) blocks += MdBlock.Code(language, code.toString().trimEnd())
+        if (inCode && code.isNotEmpty()) blocks += MdBlock.Code(language, code.toString().removeSuffix("\n"))
         flushTable()
         flushParagraph()
         return blocks
+    }
+
+    /** Marker character and run length of a fence line, or null. */
+    private fun fenceRun(trimmed: String): Pair<Char, Int>? {
+        val marker = trimmed.firstOrNull() ?: return null
+        if (marker != '`' && marker != '~') return null
+        val run = trimmed.takeWhile { it == marker }.length
+        return if (run >= 3) marker to run else null
     }
 
     /** Cells of a `| a | b |` row, or null when the line is not a table row. */

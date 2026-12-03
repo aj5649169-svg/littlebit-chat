@@ -12,15 +12,28 @@ package com.littlebit.chat.ui.v4
  * exporter re-checks the redacted text and refuses to share if anything still
  * looks like a credential.
  */
+
+/**
+ * Names that carry a credential, with the prefixes providers actually emit:
+ * `authToken`, `access_token`, `refresh-token`, `client_secret`, `x-api-key`.
+ * The prefix list is explicit on purpose — a generic `token` match would also
+ * redact sampler fields such as `max_tokens` and `tokenCount`, which are
+ * diagnostics, not secrets.
+ */
+private const val SECRET_KEY =
+    "(?:(?:auth|access|refresh|id|api|client|x|bearer|session)[-_])?" +
+        "(?:api[-_]?key|apikey|token|secret|password|authorization|credential)"
+
 private val BEARER = Regex("(?i)(bearer\\s+)[A-Za-z0-9._\\-]{8,}")
 private val SK_KEY = Regex("(?i)\\bsk-[A-Za-z0-9._\\-]{6,}")
-private val API_PARAM = Regex("(?i)((api[-_]?key|apikey|token|secret|password)\\s*[=:]\\s*)[^\\s,;&\\\"']+")
+private val API_PARAM = Regex("(?i)($SECRET_KEY\\s*[=:]\\s*)[^\\s,;&\\\"']+")
 private val QUOTED_API_PARAM = Regex(
-    "(?i)((?:api[-_]?key|apikey|token|secret|password)\\s*[=:]\\s*\")[^\"]*(\")",
+    "(?i)($SECRET_KEY\\s*[=:]\\s*\\\")[^\\\"]*(\\\")",
 )
+
 private val AUTH_HEADER = Regex("(?i)(authorization\\s*[=:]\\s*)[^\\n\\r]+")
 private val JSON_SECRET = Regex(
-    "(?i)(\"(?:api[-_]?key|apikey|token|secret|password|authorization)\"\\s*:\\s*\")[^\"]*(\")",
+    "(?i)(\\\"$SECRET_KEY\\\"\\s*:\\s*\\\")[^\\\"]*(\\\")",
 )
 private val PRIVATE_KEY_BLOCK = Regex(
     "-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----",
@@ -32,14 +45,17 @@ private val GOOGLE_API_KEY = Regex("\\bAIza[0-9A-Za-z_\\-]{35}\\b")
 /**
  * Markers that should never survive redaction. The negative lookaheads skip the
  * bullet mask itself, so a redacted `api_key=••••••••` is not flagged again.
+ * Every key form the redactor understands is also checked here; a key that one
+ * list knows and the other does not is an export that either leaks or blocks
+ * itself.
  */
 private val RESIDUAL_SECRETS = listOf(
     Regex("(?i)bearer\\s+(?!•{4})[A-Za-z0-9._\\-]{8,}"),
     Regex("\\bsk-(?!•)[A-Za-z0-9._\\-]{6,}"),
-    Regex("(?i)(api[-_]?key|apikey|token|secret|password)\\s*[=:]\\s*(?!•)[^\\s,;&\\\"']+"),
-    Regex("(?i)(api[-_]?key|apikey|token|secret|password)\\s*[=:]\\s*\"(?!•)[^\"]+\""),
+    Regex("(?i)($SECRET_KEY)\\s*[=:]\\s*(?!•)[^\\s,;&\\\"']+"),
+    Regex("(?i)($SECRET_KEY)\\s*[=:]\\s*\\\"(?!•)[^\\\"]+\\\""),
     Regex("(?i)authorization\\s*[=:]\\s*(?!•)\\S[^\\n\\r]*"),
-    Regex("(?i)\"(?:api[-_]?key|apikey|token|secret|password|authorization)\"\\s*:\\s*\"(?!•)[^\"]+\""),
+    Regex("(?i)\\\"$SECRET_KEY\\\"\\s*:\\s*\\\"(?!•)[^\\\"]+\\\""),
     PRIVATE_KEY_MARKER,
     AWS_ACCESS_KEY,
     GOOGLE_API_KEY,

@@ -42,7 +42,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const TYPES = {
@@ -88,12 +88,29 @@ export function resolveFile(root, pathname) {
   } catch {
     return null // a malformed escape is a request the build cannot answer
   }
+  let realRoot
+  try {
+    realRoot = realpathSync(root)
+  } catch {
+    return null
+  }
   const tries = p.endsWith('/') ? [`${p}index.html`] : extname(p) ? [p] : [`${p}/index.html`, `${p}.html`]
   for (const t of tries) {
     const f = join(root, t)
     const rel = relative(root, f)
     if (rel.startsWith('..') || isAbsolute(rel)) continue
-    if (existsSync(f) && statSync(f).isFile()) return f
+    if (!existsSync(f) || !statSync(f).isFile()) continue
+    // The lexical check above cannot see a symlink inside the build that points
+    // at, say, ~/.ssh. Resolve the real path and serve only what is really under
+    // the real root; a link that escapes is refused like any other miss.
+    try {
+      const real = realpathSync(f)
+      const realRel = relative(realRoot, real)
+      if (realRel.startsWith('..') || isAbsolute(realRel)) continue
+    } catch {
+      continue
+    }
+    return f
   }
   return null
 }
@@ -120,7 +137,9 @@ export async function shoot({ root, shots, origin = 'http://site.test', chrome }
   if (process.platform === 'linux') flags.push('--disable-dev-shm-usage')
   // A CI runner (Ubuntu 24.04 restricts the user namespaces the sandbox needs) serves only the
   // local fixture here, so the sandbox is dropped there too.
-  if ((typeof process.getuid === 'function' && process.getuid() === 0) || (process.env.CI && process.platform === 'linux')) flags.push('--no-sandbox')
+  // Only an actual root user needs the sandbox off: Chrome refuses to start as
+  // uid 0. A non-root CI runner keeps the sandbox instead of silently losing it.
+  if (typeof process.getuid === 'function' && process.getuid() === 0) flags.push('--no-sandbox')
   flags.push('about:blank')
   const browser = spawn(bin, flags, { stdio: ['ignore', 'ignore', 'pipe'] })
 
@@ -341,7 +360,16 @@ async function selfTest() {
     if (!problems.length) console.log('OK   [shoot self-test]: routes from disk, segments, scaling, reduced motion, overflow, console errors, exceptions and missing files reported; a failed shot fails alone; nothing outside the root is served')
     return problems.length ? 1 : 0
   } finally {
-    rmSync(parent, { recursive: true, force: true })
+    // Remove only the fixture this run created: a directory directly under the OS
+    // temp root whose name carries the run prefix. A path that does not prove that
+    // ownership is left alone rather than recursively deleted.
+    try {
+      const real = realpathSync(parent)
+      const tmp = realpathSync(tmpdir())
+      if (dirname(real) === tmp && basename(real).startsWith('bunshin-shoot-')) {
+        rmSync(real, { recursive: true, force: true })
+      }
+    } catch {}
   }
 }
 

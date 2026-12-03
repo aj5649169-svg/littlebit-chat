@@ -1,6 +1,12 @@
 package com.littlebit.chat.ui.v4
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
@@ -11,6 +17,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -396,7 +403,8 @@ fun V4Chip(
         modifier = modifier
             .heightIn(min = 48.dp)
             .v4PressOffset(interaction, distance = 1.dp)
-            .clickable(
+            .selectable(
+                selected = selected,
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled,
@@ -538,7 +546,7 @@ fun V4Segmented(
                     Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
-                        .clickable(role = Role.Tab) { onSelect(index) }
+                        .selectable(selected = active, role = Role.Tab) { onSelect(index) }
                         .padding(horizontal = 4.dp, vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
@@ -737,9 +745,10 @@ fun V4ProgressTrack(
     val p = LocalV4Palette.current
     val sweep = rememberV4Sweep(active = active && fraction == null, durationMs = 1000)
     val target = (fraction ?: 0f).coerceIn(0f, 1f)
+    val motion = LocalV4Motion.current
     val measured by animateFloatAsState(
         targetValue = target,
-        animationSpec = tween(250, easing = V4Ease.Linear),
+        animationSpec = if (motion.reduced) tween(0) else tween(motion.duration(250), easing = V4Ease.Linear),
         label = "v4-progress",
     )
     Box(
@@ -1003,7 +1012,11 @@ fun V4Expander(
                 modifier = Modifier.size(18.dp),
             )
         }
-        AnimatedVisibility(visible = expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = if (LocalV4Motion.current.reduced) EnterTransition.None else expandVertically() + fadeIn(),
+            exit = if (LocalV4Motion.current.reduced) ExitTransition.None else shrinkVertically() + fadeOut(),
+        ) {
             Column(Modifier.padding(bottom = 8.dp), content = content)
         }
         V4Divider()

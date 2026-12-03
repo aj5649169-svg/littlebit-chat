@@ -498,8 +498,10 @@ fun V4ChatScreen(
             initial = editDraft,
             onDismiss = { editingIndex = null },
             onSave = { text ->
-                vm.editMessage(index, text)
-                editingIndex = null
+                // Keep the sheet open on a refused edit so the draft is not lost.
+                val saved = vm.editMessage(index, text)
+                if (saved) editingIndex = null
+                saved
             },
         )
     }
@@ -984,6 +986,11 @@ private fun Composer(
                 }
             }
 
+            // A send is valid with text, with an attachment, or with a draft carried
+            // across a model reload; the view model makes the final call.
+            val canDispatch = !state.busy &&
+                (state.modelLoaded || state.cloudMode) &&
+                (state.input.isNotBlank() || state.attachments > 0)
             Row(verticalAlignment = Alignment.Bottom) {
                 V4IconButton(LbIcons.Attach, "Composer tools", onClick = { toolsOpen = true })
                 // A42: the composer grows with its content instead of jumping.
@@ -996,9 +1003,11 @@ private fun Composer(
                         value = state.input,
                         onValueChange = vm::onInputChange,
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = if (vm.isLoaded || vm.cloudMode) "Message LittleBit…" else "Load a model to start",
+                        placeholder = if (vm.isLoaded || vm.cloudMode) "Message LittleBit…" else "Draft a message · load a model to send",
                         minHeight = 44.dp,
-                        enabled = vm.isLoaded || vm.cloudMode,
+                        // Drafting is independent of the engine: an idle unload must not
+                        // lock the field the next question is typed into.
+                        enabled = true,
                     )
                 }
                 V4IconButton(
@@ -1031,8 +1040,10 @@ private fun Composer(
                                 }
                                 vm.send()
                             },
-                            selected = state.canSend,
-                            enabled = state.canSend,
+                            // Attachment-only turns and a draft carried across a model
+                            // reload are valid; the view model validates, not the button.
+                            selected = canDispatch,
+                            enabled = canDispatch,
                             iconSize = 18.dp,
                         )
                     }
@@ -1423,9 +1434,10 @@ private fun EmptyConversation(
 // ------------------------------------------------------------ edit message
 
 @Composable
-private fun EditMessageSheet(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+private fun EditMessageSheet(initial: String, onDismiss: () -> Unit, onSave: (String) -> Boolean) {
     val palette = LocalV4Palette.current
     var draft by remember(initial) { mutableStateOf(initial) }
+    var rejected by remember(initial) { mutableStateOf(false) }
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
         V4SheetSurface {
             Text("EDIT PROMPT", style = V4Type.titleMd, color = palette.onSurface)
@@ -1442,8 +1454,21 @@ private fun EditMessageSheet(initial: String, onDismiss: () -> Unit, onSave: (St
             }
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                V4Button("SAVE", { onSave(draft) }, compact = true, enabled = draft.isNotBlank())
+                V4Button(
+                    "SAVE",
+                    { rejected = !onSave(draft) },
+                    compact = true,
+                    enabled = draft.isNotBlank(),
+                )
                 V4Button("CANCEL", onDismiss, variant = V4ButtonVariant.GHOST, compact = true)
+            }
+            if (rejected) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "NOT SAVED · generation is busy or this turn no longer exists",
+                    style = V4Type.monoSm,
+                    color = v4StatusInk(V4Tone.WARNING),
+                )
             }
         }
     }

@@ -353,6 +353,23 @@ private fun ArchiveRow(
  * trace. Export status is only `EXPORTED` when the file write and the share
  * intent both succeeded.
  */
+/**
+ * Unique staged-file name for one export. Pinned to the millisecond so a failed
+ * handoff, a retried share and two exports in the same minute never collide.
+ */
+internal fun timestampedExportName(prefix: String, extension: String, epochMillis: Long): String =
+    "$prefix-$epochMillis.$extension"
+
+/** Keeps the newest [keep] staged files and deletes the rest; [keep] = 0 clears all. */
+internal fun pruneStagedExports(dir: File, keep: Int) {
+    runCatching {
+        dir.listFiles()
+            ?.sortedByDescending { it.lastModified() }
+            ?.drop(keep)
+            ?.forEach { it.delete() }
+    }
+}
+
 @Composable
 fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () -> Unit = {}) {
     val palette = LocalV4Palette.current
@@ -363,10 +380,13 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () ->
 
     fun refresh() {
         val redacted = redactSecrets(vm.diagnosticsReport())
-        report = if (hasResidualSecrets(redacted)) {
-            "TRACE HIDDEN · residual credential detected"
-        } else {
-            redacted
+        val residual = hasResidualSecrets(redacted)
+        // Display is gated exactly like export: a pattern the redactor missed must
+        // not reach a screenshot or a screen recording either.
+        report = if (residual) "" else redacted
+        if (residual) {
+            exported = false
+            status = "TRACE HIDDEN · RESIDUAL CREDENTIAL"
         }
     }
 
@@ -382,13 +402,16 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () ->
             return
         }
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val file = File(exportDir, "littlebit-diagnostics.txt")
+        pruneStagedExports(exportDir, keep = 4)
+        // A fresh name per export: reusing one file lets a recipient holding a
+        // still-valid read grant open a later trace than the one it was given.
+        val file = File(exportDir, timestampedExportName("littlebit-diagnostics", "txt", System.currentTimeMillis()))
         val wrote = runCatching {
             file.writeText(redacted)
             true
         }.getOrDefault(false)
-        exported = wrote
         if (!wrote) {
+            exported = false
             status = "EXPORT FAILED · nothing written"
             return
         }
@@ -406,8 +429,17 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () ->
             )
             true
         }.getOrDefault(false)
-        status = if (shared) "EXPORTED · CREDENTIALS REDACTED" else "WRITTEN · SHARE UNAVAILABLE"
-        if (shared) onExported()
+        if (shared) {
+            exported = true
+            status = "EXPORTED · CREDENTIALS REDACTED"
+            onExported()
+        } else {
+            // An unshared file is still readable by whoever already holds a grant
+            // to the exports directory, so a failed handoff removes it.
+            exported = false
+            runCatching { file.delete() }
+            status = "SHARE UNAVAILABLE · staged file removed"
+        }
     }
 
     LaunchedEffect(Unit) { refresh() }
@@ -440,6 +472,7 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () ->
                         vm.clearDiagnostics()
                         report = ""
                         exported = false
+                        pruneStagedExports(File(context.cacheDir, "exports"), keep = 0)
                         status = "TRACE CLEARED"
                     },
                     variant = V4ButtonVariant.OUTLINE,
@@ -550,13 +583,23 @@ fun V4CloudScreen(vm: ChatViewModel, onBack: () -> Unit) {
         if (vm.cloudAuthFailed) keyJolt += 1
     }
     // A127: the handshake result replaces the in-flight label once it lands.
-    LaunchedEffect(vm.cloudBusy) {
-        if (!vm.cloudBusy && status == "TESTING…") {
-            status = if (vm.cloudModels.isEmpty()) {
-                "NO MODELS · the handshake returned an empty list"
-            } else {
-                "${vm.cloudModels.size} MODELS RETURNED"
-            }
+    // The handshake outcome is owned by a boolean, not by a status string: a
+    // reworded label or an early error must not be able to strand the panel.
+    var verifying by remember { mutableStateOf(false) }
+    var verifySawBusy by remember { mutableStateOf(false) }
+    LaunchedEffect(vm.cloudBusy, verifying) {
+        if (!verifying) return@LaunchedEffect
+        if (vm.cloudBusy) {
+            verifySawBusy = true
+            return@LaunchedEffect
+        }
+        if (!verifySawBusy) return@LaunchedEffect
+        verifying = false
+        verifySawBusy = false
+        status = if (vm.cloudModels.isEmpty()) {
+            "HANDSHAKE FAILED · no models returned"
+        } else {
+            "${vm.cloudModels.size} MODELS RETURNED"
         }
     }
 
@@ -662,7 +705,9 @@ fun V4CloudScreen(vm: ChatViewModel, onBack: () -> Unit) {
                             status = "INVALID · $problem"
                         } else {
                             vm.fetchCloudModels()
-                            status = "TESTING…"
+                            status = null
+                            verifying = true
+                            verifySawBusy = false
                         }
                     },
                     variant = V4ButtonVariant.OUTLINE,
@@ -681,14 +726,14 @@ fun V4CloudScreen(vm: ChatViewModel, onBack: () -> Unit) {
             }
             val busy = vm.cloudBusy
             val models = vm.cloudModels
-            if (status == "TESTING…") {
+            if (verifying) {
                 // A66: the indeterminate rule is the handshake pulse and only runs
                 // while the request is actually in flight.
                 V4ProgressTrack(fraction = null, active = busy)
                 Text(
-                    if (busy) "HANDSHAKE IN FLIGHT…" else "${models.size} MODELS RETURNED",
+                    if (busy) "HANDSHAKE IN FLIGHT…" else "AWAITING PROVIDER REPLY…",
                     style = V4Type.monoSm,
-                    color = if (models.isEmpty() && !busy) v4StatusInk(V4Tone.WARNING) else palette.onSurfaceVariant,
+                    color = palette.onSurfaceVariant,
                 )
             }
             if (vm.cloudAuthFailed) {
@@ -706,7 +751,7 @@ fun V4CloudScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     color = v4StatusInk(V4Tone.WARNING),
                 )
             }
-            status?.takeIf { it != "TESTING…" }?.let {
+            status?.let {
                 Text(it, style = V4Type.monoSm, color = palette.onSurfaceVariant)
             }
             if (models.isNotEmpty()) {

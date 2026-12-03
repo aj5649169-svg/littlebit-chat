@@ -112,6 +112,9 @@ fun V4App(vm: ChatViewModel) {
     val motion = LocalV4Motion.current
     val settings = vm.settings
     var routeName by rememberSaveable { mutableStateOf(V4Route.CHAT.name) }
+    // The route that opened the current one. Back pops this, it does not teleport
+    // to Chat from a screen that was reached from Workspace or Tools.
+    var routeBack by rememberSaveable { mutableStateOf(V4Route.CHAT.name) }
     val requestedRoute = V4Route.entries.firstOrNull { it.name == routeName } ?: V4Route.CHAT
     val route =
         if (requestedRoute == V4Route.CLOUD && !vm.cloudSupported) V4Route.CHAT else requestedRoute
@@ -142,8 +145,15 @@ fun V4App(vm: ChatViewModel) {
             drawerOpen = false
             return
         }
+        if (target.name != route.name) routeBack = route.name
         routeName = target.name
         drawerOpen = false
+    }
+
+    fun goBack() {
+        val previous = V4Route.entries.firstOrNull { it.name == routeBack } ?: V4Route.CHAT
+        routeName = previous.name
+        routeBack = V4Route.CHAT.name
     }
 
     // A12: velocity-free but cancellable drawer slide; instant under reduced motion.
@@ -268,7 +278,7 @@ fun V4App(vm: ChatViewModel) {
             completed = true
         } finally {
             backProgress = 0f
-            if (completed) go(V4Route.CHAT)
+            if (completed) goBack()
         }
     }
 
@@ -702,8 +712,15 @@ private fun DrawerContent(
     onClose: () -> Unit,
 ) {
     val palette = LocalV4Palette.current
-    val sessions = vm.sortedSessions.take(6)
     var query by remember { mutableStateOf("") }
+    val allSessions = vm.sortedSessions
+    // A query searches the whole archive; only the unfiltered list is capped, so
+    // a session older than the six most recent is still reachable by name.
+    val sessions = if (query.isBlank()) {
+        allSessions.take(6)
+    } else {
+        allSessions.filter { it.title.contains(query.trim(), ignoreCase = true) }
+    }
     Column(
         Modifier
             .fillMaxSize()

@@ -85,6 +85,10 @@ import kotlinx.coroutines.withContext
  * screen never re-implements scanning or context injection, and token counts
  * are labelled as character-based estimates rather than fabricated precision.
  */
+/** Page 0 is the contents page; entries occupy 1..[entryCount]. */
+internal fun clampLorePage(page: Int, entryCount: Int): Int =
+    page.coerceIn(0, entryCount.coerceAtLeast(0))
+
 @Composable
 fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
     val palette = LocalV4Palette.current
@@ -281,8 +285,11 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     loreSaveError = null
                 },
                 onDeleteEntry = { entry ->
-                    vm.saveLorebook(openBook.copy(entries = openBook.entries.filterNot { it.id == entry.id }))
-                    if (pageIndex > openBook.entries.size - 1) pageIndex = (openBook.entries.size - 1).coerceAtLeast(0)
+                    val remaining = openBook.entries.filterNot { it.id == entry.id }
+                    vm.saveLorebook(openBook.copy(entries = remaining))
+                    // Clamp against the list that will exist after the save. The old
+                    // size leaves the reader on a page past the last entry.
+                    pageIndex = clampLorePage(pageIndex, remaining.size)
                 },
                 onAddEntry = {
                     editorBook = openBook
@@ -301,32 +308,35 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
         } else {
             // ------------------------------------------------------------ reader
             val entries = openBook.entries
-            val bookmarked = settings.v4LoreBookmark == "${openBook.id}#$pageIndex"
+            // Defensive: entries can be removed while the reader keeps its page, so
+            // every index below comes from one clamped value.
+            val safePage = clampLorePage(pageIndex, entries.size)
+            val bookmarked = settings.v4LoreBookmark == "${openBook.id}#$safePage"
             val keywordsTotal = entries.sumOf { it.content.length / 4 }
             Column(Modifier.weight(1f).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    V4Chip("◀ PREV", selected = false, onClick = { turnTo(pageIndex - 1) }, enabled = pageIndex > 0)
+                    V4Chip("◀ PREV", selected = false, onClick = { turnTo(safePage - 1) }, enabled = safePage > 0)
                     Text(
-                        "PAGE ${(pageIndex + 1).toString().padStart(2, '0')} / ${(entries.size + 1).toString().padStart(2, '0')}",
+                        "PAGE ${(safePage + 1).toString().padStart(2, '0')} / ${(entries.size + 1).toString().padStart(2, '0')}",
                         style = V4Type.monoSm,
                         color = palette.onSurface,
                         modifier = Modifier.weight(1f),
                         textAlign = TextAlign.Center,
                     )
-                    V4Chip("NEXT ▶", selected = false, onClick = { turnTo(pageIndex + 1) }, enabled = pageIndex < entries.size)
+                    V4Chip("NEXT ▶", selected = false, onClick = { turnTo(safePage + 1) }, enabled = safePage < entries.size)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     V4Chip(
                         if (bookmarked) "BOOKMARKED" else "BOOKMARK",
                         selected = bookmarked,
                         onClick = {
-                            settings.v4LoreBookmark = if (bookmarked) "" else "${openBook.id}#$pageIndex"
+                            settings.v4LoreBookmark = if (bookmarked) "" else "${openBook.id}#$safePage"
                         },
                     )
-                    if (pageIndex > 0) {
+                    if (safePage > 0) {
                         V4Chip("EDIT PAGE", selected = false, onClick = {
                             editorBook = openBook
-                            editorTarget = entries[pageIndex - 1]
+                            editorTarget = entries.getOrNull(safePage - 1)
                         })
                     }
                     Spacer(Modifier.weight(1f))
