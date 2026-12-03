@@ -9,10 +9,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -417,7 +422,12 @@ fun V4ModelHubScreen(
                         }
                         if (catalog == null) {
                             item(key = "catalog-loading") {
-                                Text("Loading catalogue…", style = V4Type.bodySm, color = palette.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp))
+                                // A06: the catalogue and the local GGUF scan are actually
+                                // running, so an indeterminate sweep marks the scan without
+                                // claiming a fraction nobody reported.
+                                Text("Scanning catalogue and local GGUF folders…", style = V4Type.bodySm, color = palette.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
+                                CatalogScanSweep()
+                                Spacer(Modifier.height(6.dp))
                             }
                         } else if (matches.isEmpty()) {
                             item(key = "catalog-empty") {
@@ -708,6 +718,11 @@ private fun LocalModelRow(
     val context = LocalContext.current
     val palette = LocalV4Palette.current
     val scope = rememberCoroutineScope()
+    // A90: the row marks the model the engine actually has resident, from the
+    // ViewModel's active path — not from whichever row was tapped last.
+    val active = vm.isLoaded && vm.activeModelPath == file.absolutePath
+    val activeAccent = remember { Animatable(if (active) 1f else 0f) }
+    LaunchedEffect(active) { activeAccent.animateTo(if (active) 1f else 0f, tween(220)) }
     var projector by remember(file.absolutePath) { mutableStateOf(vm.projectorForModel(file.absolutePath)) }
     var importing by remember(file.absolutePath) { mutableStateOf(false) }
     val pickProjector = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -730,6 +745,17 @@ private fun LocalModelRow(
         }
     }
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        // A90: the accent rule draws itself once the active model is resident.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .graphicsLayer {
+                    scaleX = activeAccent.value
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                }
+                .background(palette.primary),
+        )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(modelTitle(file.name), style = V4Type.titleSm, color = palette.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -755,7 +781,13 @@ private fun LocalModelRow(
                 }
                 MmprojLinkRule(linked = projector != null)
             }
-            V4Button("LOAD", onLoad, variant = V4ButtonVariant.PRIMARY, compact = true, enabled = enabled)
+            V4Button(
+                if (active) "ACTIVE" else "LOAD",
+                onLoad,
+                variant = V4ButtonVariant.PRIMARY,
+                compact = true,
+                enabled = enabled && !active,
+            )
         }
         HeaderSummary(vm, file.absolutePath)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -986,7 +1018,16 @@ private fun DownloadBlock(
                     V4Chip("RETRY", false, onResume)
                     V4Chip("DISMISS", false, onCancel)
                 }
-                ResumableModelDownloader.State.CANCELLED -> V4Chip("DOWNLOAD", false, onRestart)
+                ResumableModelDownloader.State.CANCELLED -> {
+                    // A71: cancelling states what remains on disk instead of implying
+                    // the partial transfer was removed.
+                    Text(
+                        "Cancelled · the partial file is kept for a restart",
+                        style = V4Type.monoSm.copy(fontSize = 9.sp),
+                        color = palette.onSurfaceVariant,
+                    )
+                    V4Chip("DOWNLOAD", false, onRestart)
+                }
                 ResumableModelDownloader.State.COMPLETE -> Text(
                     "Download complete.",
                     style = V4Type.monoSm.copy(fontSize = 9.sp),
@@ -1066,6 +1107,31 @@ private fun HubSpecRow(label: String, value: String) {
 }
 
 /** A80: the stamp appears only once the engine reports a loaded model. */
+@Composable
+private fun CatalogScanSweep() {
+    val palette = LocalV4Palette.current
+    val motion = LocalV4Motion.current
+    if (motion.reduced) {
+        Box(Modifier.fillMaxWidth().height(2.dp).background(palette.outline))
+        return
+    }
+    val transition = rememberInfiniteTransition(label = "catalog-scan")
+    val progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(motion.duration(1100), easing = LinearEasing)),
+        label = "catalog-scan-x",
+    )
+    Canvas(Modifier.fillMaxWidth().height(2.dp)) {
+        val segment = size.width * 0.22f
+        drawRect(
+            color = palette.primary.copy(alpha = 0.75f),
+            topLeft = Offset((size.width + segment) * progress - segment, 0f),
+            size = Size(segment, size.height),
+        )
+    }
+}
+
 @Composable
 private fun ModelReadyStamp(ready: Boolean) {
     val palette = LocalV4Palette.current

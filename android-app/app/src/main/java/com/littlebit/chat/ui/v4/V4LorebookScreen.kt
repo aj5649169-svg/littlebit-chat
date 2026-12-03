@@ -60,7 +60,10 @@ import com.littlebit.chat.data.lore.Lorebook
 import com.littlebit.chat.ui.ChatViewModel
 import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Type
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
+import kotlinx.coroutines.delay
 import com.littlebit.chat.ui.v4.motion.V4Ease
 import com.littlebit.chat.ui.v4.motion.rememberV4Haptics
 import kotlinx.coroutines.CancellationException
@@ -103,6 +106,9 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
     val tilt = rememberV4SensorTilt(motion.allowSensorMotion)
     val coverOpen = remember { Animatable(0f) }
     val flap = remember { Animatable(0f) }
+    // BK03: the cascade owns three page layers so a contents jump can fold several
+    // pages on one clock instead of serialising a single flap.
+    val cascadeFlaps = remember { List(3) { Animatable(0f) } }
     // The picker callback only starts the work: the stream is copied on an IO
     // dispatcher with a hard size cap and cooperative cancellation, so a huge or
     // hostile document can neither block the frame nor exhaust the heap.
@@ -161,11 +167,19 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 pageIndex = clamped
                 return@launch
             }
-            repeat(cascade) {
-                flap.snapTo(0f)
-                flap.animateTo(1f, tween(motion.duration(180), easing = V4Ease.Arch))
-                flap.snapTo(0f)
+            // BK03: one clock, three overlapping folds. Each layer starts 70 ms
+            // after the previous one, so the cascade is synchronised rather than
+            // three flips queued end to end.
+            val layers = (listOf(flap) + cascadeFlaps).take(cascade.coerceIn(1, cascadeFlaps.size + 1))
+            val folds = layers.mapIndexed { index, layer ->
+                launch {
+                    delay(index * 70L)
+                    layer.snapTo(0f)
+                    layer.animateTo(1f, tween(motion.duration(200), easing = V4Ease.Arch))
+                    layer.snapTo(0f)
+                }
             }
+            folds.forEach { it.join() }
             pageIndex = clamped
             haptics.tick()
         }
@@ -339,14 +353,21 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
                             .fillMaxHeight()
                             .background(palette.outline),
                     )
-                    // Bookmark ribbon.
-                    if (bookmarked) {
+                    // BK04: the ribbon is dropped under a spring, so the bookmark
+                    // lands instead of appearing; reduced motion presents it flat.
+                    val ribbonHeight by animateDpAsState(
+                        targetValue = if (bookmarked) 44.dp else 0.dp,
+                        animationSpec = if (motion.reduced) spring(stiffness = 10_000f) else spring(dampingRatio = 0.55f, stiffness = 700f),
+                        label = "bookmark-ribbon",
+                    )
+                    if (ribbonHeight > 0.dp) {
                         Box(
                             Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(end = 18.dp)
                                 .width(14.dp)
-                                .height(44.dp)
+                                .height(ribbonHeight)
+                                .graphicsLayer { transformOrigin = TransformOrigin(0.5f, 0f) }
                                 .background(palette.primary),
                         )
                     }
@@ -365,6 +386,25 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
                                 .background(palette.surfaceLow)
                                 .border(1.dp, palette.outlineVariant),
                         )
+                    }
+                    // BK03: the same fold geometry offset in time, so the contents
+                    // jump reads as three pages falling in sequence.
+                    cascadeFlaps.forEach { layer ->
+                        if (layer.value > 0.01f) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .padding(start = 10.dp)
+                                    .graphicsLayer {
+                                        rotationY = -165f * layer.value
+                                        cameraDistance = 12f * density
+                                        transformOrigin = TransformOrigin(0f, 0.5f)
+                                        alpha = 0.45f * (1f - layer.value)
+                                    }
+                                    .background(palette.surfaceLow)
+                                    .border(1.dp, palette.outlineVariant),
+                            )
+                        }
                     }
                     Column(
                         Modifier
@@ -723,6 +763,12 @@ private fun LoreEntryEditor(
     onSave: (LoreEntry) -> Unit,
 ) {
     val palette = LocalV4Palette.current
+    val motion = LocalV4Motion.current
+    // A28: the page pushes in from the right edge rather than cutting in place.
+    val push = remember { Animatable(if (motion.reduced) 1f else 0f) }
+    LaunchedEffect(entry.id) {
+        if (!motion.reduced) push.animateTo(1f, tween(motion.duration(220), easing = V4Ease.Arch))
+    }
     var title by remember(entry.id) { mutableStateOf(entry.comment) }
     var content by remember(entry.id) { mutableStateOf(entry.content) }
     var keys by remember(entry.id) { mutableStateOf(entry.keys.joinToString(", ")) }
@@ -730,7 +776,12 @@ private fun LoreEntryEditor(
     var enabled by remember(entry.id) { mutableStateOf(entry.enabled) }
 
     Dialog(onDismissRequest = onDismiss) {
-        V4SheetSurface {
+        V4SheetSurface(
+            modifier = Modifier.graphicsLayer {
+                translationX = (1f - push.value) * 28.dp.toPx()
+                alpha = push.value.coerceIn(0f, 1f)
+            },
+        ) {
             Text(
                 if (isNew) "NEW PAGE" else "EDIT PAGE",
                 style = V4Type.titleMd,

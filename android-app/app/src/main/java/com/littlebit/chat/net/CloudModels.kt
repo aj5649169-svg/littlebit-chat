@@ -29,6 +29,12 @@ interface CloudClient {
     fun clearApiKey()
     suspend fun stream(request: CloudRequest, onDelta: (CloudChunk) -> Unit)
     suspend fun listModels(endpoint: String): List<String>
+
+    /**
+     * A67: the `Retry-After` seconds of the last 429 response, or null when the
+     * provider did not send one. A countdown is only ever drawn from this value.
+     */
+    fun retryAfterSeconds(): Int? = null
 }
 
 enum class CloudPreset(val label: String, val baseUrl: String, val needsKey: Boolean) {

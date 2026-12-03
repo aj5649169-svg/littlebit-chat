@@ -108,6 +108,18 @@ class OfflineTtsController(context: Context) {
     private val _needsInstall = MutableStateFlow(false)
     val needsInstall: StateFlow<Boolean> = _needsInstall.asStateFlow()
 
+    /**
+     * A54: real word position inside the clause being spoken, published by the
+     * platform engine's `onRangeStart`. It is a clause fraction, never a claim
+     * about the whole reply, and stays at 0 when the engine reports no ranges.
+     */
+    private val _clauseProgress = MutableStateFlow(0f)
+    val clauseProgress: StateFlow<Float> = _clauseProgress.asStateFlow()
+
+    /** Characters of the clause handed to the platform engine; 0 when unspoken. */
+    @Volatile
+    private var clauseLength = 0
+
     fun dismissMessage() {
         _message.value = null
     }
@@ -417,6 +429,10 @@ class OfflineTtsController(context: Context) {
             return
         }
         val index = queue?.position ?: 0
+        // A54: a new clause restarts the fraction; the length is the denominator
+        // that onRangeStart reports against.
+        clauseLength = chunk.length
+        _clauseProgress.value = 0f
         val result = tts.speak(
             chunk,
             TextToSpeech.QUEUE_FLUSH,
@@ -436,7 +452,14 @@ class OfflineTtsController(context: Context) {
     private val listener = object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String?) = Unit
 
+        override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+            if (utteranceId?.startsWith("s$session:") != true) return
+            val length = clauseLength
+            if (length > 0) _clauseProgress.value = (end.toFloat() / length).coerceIn(0f, 1f)
+        }
+
         override fun onDone(utteranceId: String?) = onMain {
+            _clauseProgress.value = 0f
             if (utteranceId?.startsWith("s$session:") != true || _paused.value) return@onMain
             val tts = engine.get() ?: return@onMain
             val active = queue ?: return@onMain

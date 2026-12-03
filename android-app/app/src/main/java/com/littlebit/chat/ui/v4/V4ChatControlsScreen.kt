@@ -1,5 +1,6 @@
 package com.littlebit.chat.ui.v4
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -31,6 +32,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -154,6 +156,24 @@ private fun GenerationTab(vm: ChatViewModel, settings: com.littlebit.chat.data.S
         display = "${settings.topPercent}%",
         onValueChange = { settings.topPercent = it.toInt() },
         valueRange = 0f..100f,
+    )
+    V4Divider()
+    // A46: reasoning is the engine's thinking budget, not a UI flag. Off maps to
+    // the exact "Off" value the sampler path reads; on restores the unlimited
+    // budget (-1) the engine understands.
+    V4SettingRow(
+        "Reasoning mode",
+        if (settings.thinkingBudget == "Off") {
+            "Disabled · generation skips the thinking budget"
+        } else {
+            "Enabled · thinking budget ${settings.thinkingBudget.lowercase()}"
+        },
+        control = {
+            V4Toggle(
+                checked = settings.thinkingBudget != "Off",
+                onCheckedChange = { settings.thinkingBudget = if (it) "Unlimited" else "Off" },
+            )
+        },
     )
     V4Divider()
     // A119: the secondary samplers live behind one unfold. Opening it is a real
@@ -468,7 +488,21 @@ private fun SessionTab(
     onOpenModelHub: () -> Unit,
 ) {
     val palette = LocalV4Palette.current
+    val motion = LocalV4Motion.current
+    // A31: the telemetry drawer unfolds from its top edge once when the session tab
+    // opens; every value inside is read from the ViewModel, none is inferred.
+    val unfold = remember { Animatable(if (motion.reduced) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        if (!motion.reduced) unfold.animateTo(1f, tween(motion.duration(240), easing = V4Ease.Arch))
+    }
     V4SectionRule("Live session")
+    Column(
+        Modifier.graphicsLayer {
+            scaleY = 0.55f + 0.45f * unfold.value
+            transformOrigin = TransformOrigin(0.5f, 0f)
+            alpha = unfold.value.coerceIn(0f, 1f)
+        },
+    ) {
     Row(horizontalArrangement = Arrangement.spacedBy(24.dp), modifier = Modifier.padding(vertical = 6.dp)) {
         V4Telemetry("BACKEND", if (vm.isLoaded) vm.activeBackendLabel else "—", Modifier.weight(1f))
         V4Telemetry("TTFT", if (vm.ttft > 0) "${vm.ttft.toInt()} ms" else "—", Modifier.weight(1f))
@@ -489,6 +523,7 @@ private fun SessionTab(
     Row(horizontalArrangement = Arrangement.spacedBy(24.dp), modifier = Modifier.padding(vertical = 6.dp)) {
         V4Telemetry("KV CACHE", if (vm.kvCacheBytes > 0) "%.1f MB".format(vm.kvCacheBytes / 1_000_000.0) else "—", Modifier.weight(1f))
         V4Telemetry("PREFILL", if (vm.prefill > 0) "${vm.prefill.toInt()} ms" else "—", Modifier.weight(1f))
+    }
     }
     V4Divider()
 

@@ -1,6 +1,7 @@
 package com.littlebit.chat.ui.v4
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -653,7 +654,10 @@ fun V4ScreenHeader(
     compact: Boolean = false,
 ) {
     val p = LocalV4Palette.current
-    Column(Modifier.fillMaxWidth()) {
+    // A147: at large system font scales the subtitle is allowed a second line and
+    // the header reflows its height instead of clipping the text.
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    Column(Modifier.fillMaxWidth().animateContentSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -683,7 +687,7 @@ fun V4ScreenHeader(
                         subtitle.uppercase(),
                         style = V4Type.monoSm.copy(fontSize = 9.sp, letterSpacing = 0.3.sp),
                         color = p.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = if (fontScale >= 1.3f) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }

@@ -18,10 +18,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.DropdownMenu
@@ -34,6 +37,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,6 +58,7 @@ import com.littlebit.chat.ui.v4.motion.LocalV4Motion
 import com.littlebit.chat.ui.v4.motion.V4Ease
 import com.littlebit.chat.ui.v4.motion.v4StaggerEnter
 import java.io.File
+import kotlinx.coroutines.launch
 
 /**
  * Workspace navigation and conversation archive (screens 3 of the eleven).
@@ -406,6 +411,10 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () ->
     }
 
     LaunchedEffect(Unit) { refresh() }
+    // A30: the trace is long and append-only, so the panel can jump to the newest
+    // line instead of making the reader hunt for it.
+    val traceList = rememberLazyListState()
+    val traceScope = rememberCoroutineScope()
 
     Column(Modifier.fillMaxSize().background(palette.background).statusBarsPadding()) {
         V4ScreenHeader(
@@ -457,9 +466,27 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () ->
                         body = "Operation traces appear here as the engine and providers report them. Nothing is uploaded.",
                     )
                 } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        items(report.lines().filter { it.isNotBlank() }) { line ->
-                            Text(line, style = V4Type.monoSm, color = palette.onSurface)
+                    val traceLines = report.lines().filter { it.isNotBlank() }
+                    Box(Modifier.fillMaxSize()) {
+                        LazyColumn(state = traceList, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            items(traceLines) { line ->
+                                Text(line, style = V4Type.monoSm, color = palette.onSurface)
+                            }
+                        }
+                        // A30: offered only while the list can still scroll toward
+                        // the newest line; the jump animates, it never teleports.
+                        if (traceList.canScrollForward) {
+                            Box(Modifier.align(Alignment.BottomEnd).padding(6.dp)) {
+                                V4Chip(
+                                    "LATEST ↓",
+                                    selected = false,
+                                    onClick = {
+                                        traceScope.launch {
+                                            traceList.animateScrollToItem(traceLines.lastIndex)
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -483,6 +510,49 @@ fun V4CloudScreen(vm: ChatViewModel, onBack: () -> Unit) {
     var model by remember { mutableStateOf(settings.cloudModel) }
     var keyDraft by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
+    val motion = LocalV4Motion.current
+
+    // A134: an invalid endpoint answers with a short horizontal jolt on the field
+    // it belongs to; A68 reuses the same jolt when the provider rejects the key.
+    var endpointJolt by remember { mutableStateOf(0) }
+    var keyJolt by remember { mutableStateOf(0) }
+    val endpointShake = remember { Animatable(0f) }
+    val keyShake = remember { Animatable(0f) }
+    LaunchedEffect(endpointJolt) {
+        if (endpointJolt == 0 || motion.reduced) return@LaunchedEffect
+        endpointShake.snapTo(0f)
+        endpointShake.animateTo(0f, keyframes {
+            durationMillis = 260
+            (-6f) at 40
+            5f at 90
+            (-3f) at 150
+            2f at 200
+        })
+    }
+    LaunchedEffect(keyJolt) {
+        if (keyJolt == 0 || motion.reduced) return@LaunchedEffect
+        keyShake.snapTo(0f)
+        keyShake.animateTo(0f, keyframes {
+            durationMillis = 260
+            (-6f) at 40
+            5f at 90
+            (-3f) at 150
+            2f at 200
+        })
+    }
+    LaunchedEffect(vm.cloudAuthFailed) {
+        if (vm.cloudAuthFailed) keyJolt += 1
+    }
+    // A127: the handshake result replaces the in-flight label once it lands.
+    LaunchedEffect(vm.cloudBusy) {
+        if (!vm.cloudBusy && status == "TESTING…") {
+            status = if (vm.cloudModels.isEmpty()) {
+                "NO MODELS · the handshake returned an empty list"
+            } else {
+                "${vm.cloudModels.size} MODELS RETURNED"
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(palette.background).statusBarsPadding()) {
         V4ScreenHeader(title = "Cloud API", subtitle = "standard edition", onBack = onBack)
@@ -535,14 +605,16 @@ fun V4CloudScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     )
                 }
             }
-            V4Field(
-                value = endpoint,
-                onValueChange = { endpoint = it; settings.cloudEndpoint = it },
-                label = "Base endpoint",
-                placeholder = "https://…/v1",
-                mono = true,
-                singleLine = true,
-            )
+            Box(Modifier.graphicsLayer { translationX = endpointShake.value.dp.toPx() }) {
+                V4Field(
+                    value = endpoint,
+                    onValueChange = { endpoint = it; settings.cloudEndpoint = it },
+                    label = "Base endpoint",
+                    placeholder = "https://…/v1",
+                    mono = true,
+                    singleLine = true,
+                )
+            }
             V4Field(
                 value = model,
                 onValueChange = { model = it; settings.cloudModel = it },
@@ -551,21 +623,24 @@ fun V4CloudScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 mono = true,
                 singleLine = true,
             )
-            V4Field(
-                value = keyDraft,
-                onValueChange = { keyDraft = it },
-                label = if (vm.cloudHasKey()) "API credential · stored (masked)" else "API credential",
-                placeholder = "••••••••",
-                mono = true,
-                masked = true,
-                singleLine = true,
-                keyboardType = KeyboardType.Password,
-            )
+            Box(Modifier.graphicsLayer { translationX = keyShake.value.dp.toPx() }) {
+                V4Field(
+                    value = keyDraft,
+                    onValueChange = { keyDraft = it },
+                    label = if (vm.cloudHasKey()) "API credential · stored (masked)" else "API credential",
+                    placeholder = "••••••••",
+                    mono = true,
+                    masked = true,
+                    singleLine = true,
+                    keyboardType = KeyboardType.Password,
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 V4Button(
                     "SAVE KEY",
                     onClick = {
                         val error = vm.saveCloudKey(keyDraft)
+                        if (error != null) keyJolt += 1
                         keyDraft = ""
                         status = error ?: "CREDENTIAL STORED · MASKED"
                     },
@@ -575,11 +650,18 @@ fun V4CloudScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 V4Button(
                     "VERIFY",
                     onClick = {
-                        vm.fetchCloudModels()
-                        status = "TESTING…"
+                        val problem = vm.cloudEndpointProblem(endpoint)
+                        if (problem != null) {
+                            endpointJolt += 1
+                            status = "INVALID · $problem"
+                        } else {
+                            vm.fetchCloudModels()
+                            status = "TESTING…"
+                        }
                     },
                     variant = V4ButtonVariant.OUTLINE,
                     compact = true,
+                    enabled = !vm.cloudBusy && vm.cloudRetryIn == 0,
                 )
                 V4Button(
                     "CLEAR KEY",
@@ -594,11 +676,28 @@ fun V4CloudScreen(vm: ChatViewModel, onBack: () -> Unit) {
             val busy = vm.cloudBusy
             val models = vm.cloudModels
             if (status == "TESTING…") {
-                V4ProgressTrack(fraction = null, active = !busy)
+                // A66: the indeterminate rule is the handshake pulse and only runs
+                // while the request is actually in flight.
+                V4ProgressTrack(fraction = null, active = busy)
                 Text(
                     if (busy) "HANDSHAKE IN FLIGHT…" else "${models.size} MODELS RETURNED",
                     style = V4Type.monoSm,
                     color = if (models.isEmpty() && !busy) v4StatusInk(V4Tone.WARNING) else palette.onSurfaceVariant,
+                )
+            }
+            if (vm.cloudAuthFailed) {
+                Text(
+                    "AUTH REJECTED · the provider refused this credential (401/403)",
+                    style = V4Type.monoSm,
+                    color = v4StatusInk(V4Tone.ERROR),
+                )
+            }
+            if (vm.cloudRetryIn > 0) {
+                // A67: the seconds come from the provider's Retry-After header.
+                Text(
+                    "RATE LIMITED · RETRY IN ${vm.cloudRetryIn}s",
+                    style = V4Type.monoSm,
+                    color = v4StatusInk(V4Tone.WARNING),
                 )
             }
             status?.takeIf { it != "TESTING…" }?.let {

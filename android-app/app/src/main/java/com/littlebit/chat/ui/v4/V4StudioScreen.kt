@@ -6,6 +6,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -68,6 +69,7 @@ import com.littlebit.chat.ui.ChatViewModel
 import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Type
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
+import com.littlebit.chat.ui.v4.motion.V4Ease
 import com.littlebit.chat.util.catchingCancellation
 import java.io.File
 import kotlin.math.roundToInt
@@ -485,6 +487,32 @@ fun V4StudioScreen(vm: ChatViewModel, onBack: () -> Unit) {
             }
 
             V4SectionRule("Generation")
+            // A92: Creative and Advanced are two faces of one control. The chip row
+            // flips on its vertical axis and Advanced reveals the secondary sampler
+            // fields; the values stay the ones the renderer receives.
+            var studioAdvanced by remember { mutableStateOf(false) }
+            val studioFlip = remember { Animatable(0f) }
+            val studioScope = rememberCoroutineScope()
+            fun flipStudio(advancedFace: Boolean) {
+                if (advancedFace == studioAdvanced) return
+                studioAdvanced = advancedFace
+                studioScope.launch {
+                    if (motion.reduced) return@launch
+                    studioFlip.snapTo(1f)
+                    studioFlip.animateTo(0f, tween(240, easing = V4Ease.Arch))
+                }
+            }
+            Box(
+                Modifier.graphicsLayer {
+                    rotationY = 90f * studioFlip.value
+                    cameraDistance = 12f * density
+                },
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    V4Chip("CREATIVE", !studioAdvanced, { flipStudio(false) })
+                    V4Chip("ADVANCED", studioAdvanced, { flipStudio(true) })
+                }
+            }
             V4Segmented(
                 options = listOf("STANDARD SD 1.5", "SD-TURBO / LCM"),
                 selectedIndex = if (st.fastPreset) 1 else 0,
@@ -510,21 +538,23 @@ fun V4StudioScreen(vm: ChatViewModel, onBack: () -> Unit) {
             ImageStepHint.forModel(bundle?.name.orEmpty(), st.steps)?.let { hint ->
                 Text(hint, style = V4Type.bodySm, color = palette.onSurfaceVariant)
             }
-            V4SliderRow(
-                label = "Denoise",
-                value = st.strength,
-                display = "%.2f".format(st.strength),
-                onValueChange = { st.strength = it },
-                valueRange = 0f..1f,
-            )
-            V4Field(
-                value = st.seed,
-                onValueChange = { st.seed = it },
-                label = "Seed",
-                placeholder = "−1 for random",
-                mono = true,
-                singleLine = true,
-            )
+            if (studioAdvanced) {
+                V4SliderRow(
+                    label = "Denoise",
+                    value = st.strength,
+                    display = "%.2f".format(st.strength),
+                    onValueChange = { st.strength = it },
+                    valueRange = 0f..1f,
+                )
+                V4Field(
+                    value = st.seed,
+                    onValueChange = { st.seed = it },
+                    label = "Seed",
+                    placeholder = "−1 for random",
+                    mono = true,
+                    singleLine = true,
+                )
+            }
             vm.studioNote?.let { note ->
                 Text(note, style = V4Type.bodySm, color = palette.primary, modifier = Modifier.padding(top = 4.dp))
             }

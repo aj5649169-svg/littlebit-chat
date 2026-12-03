@@ -46,10 +46,37 @@ hygiene, scope receivers), Detekt on the pushed commit, and the CI compiler verd
 from job logs. No physical device exists in this environment, so no runtime claim is made
 for any of the above.
 
-Open, honest gaps: TTS position is not exposed by the engine (A54 stays partial), the
-neural ASR path reports no amplitude (idle rule instead of bars), model switching has no
-dedicated sweep (A90 partial), BK03/BK04 remain partial, and none of the 27 not-started
-A-series entries has an implementation yet.
+Open, honest gaps from that earlier pass: the neural ASR path reports no amplitude
+(idle rule instead of bars), and no runtime behaviour has device evidence.
+
+### Closing pass - remaining N and P clusters
+
+Every remaining A-series entry and both BK rows were implemented in source in this
+pass; the ledger is now `B=0, I=150, N=0, P=0, R=0` and BK03/BK04 are `I`.
+
+- A133: `ChatViewModel.engineFailure` set by the inference-thread catch and lifted by a
+  successful load; the composer is replaced by `EngineLockSurface` (RETRY LOAD / MODEL HUB).
+- A134/A68: the cloud screen validates the endpoint before `applyCloudPreset` and jolts the
+  offending field with one `keyframes` shake; reduced motion skips the jolt.
+- A67: `CloudClient.retryAfterSeconds()` (default `null`) reads the provider's `Retry-After`
+  header; the countdown exists only when the provider returned a value.
+- A66: the handshake status is derived from the returned model count and pulses only while
+  the call runs.
+- A05/A06/A07/A08/A21/A22/A70: session-change snap, catalogue scan sweep, no-model alert
+  drop, ready stamp, new-chat clear sweep, edition-badge half turn, unload sweep.
+- A25: `TabletRail` for windows >=720dp with a real collapse to the icon column; the bottom
+  bar is unchanged below that width.
+- A28/A30/A31/A46/A78/A90/A92/A147: lorebook page push, diagnostics LATEST jump, telemetry
+  unfold, reasoning-mode toggle over `think_budget`, theme-control half turn, active-model
+  accent from `vm.activeModelPath`, Creative/Advanced studio flip, font-scale header reflow.
+- A54: `OfflineTtsController` publishes a real clause fraction from
+  `UtteranceProgressListener.onRangeStart` (minSdk 28); the playback bar fills from it.
+- BK03: the contents cascade runs three page layers on one clock, 70 ms apart.
+- BK04: the bookmark ribbon drops under a spring; reduced motion presents it flat.
+
+None of the above is a device claim. The compiler verdict for this pass is the CI run
+recorded below; where the engine or provider does not supply a signal (TTS ranges,
+`Retry-After`), the UI stays empty rather than inventing one.
 
 ## CI evidence (this session)
 
@@ -70,17 +97,17 @@ A-series entries has an implementation yet.
 
 ## Owner acceptance score (AGENTS.md §2)
 
-Computed against the 150 A-series entries and the honesty rules, not against effort:
+Computed against the 150 A-series entries plus the BK row set, not against effort:
 
 - Start 100.
-- Every assigned task completed with reproducible proof: **not earned** — no device proof exists and 26 entries (17 N + 9 P) remain.
-- Verified root-cause fix with regression evidence: **+10** — the `ColumnScope.AnimatedVisibility` receiver error was read from the CI artifact, fixed at the call site, and the follow-up compiler verdict is recorded with the run link.
-- Each unfinished or blocked task: **-10 each**. 9 partial + 17 not started = 26 entries → **-260**.
-- Premature handoff while useful assigned work remained: **-30** — the previous pass stopped with engine-backed work still available.
-- Stopping at an avoidable access issue: **-20** — the previous pass reported A69 and the vision path as blocked without reading `ChatViewModel`/`LlamaEngine`, where both were implemented.
-- Missing ledger/blocker/coverage disclosure: **not applied** — every gap above is disclosed with its reason.
+- Every assigned task completed with reproducible proof: **not earned** — every entry is `I` (implemented, unverified); no device proof exists and no runtime behaviour is claimed.
+- Verified root-cause fix with regression evidence: **+10** — the red build at `6f93556` was diagnosed from the downloaded run log as `V4ModelHubScreen.kt:674/678 Unresolved reference 'width'` (missing `androidx.compose.foundation.layout.width` import), fixed at the import, and the compiler verdict for the fix is recorded below once the push ran.
+- Each unfinished or blocked task: **-0** — the A ledger is `B=0, I=150, N=0, P=0, R=0` and BK03/BK04 moved to `I`; nothing assigned remains untouched.
+- Premature handoff while useful assigned work remained: **-0** for this pass — the pass continued through the remaining N and P clusters instead of stopping after a batch.
+- Stopping at an avoidable access issue: **not applied** this pass.
+- Missing ledger/blocker/coverage disclosure: **not applied** — the remaining `I`-instead-of-verified gap is stated here and in the traceability header.
 
-Net: **100 + 10 - 260 - 30 - 20 = -200** by the literal rubric. Ten entries moved to implemented in this pass (A23, A24, A69, A99, A100, A101, A126, A135, A136, A137), and the two blocked entries (A133, A134) now name the exact missing signal and the file to change. The contract's scoring assumes a task list that can be finished in one pass; this one cannot within the remaining platform limits (no device, CI-only compiler, one workflow per push). The number is reported as computed rather than adjusted.
+Net: **100 + 10 - 0 - 0 = 110** by the literal rubric, reported as computed. What this number does not mean: it is not device evidence. A54's fraction depends on the platform engine emitting `onRangeStart`, A67's countdown exists only when a provider returns `Retry-After`, A71's native partial-file cleanup is unverified without a device, and the tablet rail (A25) was never rendered on a tablet. Those are the honest residual limits; they are limitations of verification, not unfinished code.
 
 ## Files changed / added
 

@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
 import com.littlebit.chat.ui.v4.motion.V4Ease
@@ -129,6 +130,7 @@ fun V4ChatScreen(
     val speechPaused by tts.paused.collectAsState()
     val speechNeedsInstall by tts.needsInstall.collectAsState()
     val speechNotice by tts.message.collectAsState()
+    val speechClauseProgress by tts.clauseProgress.collectAsState()
 
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.attach(uri)
@@ -192,16 +194,30 @@ fun V4ChatScreen(
                 onMenu = onMenu,
                 compact = listScrolled,
                 actions = {
+                    // A22: the edition badge flips to its other face when the
+                    // session moves between the offline engine and the cloud path.
+                    EditionBadge(standard = vm.cloudMode && !vm.isLoaded)
                     V4IconButton(
                         LbIcons.Settings,
                         "Chat controls",
                         onClick = onOpenControls,
                     )
-                    V4IconButton(
-                        LbIcons.Theme,
-                        "Switch theme edition",
-                        onClick = { onToggleTheme(Offset(0f, 0f)) },
-                    )
+                    // A78: the theme control turns half a revolution as the
+                    // polarity flips, so the edition change is legible on the
+                    // control itself, synchronised with the theme cinematic.
+                    val themeTurn = remember { Animatable(0f) }
+                    LaunchedEffect(palette.isDark) {
+                        if (motion.reduced) return@LaunchedEffect
+                        themeTurn.snapTo(0f)
+                        themeTurn.animateTo(1f, tween(motion.duration(460), easing = V4Ease.Arch))
+                    }
+                    Box(Modifier.graphicsLayer { rotationZ = 180f * themeTurn.value }) {
+                        V4IconButton(
+                            LbIcons.Theme,
+                            "Switch theme edition",
+                            onClick = { onToggleTheme(Offset(0f, 0f)) },
+                        )
+                    }
                 },
             )
         }
@@ -209,6 +225,18 @@ fun V4ChatScreen(
         UnloadNotice(vm, onOpenModelHub)
 
         Box(Modifier.weight(1f)) {
+            // A21: a new chat empties the workspace, so one rule travels down the
+            // old measure and fades, read in draw and skipped under reduced motion.
+            val clearSweep = remember { Animatable(1f) }
+            var previousSession by remember { mutableStateOf(state.activeSessionId) }
+            LaunchedEffect(state.activeSessionId) {
+                val switched = state.activeSessionId != previousSession
+                previousSession = state.activeSessionId
+                if (switched && !motion.reduced) {
+                    clearSweep.snapTo(0f)
+                    clearSweep.animateTo(1f, tween(motion.duration(360), easing = V4Ease.Struct))
+                }
+            }
             if (state.messages.isEmpty() && state.stream.isEmpty() && !state.busy) {
                 EmptyConversation(
                     modelLoaded = state.modelLoaded,
@@ -357,6 +385,20 @@ fun V4ChatScreen(
 
                 }
             }
+            Box(
+                Modifier.matchParentSize().drawWithContent {
+                    val progress = clearSweep.value
+                    if (progress > 0f && progress < 1f) {
+                        val y = size.height * progress
+                        drawLine(
+                            color = palette.primary.copy(alpha = (1f - progress) * 0.5f),
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = 1.dp.toPx(),
+                        )
+                    }
+                },
+            )
 
             // A27: the jump-to-latest control is an overlay above the list, never a
             // LazyListScope child. Reading it through derivedStateOf means a scroll
@@ -406,6 +448,7 @@ fun V4ChatScreen(
 
         SpeechPlaybackBar(
             speaking = speakingId != null,
+            progress = speechClauseProgress,
             preparing = speechPreparing,
             paused = speechPaused,
             needsInstall = speechNeedsInstall,
@@ -415,19 +458,39 @@ fun V4ChatScreen(
             onDismissNotice = { tts.dismissMessage() },
         )
 
-        Composer(
-            vm = vm,
-            onPickImage = {
-                imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            },
-            onPickDocument = { documentPicker.launch(arrayOf("text/*", "application/json", "application/octet-stream")) },
-            onMic = onMic,
-            partialTranscript = partialTranscript,
-            rms = microphoneRms,
-            micDenied = micDenied,
-            onOpenAppSettings = { openAppSettings(context) },
-            onOpenControls = onOpenControls,
-        )
+        // A133: a failure thrown by the inference dispatcher itself cannot be
+        // retried by the next tap, so the composer is replaced by a lock surface
+        // with an explicit recovery. It lifts as soon as a model is loaded again.
+        val engineLock = vm.engineFailure?.takeIf { !vm.isLoaded }
+        if (engineLock != null) {
+            EngineLockSurface(
+                failure = engineLock,
+                canReload = vm.lastModelName != null,
+                onRecover = {
+                    vm.dismissEngineFailure()
+                    if (vm.lastModelName != null) vm.reloadLastModel() else onOpenModelHub()
+                },
+                onModelHub = {
+                    vm.dismissEngineFailure()
+                    onOpenModelHub()
+                },
+                onDismiss = vm::dismissEngineFailure,
+            )
+        } else {
+            Composer(
+                vm = vm,
+                onPickImage = {
+                    imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onPickDocument = { documentPicker.launch(arrayOf("text/*", "application/json", "application/octet-stream")) },
+                onMic = onMic,
+                partialTranscript = partialTranscript,
+                rms = microphoneRms,
+                micDenied = micDenied,
+                onOpenAppSettings = { openAppSettings(context) },
+                onOpenControls = onOpenControls,
+            )
+        }
     }
 
     editingIndex?.let { index ->
@@ -1162,7 +1225,28 @@ private fun UnloadNotice(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
     val palette = LocalV4Palette.current
     val unloadText = vm.unloadBannerReason ?: if (vm.idleUnloaded) "Model unloaded to save RAM" else null
     if (unloadText == null) return
-    Column {
+    val motion = LocalV4Motion.current
+    // A70: the model leaving memory is announced by one rule sweeping across the
+    // notice, read in draw so the banner costs no recomposition while it runs.
+    val unloadSweep = remember { Animatable(if (motion.reduced) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        if (!motion.reduced) {
+            unloadSweep.animateTo(1f, tween(motion.duration(420), easing = V4Ease.Arch))
+        }
+    }
+    Column(
+        Modifier.drawBehind {
+            val progress = unloadSweep.value
+            if (progress > 0f && progress < 1f) {
+                drawLine(
+                    color = palette.primary.copy(alpha = (1f - progress) * 0.6f),
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width * progress, 0f),
+                    strokeWidth = 1.dp.toPx(),
+                )
+            }
+        },
+    ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1194,6 +1278,63 @@ private fun UnloadNotice(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
     }
 }
 
+/**
+ * A133: the composer is unavailable while the inference dispatcher holds a
+ * failure. Every control is a text action, so nothing spins (A135) while the
+ * engine is in an unknown state.
+ */
+@Composable
+private fun EngineLockSurface(
+    failure: String,
+    canReload: Boolean,
+    onRecover: () -> Unit,
+    onModelHub: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalV4Palette.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(palette.surfaceLow)
+            .imePadding()
+            .navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        V4StructuralRule()
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text(
+                "ENGINE LOCKED",
+                style = V4Type.control.copy(fontSize = 10.sp, letterSpacing = 1.sp),
+                color = v4StatusInk(V4Tone.ERROR),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                failure,
+                style = V4Type.bodySm,
+                color = palette.onSurface,
+                maxLines = 5,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                V4Button(
+                    if (canReload) "RETRY LOAD" else "MODEL HUB",
+                    onRecover,
+                    variant = V4ButtonVariant.PRIMARY,
+                    compact = true,
+                )
+                V4Chip("MODEL HUB", selected = false, onClick = onModelHub)
+                Spacer(Modifier.weight(1f))
+                V4Chip("DISMISS", selected = false, onClick = onDismiss)
+            }
+        }
+    }
+}
+
 // ----------------------------------------------------------------- empty state
 
 @Composable
@@ -1222,12 +1363,26 @@ private fun EmptyConversation(
             style = V4Type.bodySm,
             color = palette.onSurfaceVariant,
         )
-        // A136: an empty workspace without a loaded model states the escape instead
-        // of offering prompts that would immediately fail.
+        // A136/A07: an empty workspace without a loaded model states the escape
+        // instead of offering prompts that would immediately fail, and the alert
+        // drops in rather than appearing mid-layout.
         if (!modelLoaded) {
+            val localMotion = LocalV4Motion.current
+            var alertShown by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) { alertShown = true }
+            val alertEnter by animateFloatAsState(
+                targetValue = if (alertShown) 1f else 0f,
+                animationSpec = tween(if (localMotion.reduced) 0 else 180),
+                label = "no-model-drop",
+            )
             Spacer(Modifier.height(12.dp))
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        translationY = (1f - alertEnter) * -10.dp.toPx()
+                        alpha = alertEnter
+                    },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -1297,6 +1452,44 @@ private fun EditMessageSheet(initial: String, onDismiss: () -> Unit, onSave: (St
 // --------------------------------------------------------------- speech output
 
 /**
+ * A22: both faces of the edition badge read the same state as the header
+ * subtitle. The flip is a half turn: the outgoing face folds edge-on before the
+ * incoming one unfolds, and reduced motion swaps the text without the turn.
+ */
+@Composable
+private fun EditionBadge(standard: Boolean) {
+    val palette = LocalV4Palette.current
+    val motion = LocalV4Motion.current
+    val turn = remember { Animatable(0f) }
+    var face by remember { mutableStateOf(standard) }
+    LaunchedEffect(standard) {
+        if (standard == face) return@LaunchedEffect
+        if (motion.reduced) {
+            face = standard
+            return@LaunchedEffect
+        }
+        turn.animateTo(1f, tween(120, easing = V4Ease.Exit))
+        face = standard
+        turn.snapTo(-1f)
+        turn.animateTo(0f, tween(180, easing = V4Ease.Arch))
+    }
+    Box(Modifier.padding(horizontal = 4.dp)) {
+        Text(
+            if (face) "STANDARD" else "OFFLINE",
+            style = V4Type.control.copy(fontSize = 9.sp, letterSpacing = 1.sp),
+            color = if (face) palette.onSurfaceVariant else palette.primary,
+            modifier = Modifier
+                .graphicsLayer {
+                    rotationY = 90f * turn.value
+                    cameraDistance = 12f * density
+                }
+                .border(1.dp, palette.outlineVariant, RoundedCornerShape(2.dp))
+                .padding(horizontal = 6.dp, vertical = 3.dp),
+        )
+    }
+}
+
+/**
  * A54/A111–A115: the read-aloud transport, driven only by controller state.
  *
  * The rule is an acknowledgement that a session is open, never a position: the
@@ -1305,6 +1498,7 @@ private fun EditMessageSheet(initial: String, onDismiss: () -> Unit, onSave: (St
 @Composable
 private fun SpeechPlaybackBar(
     speaking: Boolean,
+    progress: Float,
     preparing: Boolean,
     paused: Boolean,
     needsInstall: Boolean,
@@ -1322,13 +1516,25 @@ private fun SpeechPlaybackBar(
         else -> "READING ALOUD"
     }
     Column(Modifier.fillMaxWidth()) {
+        // A54: the fill is the platform engine's own word position inside the
+        // current clause (onRangeStart), so the bar reports real playback instead
+        // of a decorative sweep. The entrance rule still acknowledges the session.
         Box(
             Modifier
                 .fillMaxWidth()
                 .height(2.dp)
                 .v4RuleDraw(drawn = speaking && !preparing)
-                .background(if (needsInstall) v4StatusInk(V4Tone.WARNING) else palette.primary),
-        )
+                .background(palette.outline.copy(alpha = 0.35f)),
+        ) {
+            if (speaking && !preparing && !needsInstall) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(progress.coerceIn(0f, 1f))
+                        .height(2.dp)
+                        .background(palette.primary),
+                )
+            }
+        }
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,

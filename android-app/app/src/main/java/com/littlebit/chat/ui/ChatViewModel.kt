@@ -111,7 +111,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (t: CancellationException) {
                     throw t
                 } catch (t: Throwable) {
-                    ui { chatError = EngineInitState.describe(t) }
+                    // A133: a throwable that escapes the inference runnable is a
+                    // dispatcher-level failure: the engine cannot be assumed alive.
+                    ui {
+                        val described = EngineInitState.describe(t)
+                        engineFailure = described
+                        chatError = described
+                    }
                 }
             },
             "LittleBit inference",
@@ -368,6 +374,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var cloudBusy by mutableStateOf(false)
         private set
     private var cloudJob: Job? = null
+
+    /** A68: the last handshake was rejected with 401/403 by the provider. */
+    var cloudAuthFailed by mutableStateOf(false)
+        private set
+
+    /** A67: real `Retry-After` seconds counted down on Main; 0 means no 429. */
+    var cloudRetryIn by mutableStateOf(0)
+        private set
+    private var cloudRetryJob: Job? = null
+
+    /** A134: shape check run before a handshake; null when the endpoint is usable. */
+    fun cloudEndpointProblem(raw: String = settings.cloudEndpoint): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return "The base endpoint is empty."
+        val parsed = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return "The endpoint is not a URI."
+        if (!parsed.scheme.equals("https", true)) return "Use an https endpoint."
+        if (parsed.host.isNullOrBlank()) return "The endpoint has no host."
+        return null
+    }
 
     /** Filename of a rejected image model, shown by Model Hub instead of a load error. */
     var diffusionModel by mutableStateOf<String?>(null)
@@ -1038,6 +1063,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var chatError by mutableStateOf<String?>(null)
         private set
+
+    /**
+     * A133: set only when the inference dispatcher itself threw. The composer is
+     * locked until the user recovers or dismisses, so a dead engine is never
+     * presented as ready to send.
+     */
+    var engineFailure by mutableStateOf<String?>(null)
+        private set
+
+    /** Clears the A133 lock; the message remains in the diagnostics trace. */
+    fun dismissEngineFailure() {
+        engineFailure = null
+        chatError = null
+    }
 
     /** STAB-00-C: the stage that produced [chatError], shown above the composer. */
     var chatErrorStage by mutableStateOf<String?>(null)
@@ -5056,19 +5095,47 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun fetchCloudModels() {
         if (!cloudSupported || cloudBusy) return
         cloudBusy = true
+        cloudAuthFailed = false
+        stopCloudRetryCountdown()
         viewModelScope.launch {
             try {
                 val models = withContext(Dispatchers.IO) { cloudClient.listModels(settings.cloudEndpoint) }
                 cloudModels = models.take(200)
+                cloudAuthFailed = false
                 if (models.isEmpty()) chatError = "The provider returned no models."
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                chatError = "Fetch models: ${e.message ?: e.javaClass.simpleName}"
+                val message = e.message ?: e.javaClass.simpleName
+                // A68: only the provider's own status can mark the credential wrong.
+                cloudAuthFailed = message.contains("HTTP 401") || message.contains("HTTP 403")
+                // A67: the countdown exists only when the provider sent Retry-After.
+                startCloudRetryCountdown(cloudClient.retryAfterSeconds())
+                chatError = "Fetch models: $message"
             } finally {
                 cloudBusy = false
             }
         }
+    }
+
+    private fun startCloudRetryCountdown(seconds: Int?) {
+        stopCloudRetryCountdown()
+        val total = seconds ?: 0
+        if (total <= 0) return
+        cloudRetryIn = total
+        cloudRetryJob = viewModelScope.launch {
+            while (cloudRetryIn > 0) {
+                delay(1_000)
+                cloudRetryIn -= 1
+            }
+        }
+    }
+
+    /** Cancels the 429 countdown; called before every new handshake. */
+    fun stopCloudRetryCountdown() {
+        cloudRetryJob?.cancel()
+        cloudRetryJob = null
+        cloudRetryIn = 0
     }
 
     fun dismissDiffusionModel() {

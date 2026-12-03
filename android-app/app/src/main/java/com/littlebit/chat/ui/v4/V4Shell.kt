@@ -116,6 +116,12 @@ fun V4App(vm: ChatViewModel) {
     val route =
         if (requestedRoute == V4Route.CLOUD && !vm.cloudSupported) V4Route.CHAT else requestedRoute
     var drawerOpen by remember { mutableStateOf(false) }
+    // A25: tablet widths move the five destinations into a vertical rail beside
+    // the content, and the rail can collapse to its icon column. Both are real
+    // layout states, not scale tricks: collapsed labels are never drawn.
+    val windowConfig = androidx.compose.ui.platform.LocalConfiguration.current
+    val wideLayout = windowConfig.screenWidthDp >= 720
+    var railCollapsed by remember { mutableStateOf(windowConfig.screenWidthDp < 900) }
     var drawerMounted by remember { mutableStateOf(false) }
     var launchVisible by remember { mutableStateOf(!settings.v4Launched) }
     var cinematicEvent by remember { mutableStateOf<V4CineEvent?>(null) }
@@ -292,6 +298,15 @@ fun V4App(vm: ChatViewModel) {
                 }
             }
 
+            Row(Modifier.weight(1f)) {
+            if (wideLayout) {
+                TabletRail(
+                    current = route,
+                    collapsed = railCollapsed,
+                    onToggle = { railCollapsed = !railCollapsed },
+                    onSelect = { go(it) },
+                )
+            }
             Box(
                 Modifier
                     .weight(1f)
@@ -397,11 +412,14 @@ fun V4App(vm: ChatViewModel) {
                 }
                 }
             }
+            }
 
-            BottomNavigation(
-                current = route,
-                onSelect = { go(it) },
-            )
+            if (!wideLayout) {
+                BottomNavigation(
+                    current = route,
+                    onSelect = { go(it) },
+                )
+            }
         }
 
         // ------------------------------------------------------------- drawer
@@ -523,6 +541,71 @@ private fun requestTheme(
             }
         },
     )
+}
+
+/**
+ * A25: the tablet rail. Same five destinations and same active rule as the bar,
+ * rotated into a column; collapsing shortens the rail to the icon column so the
+ * workspace gains the width instead of covering it.
+ */
+@Composable
+private fun TabletRail(
+    current: V4Route,
+    collapsed: Boolean,
+    onToggle: () -> Unit,
+    onSelect: (V4Route) -> Unit,
+) {
+    val palette = LocalV4Palette.current
+    val railMotion = LocalV4Motion.current
+    val railWidth by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (collapsed) 56.dp else 148.dp,
+        animationSpec = tween(if (railMotion.reduced) 0 else 220, easing = V4Ease.Arch),
+        label = "rail-width",
+    )
+    Column(
+        Modifier
+            .width(railWidth)
+            .fillMaxHeight()
+            .background(palette.surfaceLow)
+            .padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        tabs.forEach { tab ->
+            val active = routeBelongsTo(current, tab.route)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelect(tab.route) }
+                    .padding(horizontal = 10.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .width(2.dp)
+                        .height(20.dp)
+                        .background(if (active) palette.primary else Color.Transparent),
+                )
+                Spacer(Modifier.width(10.dp))
+                Icon(
+                    tab.icon,
+                    contentDescription = tab.label,
+                    tint = if (active) palette.primary else palette.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                if (!collapsed) {
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        tab.label,
+                        style = V4Type.control.copy(fontSize = 9.sp, letterSpacing = 0.6.sp),
+                        color = if (active) palette.primary else palette.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        V4Chip(if (collapsed) "»" else "«", selected = false, onClick = onToggle)
+    }
 }
 
 /**
