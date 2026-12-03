@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -432,14 +433,15 @@ fun V4Toggle(
     Row(
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clickable(
+            .toggleable(
+                value = checked,
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled,
                 role = Role.Switch,
-                onClick = {
+                onValueChange = { next ->
                     haptics.confirm()
-                    onCheckedChange(!checked)
+                    onCheckedChange(next)
                 },
             ),
         verticalAlignment = Alignment.CenterVertically,
@@ -528,6 +530,8 @@ fun V4Field(
     enabled: Boolean = true,
     keyboardType: KeyboardType = KeyboardType.Text,
     imeAction: ImeAction = ImeAction.Default,
+    minLines: Int = 1,
+    maxLines: Int = Int.MAX_VALUE,
 ) {
     val p = LocalV4Palette.current
     var focused by remember { mutableStateOf(false) }
@@ -545,6 +549,8 @@ fun V4Field(
             onValueChange = onValueChange,
             enabled = enabled,
             singleLine = singleLine,
+            minLines = minLines,
+            maxLines = maxLines,
             textStyle = (if (mono) V4Type.monoMd else V4Type.bodyMd).copy(color = p.onSurface),
             cursorBrush = SolidColor(p.primary),
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction),

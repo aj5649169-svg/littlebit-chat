@@ -15,6 +15,9 @@ package com.littlebit.chat.ui.v4
 private val BEARER = Regex("(?i)(bearer\\s+)[A-Za-z0-9._\\-]{8,}")
 private val SK_KEY = Regex("(?i)\\bsk-[A-Za-z0-9._\\-]{6,}")
 private val API_PARAM = Regex("(?i)((api[-_]?key|apikey|token|secret|password)\\s*[=:]\\s*)[^\\s,;&\\\"']+")
+private val QUOTED_API_PARAM = Regex(
+    "(?i)((?:api[-_]?key|apikey|token|secret|password)\\s*[=:]\\s*\")[^\"]*(\")",
+)
 private val AUTH_HEADER = Regex("(?i)(authorization\\s*[=:]\\s*)[^\\n\\r]+")
 private val JSON_SECRET = Regex(
     "(?i)(\"(?:api[-_]?key|apikey|token|secret|password|authorization)\"\\s*:\\s*\")[^\"]*(\")",
@@ -34,6 +37,7 @@ private val RESIDUAL_SECRETS = listOf(
     Regex("(?i)bearer\\s+(?!•{4})[A-Za-z0-9._\\-]{8,}"),
     Regex("\\bsk-(?!•)[A-Za-z0-9._\\-]{6,}"),
     Regex("(?i)(api[-_]?key|apikey|token|secret|password)\\s*[=:]\\s*(?!•)[^\\s,;&\\\"']+"),
+    Regex("(?i)(api[-_]?key|apikey|token|secret|password)\\s*[=:]\\s*\"(?!•)[^\"]+\""),
     Regex("(?i)authorization\\s*[=:]\\s*(?!•)\\S[^\\n\\r]*"),
     Regex("(?i)\"(?:api[-_]?key|apikey|token|secret|password|authorization)\"\\s*:\\s*\"(?!•)[^\"]+\""),
     PRIVATE_KEY_MARKER,
@@ -56,6 +60,7 @@ fun redactSecrets(text: String): String {
     out = SK_KEY.replace(out, "••••••••")
     out = AWS_ACCESS_KEY.replace(out, "••••••••")
     out = GOOGLE_API_KEY.replace(out, "••••••••")
+    out = QUOTED_API_PARAM.replace(out) { match -> match.groupValues[1] + "••••••••" + match.groupValues[2] }
     out = API_PARAM.replace(out) { match -> match.groupValues[1] + "••••••••" }
     out = AUTH_HEADER.replace(out) { match -> match.groupValues[1] + "••••••••" }
     return out

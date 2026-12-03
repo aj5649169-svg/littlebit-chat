@@ -69,4 +69,13 @@ class V4RedactionTest {
         assertTrue(hasResidualSecrets("X-API-Key: plainsecretvalue"))
         assertTrue(hasResidualSecrets("Bearer abcdef12345678"))
     }
+
+    @Test
+    fun quotedAssignmentIsMaskedAndResidualCheckRejectsQuotedSecret() {
+        val redacted = redactSecrets("""api_key: "plain-secret-value"; password="another-secret" """)
+        assertFalse(redacted.contains("plain-secret-value"))
+        assertFalse(redacted.contains("another-secret"))
+        assertFalse(hasResidualSecrets(redacted))
+        assertTrue(hasResidualSecrets("""api_key: "plain-secret-value""""))
+    }
 }

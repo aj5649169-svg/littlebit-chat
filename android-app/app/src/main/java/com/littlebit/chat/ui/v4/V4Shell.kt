@@ -2,6 +2,7 @@ package com.littlebit.chat.ui.v4
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -110,8 +111,10 @@ fun V4App(vm: ChatViewModel) {
     val palette = LocalV4Palette.current
     val motion = LocalV4Motion.current
     val settings = vm.settings
-    var routeName by remember { mutableStateOf(V4Route.CHAT.name) }
-    val route = V4Route.entries.firstOrNull { it.name == routeName } ?: V4Route.CHAT
+    var routeName by rememberSaveable { mutableStateOf(V4Route.CHAT.name) }
+    val requestedRoute = V4Route.entries.firstOrNull { it.name == routeName } ?: V4Route.CHAT
+    val route =
+        if (requestedRoute == V4Route.CLOUD && !vm.cloudSupported) V4Route.CHAT else requestedRoute
     var drawerOpen by remember { mutableStateOf(false) }
     var drawerMounted by remember { mutableStateOf(false) }
     var launchVisible by remember { mutableStateOf(!settings.v4Launched) }
@@ -128,6 +131,11 @@ fun V4App(vm: ChatViewModel) {
     val drawerOffset = remember { Animatable(1f) }
 
     fun go(target: V4Route) {
+        if (target == V4Route.CLOUD && !vm.cloudSupported) {
+            routeName = V4Route.CHAT.name
+            drawerOpen = false
+            return
+        }
         routeName = target.name
         drawerOpen = false
     }
@@ -359,6 +367,7 @@ fun V4App(vm: ChatViewModel) {
                     V4Route.ICONS -> V4IconsScreen(onBack = { go(V4Route.TOOLS) })
                     V4Route.LOREBOOKS -> V4LorebookScreen(vm, onBack = { go(V4Route.TOOLS) })
                     V4Route.TOOLS -> ToolsHub(
+                        vm = vm,
                         onOpenInspector = { go(V4Route.INSPECTOR) },
                         onOpenLorebooks = { go(V4Route.LOREBOOKS) },
                         onOpenCharacters = { go(V4Route.ASSISTANTS) },
@@ -655,7 +664,9 @@ private fun DrawerContent(
             DrawerRow("WORKSPACE", LbIcons.Menu, route == V4Route.WORKSPACE) { onNavigate(V4Route.WORKSPACE) }
             DrawerRow("CHAT CONTROLS", LbIcons.Settings, route == V4Route.CHAT_CONTROLS) { onNavigate(V4Route.CHAT_CONTROLS) }
             DrawerRow("MODEL HUB", LbIcons.ModelHub, route == V4Route.MODEL_HUB) { onNavigate(V4Route.MODEL_HUB) }
-            DrawerRow("CLOUD API", LbIcons.Cloud, route == V4Route.CLOUD) { onNavigate(V4Route.CLOUD) }
+            if (vm.cloudSupported) {
+                DrawerRow("CLOUD API", LbIcons.Cloud, route == V4Route.CLOUD) { onNavigate(V4Route.CLOUD) }
+            }
             DrawerRow("TOOLS", LbIcons.Bolt, route == V4Route.TOOLS) { onNavigate(V4Route.TOOLS) }
             DrawerRow("LOREBOOKS", LbIcons.Lorebook, route == V4Route.LOREBOOKS) { onNavigate(V4Route.LOREBOOKS) }
             DrawerRow("SETTINGS", LbIcons.Settings, route == V4Route.SETTINGS) { onNavigate(V4Route.SETTINGS) }
@@ -766,6 +777,7 @@ private fun DrawerSession(session: ChatSession, selected: Boolean, onOpen: () ->
  */
 @Composable
 private fun ToolsHub(
+    vm: ChatViewModel,
     onOpenInspector: () -> Unit,
     onOpenLorebooks: () -> Unit,
     onOpenCharacters: () -> Unit,
@@ -796,7 +808,9 @@ private fun ToolsHub(
 
             V4SectionRule("System")
             ToolsRow("PLUGINS", "Calculator, clock and import utilities", LbIcons.Bolt, onOpenPlugins)
-            ToolsRow("CLOUD API", "Provider, endpoint and masked credential", LbIcons.Cloud, onOpenCloud)
+            if (vm.cloudSupported) {
+                ToolsRow("CLOUD API", "Provider, endpoint and masked credential", LbIcons.Cloud, onOpenCloud)
+            }
             ToolsRow("DIAGNOSTICS", "Redacted trace, export and clear", LbIcons.Diagnostics, onOpenDiagnostics)
             ToolsRow("ICON LIBRARY", "All ${LbIcons.catalogue.size} architectural vectors", LbIcons.Chat, onOpenIcons)
             Spacer(Modifier.height(24.dp))

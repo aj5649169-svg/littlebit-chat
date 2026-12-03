@@ -172,7 +172,10 @@ class SettingsStore(context: Context) {
     // a user may want full cinematics with cheap hover/press feedback. Both
     // default to the v4 approved values and are additive keys, so an existing
     // install keeps every v3 preference it already had.
-    var v4MotionQuality by label("v4_motion_quality", "Balanced")
+    var v4MotionQuality by label(
+        "v4_motion_quality",
+        if (prefs.getBoolean("reduce_motion", false)) "Reduced" else "Balanced",
+    )
     var v4Cinematics by label("v4_cinematics", "Full")
     var v4SensorMotion by flag("v4_sensor_motion", false)
 

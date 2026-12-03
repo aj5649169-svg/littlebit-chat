@@ -1,5 +1,7 @@
 package com.littlebit.chat.ui.v4
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -26,6 +28,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,6 +42,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.TransformOrigin
@@ -74,6 +79,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
     val palette = LocalV4Palette.current
+    val context = LocalContext.current
     val motion = LocalV4Motion.current
     val settings = vm.settings
     val books = vm.lorebooks
@@ -89,6 +95,28 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
     val tilt = rememberV4SensorTilt(motion.allowSensorMotion)
     val coverOpen = remember { Animatable(0f) }
     val flap = remember { Animatable(0f) }
+    val loreImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val buffer = ByteArray(32 * 1024)
+                    val output = java.io.ByteArrayOutputStream()
+                    var remaining = 8 * 1024 * 1024
+                    while (remaining > 0) {
+                        val read = stream.read(buffer, 0, minOf(buffer.size, remaining))
+                        if (read < 0) break
+                        if (read == 0) continue
+                        output.write(buffer, 0, read)
+                        remaining -= read
+                    }
+                    output.toByteArray()
+                }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    vm.importLorebook(bytes, uri.lastPathSegment?.substringAfterLast('/') ?: "Lorebook.json")
+                }
+            }
+        }
+    }
 
     val openBook = books.firstOrNull { it.id == openBookId }
 
@@ -162,10 +190,10 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
         if (books.isEmpty()) {
             V4EmptyState(
                 title = "The shelf is empty",
-                body = "Import a SillyTavern world-info JSON from the Characters screen to fill the library.",
+                body = "Import a SillyTavern world-info JSON to add a volume.",
                 modifier = Modifier.weight(1f),
-                actionLabel = "BACK",
-                onAction = onBack,
+                actionLabel = "IMPORT",
+                onAction = { loreImport.launch(arrayOf("application/json", "text/json", "text/plain", "*/*")) },
             )
             return@Column
         }
@@ -357,10 +385,11 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     } else {
                         book.copy(entries = book.entries + entry)
                     }
-                    vm.saveLorebook(updated)
+                    if (vm.saveLorebook(updated)) {
+                        editorTarget = null
+                        editorBook = null
+                    }
                 }
-                editorTarget = null
-                editorBook = null
             },
         )
     }
@@ -559,7 +588,11 @@ private fun androidx.compose.foundation.layout.ColumnScope.EntryPage(
     )
     Box(Modifier.fillMaxWidth().height(2.dp).background(palette.outline))
     Spacer(Modifier.height(8.dp))
-    Column(Modifier.weight(1f)) {
+    Column(
+        Modifier
+            .weight(1f)
+            .verticalScroll(rememberScrollState()),
+    ) {
         Text(
             entry.content.ifBlank { "This page has no content yet." },
             style = V4Type.bodyMd,

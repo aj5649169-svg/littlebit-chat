@@ -1560,6 +1560,8 @@ private fun SettingsField(
             value = value,
             onValueChange = onValueChange,
             singleLine = singleLine,
+            minLines = minLines,
+            maxLines = maxLines,
             minHeight = if (singleLine) 48.dp else 72.dp,
             masked = visualTransformation is PasswordVisualTransformation,
             keyboardType = keyboardOptions.keyboardType,

@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -98,7 +100,9 @@ fun V4WorkspaceScreen(
                     V4SectionRule("Destinations")
                     ShortcutRow("MODEL HUB", "Load and link GGUF weights", LbIcons.ModelHub, onOpenModelHub)
                     ShortcutRow("IMAGE STUDIO", "Diffusion and vision projector", LbIcons.ImageStudio, onOpenStudio)
-                    ShortcutRow("CLOUD API", "Provider, endpoint, masked credential", LbIcons.Cloud, onOpenCloud)
+                    if (vm.cloudSupported) {
+                        ShortcutRow("CLOUD API", "Provider, endpoint, masked credential", LbIcons.Cloud, onOpenCloud)
+                    }
                     ShortcutRow("TOOLS", "Lore, characters, plugins, traces", LbIcons.Bolt, onOpenTools)
                 }
             }
@@ -325,7 +329,12 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () ->
     var exported by remember { mutableStateOf(false) }
 
     fun refresh() {
-        report = redactSecrets(vm.diagnosticsReport())
+        val redacted = redactSecrets(vm.diagnosticsReport())
+        report = if (hasResidualSecrets(redacted)) {
+            "TRACE HIDDEN · residual credential detected"
+        } else {
+            redacted
+        }
     }
 
     /**
@@ -339,7 +348,8 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () ->
             status = "EXPORT BLOCKED · RESIDUAL CREDENTIAL"
             return
         }
-        val file = File(context.cacheDir, "littlebit-diagnostics.txt")
+        val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val file = File(exportDir, "littlebit-diagnostics.txt")
         val wrote = runCatching {
             file.writeText(redacted)
             true
@@ -448,7 +458,13 @@ fun V4CloudScreen(vm: ChatViewModel, onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize().background(palette.background).statusBarsPadding()) {
         V4ScreenHeader(title = "Cloud API", subtitle = "standard edition", onBack = onBack)
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             if (!vm.cloudSupported) {
                 V4Slab(
                     frame = V4Frame.WARNING,

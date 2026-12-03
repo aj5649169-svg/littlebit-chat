@@ -150,6 +150,11 @@ fun V4ChatScreen(
         }
     }
 
+    LaunchedEffect(state.activeSessionId) {
+        val last = state.messages.lastIndex
+        if (last >= 0) listState.scrollToItem(last)
+    }
+
     Column(Modifier.fillMaxSize().background(palette.background)) {
         Column(Modifier.statusBarsPadding()) {
             V4ScreenHeader(
@@ -231,6 +236,10 @@ fun V4ChatScreen(
                                 onRetry = { vm.regenerate(index) },
                                 onContinue = { vm.continueReply(index) },
                                 onDelete = { vm.removeMessage(index) },
+                                onEdit = {
+                                    editingIndex = index
+                                    editDraft = message.visibleContent
+                                },
                                 onListen = { vm.speak(message.id, message.visibleContent) },
                                 onStopListen = { vm.stopSpeaking() },
                                 onVariant = { delta -> if (delta < 0) vm.prevVariant(index) else vm.nextVariant(index) },
@@ -408,6 +417,7 @@ private fun AssistantTurn(
     thinkingSeconds: Double?,
     onCopy: () -> Unit,
     onRetry: () -> Unit,
+    onEdit: () -> Unit,
     onContinue: () -> Unit,
     onDelete: () -> Unit,
     onListen: () -> Unit,
@@ -469,6 +479,7 @@ private fun AssistantTurn(
                         text = { Text("Copy", style = V4Type.bodyMd) },
                         onClick = { menu = false; onCopy(); copied = true; clipboard.setText(AnnotatedString(message.visibleContent)) },
                     )
+                    DropdownMenuItem(text = { Text("Edit", style = V4Type.bodyMd) }, onClick = { menu = false; onEdit() })
                     DropdownMenuItem(text = { Text("Continue", style = V4Type.bodyMd) }, onClick = { menu = false; onContinue() })
                     DropdownMenuItem(text = { Text("Regenerate", style = V4Type.bodyMd) }, onClick = { menu = false; onRetry() })
                     DropdownMenuItem(
@@ -693,7 +704,10 @@ private fun Composer(
                 Box(
                     Modifier
                         .weight(1f)
-                        .animateContentSize(),
+                        .then(
+                            if (LocalV4Motion.current.reduced) Modifier
+                            else Modifier.animateContentSize()
+                        ),
                 ) {
                     V4Field(
                         value = state.input,
