@@ -74,6 +74,37 @@ class V4MotionPolicyTest {
     }
 
     @Test
+    fun inferenceAndImageActivityReduceDecorationWithoutChangingSavedPreference() {
+        val inference = V4MotionPolicy(
+            quality = MotionQuality.FULL,
+            sensorMotionPreference = true,
+            inferenceActive = true,
+        )
+        assertFalse(inference.allowContinuousLoops)
+        assertFalse(inference.allowSensorMotion)
+        assertEquals(0.5f, inference.microScale)
+        assertEquals(1750, inference.cinematicDuration(5000))
+
+        val image = V4MotionPolicy(
+            quality = MotionQuality.FULL,
+            sensorMotionPreference = true,
+            imageActive = true,
+        )
+        assertFalse(image.allowContinuousLoops)
+        assertFalse(image.allowSensorMotion)
+    }
+
+    @Test
+    fun memoryPressureAndThermalPressureUseShortenedDecoration() {
+        val memory = V4MotionPolicy(quality = MotionQuality.FULL, memoryPressure = true)
+        val thermal = V4MotionPolicy(quality = MotionQuality.FULL, heavyLoad = true)
+        assertEquals(0.5f, memory.microScale)
+        assertEquals(1750, memory.cinematicDuration(5000))
+        assertFalse(thermal.allowContinuousLoops)
+        assertFalse(thermal.allowSensorMotion)
+    }
+
+    @Test
     fun sensorsRequireOptInAndCalmDevice() {
         assertFalse(V4MotionPolicy(quality = MotionQuality.FULL).allowSensorMotion)
         assertTrue(

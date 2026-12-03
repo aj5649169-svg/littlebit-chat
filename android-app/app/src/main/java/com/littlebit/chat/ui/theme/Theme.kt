@@ -378,10 +378,15 @@ private fun V4Palette.toColorScheme() = if (isDark) {
  * never recreate an engine session.
  */
 @Composable
-fun LittleBitTheme(settings: SettingsStore, content: @Composable () -> Unit) {
+fun LittleBitTheme(
+    settings: SettingsStore,
+    inferenceActive: Boolean = false,
+    imageActive: Boolean = false,
+    content: @Composable () -> Unit,
+) {
     val systemDark = isSystemInDarkTheme()
     val palette = resolveV4Palette(settings.theme, settings.accent, systemDark)
-    val motion = rememberV4MotionPolicy(settings)
+    val motion = rememberV4MotionPolicy(settings, inferenceActive, imageActive)
     val typography = V4Type.typography(bodySizeSp = settings.font)
     val context = LocalContext.current
     val view = LocalView.current

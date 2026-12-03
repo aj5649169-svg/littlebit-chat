@@ -53,6 +53,9 @@ data class V4MotionPolicy(
     val systemAnimationsDisabled: Boolean = false,
     /** Real device pressure: inference, diffusion, power save or thermal. */
     val heavyLoad: Boolean = false,
+    val inferenceActive: Boolean = false,
+    val imageActive: Boolean = false,
+    val memoryPressure: Boolean = false,
 ) {
     /** Effective reduced motion: the OS switch and the explicit level both win. */
     val reduced: Boolean get() = systemAnimationsDisabled || quality == MotionQuality.REDUCED
@@ -61,6 +64,7 @@ data class V4MotionPolicy(
     val microScale: Float
         get() = when {
             reduced -> 0f
+            heavyLoad || inferenceActive || imageActive || memoryPressure -> 0.5f
             quality == MotionQuality.FULL -> 1f
             quality == MotionQuality.BALANCED -> 0.85f
             quality == MotionQuality.PERFORMANCE -> 0.5f
@@ -85,17 +89,23 @@ data class V4MotionPolicy(
      */
     fun cinematicDuration(fullMs: Int): Int {
         if (reduced || cinematics == CinematicMode.DISABLED) return 0
-        val base = if (cinematics == CinematicMode.SHORTENED) (fullMs * 0.35f).roundToInt() else fullMs
+        val shortenForLoad = heavyLoad || inferenceActive || imageActive || memoryPressure
+        val base = if (cinematics == CinematicMode.SHORTENED || shortenForLoad)
+            (fullMs * 0.35f).roundToInt()
+        else fullMs
         return base.coerceAtLeast(0)
     }
 
     /** Whether a decorative indeterminate loop may run at all. */
     val allowContinuousLoops: Boolean
-        get() = !reduced && quality != MotionQuality.PERFORMANCE && !heavyLoad
+        get() = !reduced && quality != MotionQuality.PERFORMANCE &&
+            !heavyLoad && !inferenceActive && !imageActive && !memoryPressure
 
     /** Whether sensor parallax may run: opt-in, calm device, no heavy execution. */
     val allowSensorMotion: Boolean
-        get() = sensorMotionPreference && !reduced && !heavyLoad && quality != MotionQuality.PERFORMANCE
+        get() = sensorMotionPreference && !reduced && !heavyLoad &&
+            !inferenceActive && !imageActive && !memoryPressure &&
+            quality != MotionQuality.PERFORMANCE
 
     /** Haptics need the user preference, calm motion policy and a haptic-capable device. */
     val allowHaptics: Boolean get() = hapticsEnabled && quality != MotionQuality.REDUCED

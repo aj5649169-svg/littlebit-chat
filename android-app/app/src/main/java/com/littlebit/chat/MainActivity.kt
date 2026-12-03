@@ -123,7 +123,11 @@ class MainActivity : ComponentActivity() {
                 if (vm.settings.keepAwake && vm.isGenerating) window.addFlags(flag)
                 onDispose { window.clearFlags(flag) }
             }
-            LittleBitTheme(vm.settings) {
+            LittleBitTheme(
+                settings = vm.settings,
+                inferenceActive = vm.isGenerating || vm.isPrefilling || vm.loadProgress >= 0f || vm.benchmarking,
+                imageActive = vm.studioBusy,
+            ) {
                 Surface(modifier = androidx.compose.ui.Modifier.fillMaxSize()) {
                     V4App(vm)
                 }

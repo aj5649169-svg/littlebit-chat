@@ -3,6 +3,8 @@ package com.littlebit.chat.ui.v4.motion
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
+import android.app.ActivityManager
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
@@ -78,16 +80,37 @@ object V4Spring {
  * thermal status. Neither is a performance measurement.
  */
 @Composable
-fun rememberDevicePressure(): Boolean {
+fun rememberDevicePressure(): DevicePressure {
     val context = LocalContext.current
-    val power = remember(context) { context.getSystemService(Context.POWER_SERVICE) as? PowerManager }
-    val saveMode = power?.isPowerSaveMode == true
-    val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && power != null) {
-        runCatching { power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE }.getOrDefault(false)
-    } else {
-        false
+    val pressure = remember(context) { mutableStateOf(DevicePressure()) }
+    LaunchedEffect(context) {
+        while (isActive) {
+            val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val activity = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val memory = ActivityManager.MemoryInfo()
+            activity?.getMemoryInfo(memory)
+            val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && power != null) {
+                runCatching { power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE }.getOrDefault(false)
+            } else false
+            val lowMemory = memory.lowMemory ||
+                (memory.totalMem > 0L && memory.availMem.toFloat() / memory.totalMem < 0.12f)
+            pressure.value = DevicePressure(
+                powerSave = power?.isPowerSaveMode == true,
+                thermal = thermal,
+                memory = lowMemory,
+            )
+            kotlinx.coroutines.delay(2000)
+        }
     }
-    return saveMode || thermal
+    return pressure.value
+}
+
+data class DevicePressure(
+    val powerSave: Boolean = false,
+    val thermal: Boolean = false,
+    val memory: Boolean = false,
+) {
+    val any: Boolean get() = powerSave || thermal || memory
 }
 
 /**
@@ -95,7 +118,11 @@ fun rememberDevicePressure(): Boolean {
  * system signals. Composition-only: nothing here touches the engine.
  */
 @Composable
-fun rememberV4MotionPolicy(settings: SettingsStore): V4MotionPolicy {
+fun rememberV4MotionPolicy(
+    settings: SettingsStore,
+    inferenceActive: Boolean = false,
+    imageActive: Boolean = false,
+): V4MotionPolicy {
     val systemDisabled = rememberSystemAnimationsDisabled()
     val pressure = rememberDevicePressure()
     return V4MotionPolicy(
@@ -104,7 +131,10 @@ fun rememberV4MotionPolicy(settings: SettingsStore): V4MotionPolicy {
         sensorMotionPreference = settings.v4SensorMotion,
         hapticsEnabled = settings.haptics,
         systemAnimationsDisabled = systemDisabled,
-        heavyLoad = pressure,
+        heavyLoad = pressure.any,
+        inferenceActive = inferenceActive,
+        imageActive = imageActive,
+        memoryPressure = pressure.memory,
     )
 }
 
