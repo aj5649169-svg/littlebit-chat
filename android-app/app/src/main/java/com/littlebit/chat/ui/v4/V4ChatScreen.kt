@@ -56,6 +56,8 @@ import com.littlebit.chat.ui.ChatViewModel
 import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Type
 import com.littlebit.chat.ui.v4.motion.v4StaggerEnter
+import com.littlebit.chat.engine.ThermalGuard
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 
 /**
@@ -293,6 +295,8 @@ fun V4ChatScreen(
                 }
             }
         }
+
+        ThermalNotice()
 
         Composer(
             vm = vm,
@@ -841,6 +845,47 @@ private fun ComposerToolRow(title: String, detail: String, icon: androidx.compos
         Icon(LbIcons.ChevronRight, contentDescription = null, tint = palette.onSurfaceVariant, modifier = Modifier.size(16.dp))
     }
     V4Divider()
+}
+
+/**
+ * The v3 thermal guard, kept intact: it samples the platform signal itself and
+ * only offers the same "run anyway" acknowledgement. It never changes engine
+ * behaviour, so it cannot be mistaken for an inference control.
+ */
+@Composable
+private fun ThermalNotice() {
+    val context = LocalContext.current
+    val palette = LocalV4Palette.current
+    var level by remember { mutableStateOf(ThermalGuard.Level.NONE) }
+    var dismissed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val signal = ThermalGuard.read(context)
+            level = ThermalGuard.classify(signal.thermalStatus, signal.headroom)
+            delay(15_000.milliseconds)
+        }
+    }
+    LaunchedEffect(level) { if (level == ThermalGuard.Level.NONE) dismissed = false }
+    if (level == ThermalGuard.Level.NONE || dismissed) return
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.width(2.dp).height(20.dp).background(v4StatusInk(V4Tone.WARNING)))
+        Spacer(Modifier.width(10.dp))
+        Text(
+            ThermalGuard.message(level),
+            style = V4Type.bodySm,
+            color = palette.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        V4Button(
+            "RUN ANYWAY",
+            onClick = { dismissed = true },
+            variant = V4ButtonVariant.GHOST,
+            compact = true,
+        )
+    }
 }
 
 /**
