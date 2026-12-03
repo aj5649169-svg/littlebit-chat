@@ -357,7 +357,7 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     // lands instead of appearing; reduced motion presents it flat.
                     val ribbonHeight by animateDpAsState(
                         targetValue = if (bookmarked) 44.dp else 0.dp,
-                        animationSpec = if (motion.reduced) spring(stiffness = 10_000f) else spring(dampingRatio = 0.55f, stiffness = 700f),
+                        animationSpec = if (motion.reduced) tween(0) else spring(dampingRatio = 0.55f, stiffness = 700f),
                         label = "bookmark-ribbon",
                     )
                     if (ribbonHeight > 0.dp) {

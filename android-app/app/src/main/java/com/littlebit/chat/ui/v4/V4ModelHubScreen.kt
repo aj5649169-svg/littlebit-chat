@@ -12,6 +12,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.snap
@@ -30,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -52,6 +54,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -721,8 +725,11 @@ private fun LocalModelRow(
     // A90: the row marks the model the engine actually has resident, from the
     // ViewModel's active path — not from whichever row was tapped last.
     val active = vm.isLoaded && vm.activeModelPath == file.absolutePath
+    val accentMotion = LocalV4Motion.current
     val activeAccent = remember { Animatable(if (active) 1f else 0f) }
-    LaunchedEffect(active) { activeAccent.animateTo(if (active) 1f else 0f, tween(220)) }
+    LaunchedEffect(active) {
+        activeAccent.animateTo(if (active) 1f else 0f, tween(if (accentMotion.reduced) 0 else 220))
+    }
     var projector by remember(file.absolutePath) { mutableStateOf(vm.projectorForModel(file.absolutePath)) }
     var importing by remember(file.absolutePath) { mutableStateOf(false) }
     val pickProjector = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->

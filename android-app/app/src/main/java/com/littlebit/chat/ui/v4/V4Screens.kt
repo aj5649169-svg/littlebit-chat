@@ -415,6 +415,7 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () ->
     // line instead of making the reader hunt for it.
     val traceList = rememberLazyListState()
     val traceScope = rememberCoroutineScope()
+    val traceMotion = LocalV4Motion.current
 
     Column(Modifier.fillMaxSize().background(palette.background).statusBarsPadding()) {
         V4ScreenHeader(
@@ -482,7 +483,12 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () ->
                                     selected = false,
                                     onClick = {
                                         traceScope.launch {
-                                            traceList.animateScrollToItem(traceLines.lastIndex)
+                                            // Reduced motion jumps without the travel.
+                                            if (traceMotion.reduced) {
+                                                traceList.scrollToItem(traceLines.lastIndex)
+                                            } else {
+                                                traceList.animateScrollToItem(traceLines.lastIndex)
+                                            }
                                         }
                                     },
                                 )

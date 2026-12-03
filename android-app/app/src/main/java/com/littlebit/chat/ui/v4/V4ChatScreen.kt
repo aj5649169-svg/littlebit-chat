@@ -1483,7 +1483,7 @@ private fun EditionBadge(standard: Boolean) {
                     rotationY = 90f * turn.value
                     cameraDistance = 12f * density
                 }
-                .border(1.dp, palette.outlineVariant, RoundedCornerShape(2.dp))
+                .border(1.dp, palette.outlineVariant, RoundedCornerShape(4.dp))
                 .padding(horizontal = 6.dp, vertical = 3.dp),
         )
     }
