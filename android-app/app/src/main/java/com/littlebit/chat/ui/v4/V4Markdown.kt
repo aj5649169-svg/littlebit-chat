@@ -37,14 +37,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Type
+import com.littlebit.chat.ui.v4.motion.v4StaggerEnter
 import kotlinx.coroutines.delay
 
 /**
  * Message-body renderer for the v4 slab geometry.
  *
  * It parses only what the assistants actually emit — fenced code, headings,
- * bullets, ordered items, quotes, rules, paragraphs and **bold** / *italic* /
- * `inline code` spans — and renders each block with v4 type and frames. Parsing
+ * bullets, ordered items, quotes, rules, pipe tables, paragraphs and **bold** /
+ * *italic* / `inline code` spans — and renders each block with v4 type and
+ * frames. Parsing
  * stays pure and is re-run from the accumulated string, so streaming text never
  * keeps per-token layout state and completes without a reflow storm.
  */
@@ -55,6 +57,7 @@ internal sealed interface MdBlock {
     data class Bullet(val ordered: Boolean, val index: Int, val text: String) : MdBlock
     data class Quote(val text: String) : MdBlock
     data class Code(val language: String, val body: String) : MdBlock
+    data class Table(val rows: List<List<String>>) : MdBlock
     data object Rule : MdBlock
 }
 
@@ -68,6 +71,7 @@ internal object MdParser {
         val blocks = ArrayList<MdBlock>(8)
         val paragraph = StringBuilder()
         val code = StringBuilder()
+        val table = ArrayList<List<String>>()
         var inCode = false
         var language = ""
         var orderedIndex = 0
@@ -76,6 +80,13 @@ internal object MdParser {
             if (paragraph.isNotEmpty()) {
                 blocks += MdBlock.Paragraph(paragraph.toString().trim())
                 paragraph.setLength(0)
+            }
+        }
+
+        fun flushTable() {
+            if (table.isNotEmpty()) {
+                blocks += MdBlock.Table(table.toList())
+                table.clear()
             }
         }
 
@@ -99,6 +110,14 @@ internal object MdParser {
                 code.append(line).append('\n')
                 continue
             }
+            val cells = tableCells(trimmed)
+            if (cells != null) {
+                flushParagraph()
+                // The `|---|:--:|` separator style is structure, not content.
+                if (!tableSeparator(cells)) table += cells
+                continue
+            }
+            flushTable()
             when {
                 line.isBlank() -> {
                     flushParagraph()
@@ -137,9 +156,23 @@ internal object MdParser {
             }
         }
         if (inCode && code.isNotEmpty()) blocks += MdBlock.Code(language, code.toString().trimEnd())
+        flushTable()
         flushParagraph()
         return blocks
     }
+
+    /** Cells of a `| a | b |` row, or null when the line is not a table row. */
+    private fun tableCells(trimmed: String): List<String>? {
+        if (!trimmed.startsWith("|") || trimmed.length < 3) return null
+        val cells = trimmed.trim('|').split('|').map { it.trim() }
+        if (cells.isEmpty() || cells.all { it.isEmpty() }) return null
+        return cells
+    }
+
+    private fun tableSeparator(cells: List<String>): Boolean =
+        cells.isNotEmpty() && cells.all { cell ->
+            cell.isNotEmpty() && cell.all { it == '-' || it == ':' }
+        }
 }
 
 /**
@@ -258,8 +291,47 @@ fun V4Markdown(
                     )
                 }
                 is MdBlock.Code -> V4CodeBlock(block.language, block.body)
+                is MdBlock.Table -> V4MdTable(block.rows)
                 MdBlock.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(p.outlineVariant))
             }
+        }
+    }
+}
+
+/**
+ * A51: a pipe table renders as hairlined rows. The header rule is the heaviest
+ * line, each row arrives in sequence, and every column keeps an equal measure so
+ * a wide cell cannot push the transcript off the page.
+ */
+@Composable
+private fun V4MdTable(rows: List<List<String>>) {
+    val p = LocalV4Palette.current
+    if (rows.isEmpty()) return
+    val columns = rows.maxOf { it.size }
+    Column(Modifier.fillMaxWidth()) {
+        rows.forEachIndexed { rowIndex, row ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .v4StaggerEnter(rowIndex)
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                for (column in 0 until columns) {
+                    Text(
+                        text = inlineSpans(row.getOrElse(column) { "" }, p.primary),
+                        style = if (rowIndex == 0) V4Type.control.copy(fontSize = 10.sp) else V4Type.bodyMd,
+                        color = if (rowIndex == 0) p.onSurfaceVariant else p.onSurface,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
+                }
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(if (rowIndex == 0) p.outline else p.outlineVariant),
+            )
         }
     }
 }

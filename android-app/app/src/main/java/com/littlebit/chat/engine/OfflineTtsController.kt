@@ -92,6 +92,15 @@ class OfflineTtsController(context: Context) {
     val message: StateFlow<String?> = _message.asStateFlow()
 
     /**
+     * True between a read-aloud request and the first audible clause: the
+     * device engine may still be initialising, or the neural bundle loading.
+     * It is cleared when synthesis actually starts and on every stop/failure,
+     * so the playback bar never claims audio that is not playing yet.
+     */
+    private val _preparing = MutableStateFlow(false)
+    val preparing: StateFlow<Boolean> = _preparing.asStateFlow()
+
+    /**
      * True while the last failure was a missing or unmatched voice (FEAT-02).
      * The chat screen turns this into a one-tap
      * [TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA] intent instead of a dead end.
@@ -187,6 +196,7 @@ class OfflineTtsController(context: Context) {
         _paused.value = false
         _message.value = null
         _needsInstall.value = false
+        _preparing.value = true
         _speakingId.value = messageId
     }
 
@@ -227,6 +237,8 @@ class OfflineTtsController(context: Context) {
                 }
                 return@launch
             }
+            // The bundle is open; the first clause is about to be synthesised.
+            _preparing.value = false
             runCatching { focus.request(::onFocusEvent) }
             readAloud(backend, current)
         }
@@ -244,6 +256,7 @@ class OfflineTtsController(context: Context) {
         }
         if (!ready) {
             pending = waiting
+            _preparing.value = true
             return
         }
         start(tts, waiting)
@@ -300,6 +313,7 @@ class OfflineTtsController(context: Context) {
         queue = null
         pending = null
         _speakingId.value = null
+        _preparing.value = false
         _paused.value = false
         neuralBackend?.stop()
         runCatching { engine.get()?.stop() }
@@ -320,6 +334,7 @@ class OfflineTtsController(context: Context) {
             queue = null
             pending = null
             _speakingId.value = null
+            _preparing.value = false
             _needsInstall.value = true
             _message.value = NO_VOICE
             return@onMain
@@ -330,6 +345,7 @@ class OfflineTtsController(context: Context) {
             queue = null
             pending = null
             _speakingId.value = null
+            _preparing.value = false
             _needsInstall.value = true
             _message.value = NO_OFFLINE_VOICE
             return@onMain
@@ -386,6 +402,7 @@ class OfflineTtsController(context: Context) {
 
     private fun start(tts: TextToSpeech, messageId: String) {
         _speakingId.value = messageId
+        _preparing.value = false
         _paused.value = false
         // Audio focus is best effort: a denied request must not mute the reply.
         runCatching { focus.request(::onFocusEvent) }

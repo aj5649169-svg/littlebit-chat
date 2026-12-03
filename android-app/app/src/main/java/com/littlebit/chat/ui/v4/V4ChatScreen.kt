@@ -15,7 +15,9 @@ import com.littlebit.chat.ui.v4.motion.v4RuleDraw
 import kotlinx.coroutines.launch
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,8 +48,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -115,11 +115,24 @@ fun V4ChatScreen(
     val state by vm.uiState.collectAsState()
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    // A53: the title stays, the subtitle goes once the transcript is scrolled, so
+    // the reading column regains that line instead of pinning stale context.
+    val listScrolled by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+    }
     var editingIndex by remember { mutableStateOf<Int?>(null) }
     var editDraft by remember { mutableStateOf("") }
     var elapsedSeconds by remember { mutableIntStateOf(0) }
     var busySince by remember { mutableLongStateOf(0L) }
+    var micDenied by remember { mutableStateOf(false) }
     val partialTranscript by vm.asr.partial.collectAsState()
+    val microphoneRms by vm.asr.rms.collectAsState()
+    val tts = vm.tts
+    val speakingId by tts.speakingId.collectAsState()
+    val speechPreparing by tts.preparing.collectAsState()
+    val speechPaused by tts.paused.collectAsState()
+    val speechNeedsInstall by tts.needsInstall.collectAsState()
+    val speechNotice by tts.message.collectAsState()
 
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.attach(uri)
@@ -128,6 +141,7 @@ fun V4ChatScreen(
         if (uri != null) vm.attachImage(uri)
     }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        micDenied = !granted
         if (granted) vm.startDictation()
     }
     val onMic: () -> Unit = {
@@ -180,6 +194,7 @@ fun V4ChatScreen(
                     if (model != null) append(" · ").append(modelLabel(model))
                 },
                 onMenu = onMenu,
+                compact = listScrolled,
                 actions = {
                     V4IconButton(
                         LbIcons.Settings,
@@ -377,6 +392,17 @@ fun V4ChatScreen(
 
         ThermalNotice()
 
+        SpeechPlaybackBar(
+            speaking = speakingId != null,
+            preparing = speechPreparing,
+            paused = speechPaused,
+            needsInstall = speechNeedsInstall,
+            notice = speechNotice,
+            onStop = vm::stopSpeaking,
+            onInstall = { installTtsVoice(context) },
+            onDismissNotice = { tts.dismissMessage() },
+        )
+
         Composer(
             vm = vm,
             onPickImage = {
@@ -385,6 +411,9 @@ fun V4ChatScreen(
             onPickDocument = { documentPicker.launch(arrayOf("text/*", "application/json", "application/octet-stream")) },
             onMic = onMic,
             partialTranscript = partialTranscript,
+            rms = microphoneRms,
+            micDenied = micDenied,
+            onOpenAppSettings = { openAppSettings(context) },
             onOpenControls = onOpenControls,
         )
     }
@@ -438,13 +467,16 @@ private fun UserTurn(
                 style = V4Type.control.copy(fontSize = 9.sp, letterSpacing = 1.sp),
                 color = palette.onSurfaceVariant,
             )
-            Box {
-                V4IconButton(LbIcons.More, "Prompt actions", onClick = { menu = true }, iconSize = 14.dp)
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("Copy", style = V4Type.bodyMd) }, onClick = { menu = false; onCopy() })
-                    DropdownMenuItem(text = { Text("Edit", style = V4Type.bodyMd) }, onClick = { menu = false; onEdit() })
-                    DropdownMenuItem(text = { Text("Delete", style = V4Type.bodyMd) }, onClick = { menu = false; onDelete() })
-                }
+            V4IconButton(LbIcons.More, "Prompt actions", onClick = { menu = true }, iconSize = 14.dp)
+            if (menu) {
+                V4ActionGrid(
+                    actions = listOf(
+                        V4GridAction("Copy", onClick = { menu = false; onCopy() }),
+                        V4GridAction("Edit", onClick = { menu = false; onEdit() }),
+                        V4GridAction("Delete", tone = V4Tone.ERROR, onClick = { menu = false; onDelete() }),
+                    ),
+                    onDismiss = { menu = false },
+                )
             }
         }
         Box(
@@ -552,27 +584,35 @@ private fun AssistantTurn(
                 )
                 V4IconButton(LbIcons.ChevronRight, "Next reply", onClick = { onVariant(1) }, iconSize = 13.dp)
             }
-            Box {
-                V4IconButton(LbIcons.More, "Reply actions", onClick = { menu = true }, iconSize = 14.dp)
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Copy", style = V4Type.bodyMd) },
-                        onClick = { menu = false; onCopy(); copied = true; clipboard.setText(AnnotatedString(message.visibleContent)) },
-                    )
-                    DropdownMenuItem(text = { Text("Edit", style = V4Type.bodyMd) }, onClick = { menu = false; onEdit() })
-                    DropdownMenuItem(text = { Text("Continue", style = V4Type.bodyMd) }, onClick = { menu = false; onContinue() })
-                    DropdownMenuItem(text = { Text("Regenerate", style = V4Type.bodyMd) }, onClick = { menu = false; onRetry() })
-                    DropdownMenuItem(
-                        text = { Text(if (listening) "Stop reading aloud" else "Read aloud", style = V4Type.bodyMd) },
-                        onClick = {
-                            menu = false
-                            listening = !listening
-                            if (listening) onListen() else onStopListen()
-                        },
-                    )
-                    DropdownMenuItem(text = { Text("Inspect prompt", style = V4Type.bodyMd) }, onClick = { menu = false; onOpenInspector() })
-                    DropdownMenuItem(text = { Text("Delete", style = V4Type.bodyMd) }, onClick = { menu = false; onDelete() })
-                }
+            V4IconButton(LbIcons.More, "Reply actions", onClick = { menu = true }, iconSize = 14.dp)
+            if (menu) {
+                V4ActionGrid(
+                    actions = listOf(
+                        V4GridAction(
+                            "Copy",
+                            onClick = {
+                                menu = false
+                                onCopy()
+                                copied = true
+                                clipboard.setText(AnnotatedString(message.visibleContent))
+                            },
+                        ),
+                        V4GridAction("Edit", onClick = { menu = false; onEdit() }),
+                        V4GridAction("Continue", onClick = { menu = false; onContinue() }),
+                        V4GridAction("Regenerate", onClick = { menu = false; onRetry() }),
+                        V4GridAction(
+                            if (listening) "Stop reading" else "Read aloud",
+                            onClick = {
+                                menu = false
+                                listening = !listening
+                                if (listening) onListen() else onStopListen()
+                            },
+                        ),
+                        V4GridAction("Inspect prompt", onClick = { menu = false; onOpenInspector() }),
+                        V4GridAction("Delete", tone = V4Tone.ERROR, onClick = { menu = false; onDelete() }),
+                    ),
+                    onDismiss = { menu = false },
+                )
             }
         }
 
@@ -618,13 +658,16 @@ private fun AssistantTurn(
         if (message.sources.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                for (source in message.sources.take(4)) {
+                // A50: a reply's sources arrive one after another instead of as a
+                // block, so each badge reads as a separate citation.
+                message.sources.take(4).forEachIndexed { sourceIndex, source ->
                     Text(
                         text = "↗ ${message.sourceTitles[source] ?: source}",
                         style = V4Type.monoSm.copy(fontSize = 10.sp),
                         color = palette.tertiary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.v4StaggerEnter(sourceIndex),
                     )
                 }
             }
@@ -637,6 +680,18 @@ private fun AssistantTurn(
 @Composable
 private fun StreamingTurn(text: String, cancelling: Boolean, elapsedSeconds: Int, onStop: () -> Unit) {
     val palette = LocalV4Palette.current
+    val motion = LocalV4Motion.current
+    // A36: every appended chunk steps the body in from 0.82 alpha. The value is
+    // read inside graphicsLayer, so the reveal costs the draw phase only.
+    val reveal = remember { Animatable(1f) }
+    var revealedLength by remember { mutableIntStateOf(text.length) }
+    LaunchedEffect(text.length) {
+        if (text.length > revealedLength && !motion.reduced) {
+            reveal.snapTo(0.82f)
+            reveal.animateTo(1f, tween(motion.duration(100), easing = V4Ease.Struct))
+        }
+        revealedLength = text.length
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -657,7 +712,9 @@ private fun StreamingTurn(text: String, cancelling: Boolean, elapsedSeconds: Int
             Text("${elapsedSeconds}s", style = V4Type.monoSm.copy(fontSize = 9.sp), color = palette.onSurfaceVariant)
         }
         Spacer(Modifier.height(8.dp))
-        V4Markdown(text)
+        Box(Modifier.graphicsLayer { alpha = reveal.value }) {
+            V4Markdown(text)
+        }
         Spacer(Modifier.height(12.dp))
         V4ProgressTrack(fraction = null, active = !cancelling)
         Spacer(Modifier.height(4.dp))
@@ -721,6 +778,9 @@ private fun Composer(
     onPickDocument: () -> Unit,
     onMic: () -> Unit,
     partialTranscript: String,
+    rms: Float?,
+    micDenied: Boolean,
+    onOpenAppSettings: () -> Unit,
     onOpenControls: () -> Unit,
 ) {
     val palette = LocalV4Palette.current
@@ -756,9 +816,9 @@ private fun Composer(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    // No measured amplitude is exposed by the current ASR controller,
-                    // so this is the A108 idle rule, never a synthetic waveform.
-                    V4RmsMeter(rms = null, modifier = Modifier.width(56.dp))
+                    // A107: the platform recogniser reports real RMS; when the armed
+                    // engine reports none the meter falls back to its idle rule.
+                    V4RmsMeter(rms = rms, modifier = Modifier.width(56.dp))
                     Spacer(Modifier.width(6.dp))
                     V4Chip("CANCEL", selected = false, onClick = vm::cancelDictation)
                 }
@@ -776,6 +836,23 @@ private fun Composer(
             }
             vm.imageAttachment?.let { image ->
                 AttachmentRow(name = "IMAGE · ${image.name}", icon = LbIcons.Vision, onRemove = vm::clearImage)
+            }
+
+            // A111: a refused microphone request gets a real recovery path instead
+            // of a silent no-op; the system dialog remains the actual prompt.
+            if (micDenied && !vm.dictating) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "MICROPHONE PERMISSION DENIED",
+                        style = V4Type.monoSm,
+                        color = v4StatusInk(V4Tone.WARNING),
+                        modifier = Modifier.weight(1f),
+                    )
+                    V4Chip("SETTINGS", selected = false, onClick = onOpenAppSettings)
+                }
             }
 
             Row(verticalAlignment = Alignment.Bottom) {
@@ -1128,4 +1205,88 @@ private fun EditMessageSheet(initial: String, onDismiss: () -> Unit, onSave: (St
             }
         }
     }
+}
+
+// --------------------------------------------------------------- speech output
+
+/**
+ * A54/A111–A115: the read-aloud transport, driven only by controller state.
+ *
+ * The rule is an acknowledgement that a session is open, never a position: the
+ * speech controller exposes no offset or duration, so no percentage is drawn.
+ */
+@Composable
+private fun SpeechPlaybackBar(
+    speaking: Boolean,
+    preparing: Boolean,
+    paused: Boolean,
+    needsInstall: Boolean,
+    notice: String?,
+    onStop: () -> Unit,
+    onInstall: () -> Unit,
+    onDismissNotice: () -> Unit,
+) {
+    if (!speaking && notice == null) return
+    val palette = LocalV4Palette.current
+    val label = when {
+        needsInstall -> "VOICE DATA MISSING"
+        preparing -> "PREPARING VOICE"
+        paused -> "PAUSED · AUDIO FOCUS HELD"
+        else -> "READING ALOUD"
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .v4RuleDraw(drawn = speaking && !preparing)
+                .background(if (needsInstall) v4StatusInk(V4Tone.WARNING) else palette.primary),
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                label,
+                style = V4Type.control.copy(fontSize = 9.sp, letterSpacing = 1.sp),
+                color = if (needsInstall) v4StatusInk(V4Tone.WARNING) else palette.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            if (needsInstall) {
+                V4Chip("INSTALL", selected = false, onClick = onInstall)
+            }
+            if (speaking) {
+                V4Button("STOP", onStop, variant = V4ButtonVariant.GHOST, compact = true)
+            }
+        }
+        notice?.let { message ->
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    message,
+                    style = V4Type.monoSm,
+                    color = palette.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                V4Chip("DISMISS", selected = false, onClick = onDismissNotice)
+            }
+        }
+    }
+}
+
+/** Opens the platform's offline voice installer; does nothing if unavailable. */
+private fun installTtsVoice(context: android.content.Context) {
+    val intent = Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)
+    runCatching { context.startActivity(intent) }
+}
+
+/** A111 recovery: the app's own permission page, not a second system prompt. */
+private fun openAppSettings(context: android.content.Context) {
+    val intent = Intent(
+        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", context.packageName, null),
+    )
+    runCatching { context.startActivity(intent) }
 }

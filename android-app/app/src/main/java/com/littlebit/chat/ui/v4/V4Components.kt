@@ -1,6 +1,7 @@
 package com.littlebit.chat.ui.v4
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -8,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +34,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,9 +63,14 @@ import androidx.compose.ui.unit.sp
 import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Palette
 import com.littlebit.chat.ui.theme.V4Type
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.Popup
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
 import com.littlebit.chat.ui.v4.motion.V4Ease
 import com.littlebit.chat.ui.v4.motion.rememberV4Haptics
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.littlebit.chat.ui.v4.motion.rememberV4Sweep
 import com.littlebit.chat.ui.v4.motion.v4PressOffset
 import com.littlebit.chat.ui.v4.motion.v4RuleDraw
@@ -282,7 +290,13 @@ fun V4Button(
     }
 }
 
-/** Icon action with a guaranteed 48dp target; no frame unless selected. */
+/**
+ * Icon action with a guaranteed 48dp target; no frame unless selected.
+ *
+ * A144: holding the control reveals its label as a stamp. The press interaction
+ * is observed instead of adding a second gesture detector, so the click keeps
+ * working exactly as before. A146: keyboard/D-pad focus draws the 2dp frame.
+ */
 @Composable
 fun V4IconButton(
     icon: ImageVector,
@@ -296,10 +310,34 @@ fun V4IconButton(
 ) {
     val p = LocalV4Palette.current
     val interaction = remember { MutableInteractionSource() }
+    var focused by remember { mutableStateOf(false) }
+    var tooltipVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(interaction) {
+        var hold: Job? = null
+        interaction.interactions.collect { event ->
+            when (event) {
+                is PressInteraction.Press -> {
+                    hold?.cancel()
+                    hold = launch {
+                        delay(550)
+                        tooltipVisible = true
+                    }
+                }
+                is PressInteraction.Release, is PressInteraction.Cancel -> {
+                    hold?.cancel()
+                    hold = null
+                    tooltipVisible = false
+                }
+                else -> Unit
+            }
+        }
+    }
     Box(
         modifier = modifier
             .size(target)
             .v4PressOffset(interaction)
+            .onFocusChanged { focused = it.isFocused }
+            .then(if (focused) Modifier.border(2.dp, p.primary, SlabShape) else Modifier)
             .background(if (selected) p.primary else Color.Transparent, SlabShape)
             .clickable(
                 interactionSource = interaction,
@@ -321,6 +359,19 @@ fun V4IconButton(
             },
             modifier = Modifier.size(iconSize),
         )
+        if (tooltipVisible) {
+            Popup(alignment = Alignment.TopCenter) {
+                Text(
+                    contentDescription.uppercase(),
+                    style = V4Type.monoSm.copy(fontSize = 9.sp),
+                    color = p.background,
+                    modifier = Modifier
+                        .background(p.onSurface)
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
@@ -598,6 +649,8 @@ fun V4ScreenHeader(
     onMenu: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
+    /** A53: hides the subtitle once the content behind the header is scrolled. */
+    compact: Boolean = false,
 ) {
     val p = LocalV4Palette.current
     Column(Modifier.fillMaxWidth()) {
@@ -625,7 +678,7 @@ fun V4ScreenHeader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (subtitle != null) {
+                if (subtitle != null && !compact) {
                     Text(
                         subtitle.uppercase(),
                         style = V4Type.monoSm.copy(fontSize = 9.sp, letterSpacing = 0.3.sp),
@@ -852,11 +905,26 @@ fun V4ErrorModule(
 @Composable
 fun V4SheetSurface(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val p = LocalV4Palette.current
+    val motion = LocalV4Motion.current
+    // A145: a dialog locks its frame by settling from 0.95 to 1.0; reduced motion
+    // presents it already locked instead of scaling.
+    val settle = remember { Animatable(if (motion.reduced) 1f else 0.95f) }
+    LaunchedEffect(motion.reduced) {
+        if (motion.reduced) {
+            settle.snapTo(1f)
+        } else {
+            settle.animateTo(1f, tween(motion.duration(180), easing = V4Ease.Arch))
+        }
+    }
     Column(modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().height(2.dp).background(p.outline))
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .graphicsLayer {
+                    scaleX = settle.value
+                    scaleY = settle.value
+                }
                 .background(p.surfaceLowest, SheetShape)
                 .padding(16.dp),
             content = content,
@@ -998,6 +1066,73 @@ fun V4SliderRow(
             steps = steps,
             enabled = enabled,
             onValueChangeFinished = onValueChangeFinished,
+        )
+    }
+}
+
+/** One cell of the A49 message action grid. */
+data class V4GridAction(
+    val label: String,
+    val icon: ImageVector? = null,
+    val tone: V4Tone = V4Tone.NEUTRAL,
+    val onClick: () -> Unit,
+)
+
+/**
+ * A49: per-message actions as a two-column stamp grid in a sheet. Every action
+ * keeps its original callback; the grid only replaces the scrolling menu, so
+ * each target stays at least 48dp and the label is legible at a glance.
+ */
+@Composable
+fun V4ActionGrid(actions: List<V4GridAction>, onDismiss: () -> Unit) {
+    val p = LocalV4Palette.current
+    Dialog(onDismissRequest = onDismiss) {
+        V4SheetSurface {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "ACTIONS",
+                    style = V4Type.control.copy(fontSize = 9.sp, letterSpacing = 1.sp),
+                    color = p.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                V4IconButton(LbIcons.Close, "Dismiss actions", onDismiss, iconSize = 14.dp)
+            }
+            Spacer(Modifier.height(2.dp))
+            actions.chunked(2).forEach { row ->
+                Row(Modifier.fillMaxWidth()) {
+                    row.forEach { action -> V4GridCell(action, Modifier.weight(1f)) }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                }
+                V4Divider()
+            }
+        }
+    }
+}
+
+@Composable
+private fun V4GridCell(action: V4GridAction, modifier: Modifier = Modifier) {
+    val p = LocalV4Palette.current
+    val haptics = rememberV4Haptics()
+    val ink = if (action.tone == V4Tone.ERROR) v4StatusInk(V4Tone.ERROR) else p.onSurface
+    Row(
+        modifier
+            .heightIn(min = 48.dp)
+            .clickable {
+                haptics.tick()
+                action.onClick()
+            }
+            .padding(horizontal = 4.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        action.icon?.let { icon ->
+            Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            action.label.uppercase(),
+            style = V4Type.control.copy(fontSize = 10.sp),
+            color = ink,
+            maxLines = 1,
         )
     }
 }
