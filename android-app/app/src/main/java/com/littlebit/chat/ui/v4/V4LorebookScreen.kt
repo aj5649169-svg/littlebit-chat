@@ -487,38 +487,40 @@ private fun androidx.compose.foundation.layout.ColumnScope.TableOfContents(
         color = palette.onSurfaceVariant,
     )
     Spacer(Modifier.height(10.dp))
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    LazyColumn {
         items(book.entries.size) { index ->
             val entry = book.entries[index]
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 44.dp)
-                    .background(palette.surfaceLow, RoundedCornerShape(2.dp))
-                    .border(1.dp, palette.outlineVariant, RoundedCornerShape(2.dp))
-                    .clickable { onJump(index + 1) }
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    (index + 1).toString().padStart(2, '0'),
-                    style = V4Type.monoSm,
-                    color = palette.primary,
-                    modifier = Modifier.width(24.dp),
-                )
-                Text(
-                    entry.comment.ifBlank { "Untitled page" },
-                    style = V4Type.bodySm,
-                    color = palette.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "${entry.content.length / 4}T",
-                    style = V4Type.monoSm.copy(fontSize = 9.sp),
-                    color = palette.onSurfaceVariant,
-                )
+            Column {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { onJump(index + 1) }
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        (index + 1).toString().padStart(2, '0'),
+                        style = V4Type.monoSm,
+                        color = palette.primary,
+                        modifier = Modifier.width(24.dp),
+                    )
+                    Text(
+                        entry.comment.ifBlank { "Untitled page" },
+                        style = V4Type.bodySm,
+                        color = palette.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "${entry.content.length / 4}T",
+                        style = V4Type.monoSm.copy(fontSize = 9.sp),
+                        color = palette.onSurfaceVariant,
+                    )
+                }
+
+            V4Divider()
             }
         }
     }
