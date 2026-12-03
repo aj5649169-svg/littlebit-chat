@@ -184,6 +184,16 @@ fun V4ModelHubScreen(
                         V4ProgressTrack(budget.fractionOfHeadroom, active = false, height = 3.dp)
                         Spacer(Modifier.height(6.dp))
                         Text(budget.readout, style = V4Type.monoSm.copy(fontSize = 9.sp), color = palette.onSurfaceVariant)
+                        // A64: a persistent pressure alert from the measured budget,
+                        // not a decoration; it names the tier the estimator returned.
+                        if (budget.tier != RamBudgetEstimator.FitTier.SMOOTH) {
+                            Spacer(Modifier.height(8.dp))
+                            V4ErrorModule(
+                                title = "Memory pressure · ${budget.tier.label}",
+                                message = "${budget.readout} Close background apps before loading a large model.",
+                                actions = {},
+                            )
+                        }
                     }
                 }
 

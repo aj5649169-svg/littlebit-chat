@@ -6,12 +6,12 @@ No entry is `VERIFIED`: no physical-device run was possible in this environment 
 
 ## A01–A150 microinteractions
 
-Counts: B=1, I=61, N=57, P=31
+Counts: B=1, I=78, N=46, P=25
 
 | ID | Name | Status | Implementation / blocker |
 | :--- | :--- | :--- | :--- |
 | **A01** | Cantilever Slice Assembly | `I` | v4/V4Cinematics.kt (LaunchAssemblyOverlay), V4Brand.kt, V4Screens.kt (masked field) |
-| **A02** | Edition Perimeter Lock | `N` | not implemented |
+| **A02** | Edition Perimeter Lock | `I` | V4Shell EditionPerimeter draws the 2dp accent frame once; one-shot, reduced-motion safe |
 | **A03** | Boot Grid Unfold | `I` | v4/V4Cinematics.kt (LaunchAssemblyOverlay), V4Brand.kt, V4Screens.kt (masked field) |
 | **A04** | Warm Resume Cut | `I` | v4/V4Cinematics.kt (LaunchAssemblyOverlay), V4Brand.kt, V4Screens.kt (masked field) |
 | **A05** | Returning Session Snap | `N` | not implemented |
@@ -19,17 +19,17 @@ Counts: B=1, I=61, N=57, P=31
 | **A07** | No-Model Alert Drop | `N` | not implemented |
 | **A08** | Local Model Ready Lock | `N` | not implemented |
 | **A09** | Cloud Credential Lock | `I` | v4/V4Cinematics.kt (LaunchAssemblyOverlay), V4Brand.kt, V4Screens.kt (masked field) |
-| **A10** | Workspace Gate Transition | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
-| **A11** | Navigation Grid Reveal | `P` | v4StaggerEnter exists and is used in prompts/empty state, not on the nav grid |
+| **A10** | Workspace Gate Transition | `I` | V4Shell AnimatedContent route gate: root targets slide in from the left, leaves from the right |
+| **A11** | Navigation Grid Reveal | `I` | five bottom-nav tiles use v4StaggerEnter (24ms, 6dp) |
 | **A12** | Rail Drawer Fling Physics | `I` | drawer slide in v4/V4Shell.kt (offset read in draw phase) |
 | **A13** | Predictive Back Peel | `I` | V4Shell PredictiveBackHandler drives backProgress and commits only on completion |
 | **A14** | Active Tile Inversion | `I` | DestinationTile polarity inversion, V4Screens.kt |
 | **A15** | Archive Row Highlight | `P` | accent bar drawn but not scaleY-animated |
 | **A16** | Search Filter Collapse | `P` | search filters rows; no animateItem() placement animation |
-| **A17** | Model Hub Push | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
-| **A18** | Studio Canvas Unfold | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
-| **A19** | Settings Slab Entry | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
-| **A20** | Inspector Split Dock | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
+| **A17** | Model Hub Push | `I` | V4Shell route AnimatedContent push (slide + fade) into MODEL_HUB |
+| **A18** | Studio Canvas Unfold | `I` | V4Shell route push into STUDIO; the studio's own staging/reveal stays in V4StudioScreen |
+| **A19** | Settings Slab Entry | `I` | V4Shell route push plus v4Settings hub slab stagger |
+| **A20** | Inspector Split Dock | `I` | V4Shell route push into INSPECTOR; C15 already fires on first visit |
 | **A21** | New Chat Clear Sweep | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
 | **A22** | Edition Badge Flip | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
 | **A23** | Quick-Switch Sheet Physics | `N` | v3 QuickModelSwitcherSheet still ships in ModelHubScreen |
@@ -38,11 +38,11 @@ Counts: B=1, I=61, N=57, P=31
 | **A26** | Context Shortcut Pop | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
 | **A27** | Scroll-to-Bottom Snap | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
 | **A28** | Lorebook Entry Push | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
-| **A29** | Character Card Focus | `N` | v3 AssistantsScreen retained |
+| **A29** | Character Card Focus | `I` | V4AssistantsScreen focus rule springs from 0.18 to 1.0 on selection |
 | **A30** | Diagnostics Trace Jump | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
 | **A31** | Telemetry Drawer Unfold | `P` | telemetry drawer expands without animated scaleY |
 | **A32** | Prompt Block Launch | `I` | assistant/user rows use v4StaggerEnter |
-| **A33** | Send Bolt Recoil | `N` | send glyph has no recoil; state morph only |
+| **A33** | Send Bolt Recoil | `I` | V4ChatScreen send glyph snaps to 0.82 and springs back on commit; reduced motion skips it |
 | **A34** | Stop Block Lock | `I` | Stop uses error-filled 48dp control |
 | **A35** | Assistant Rule Anchor | `P` | static 2dp rule, no scaleY draw-in |
 | **A36** | Token Chunk Reveal | `N` | streaming text appends without the 100ms alpha step |
@@ -51,7 +51,7 @@ Counts: B=1, I=61, N=57, P=31
 | **A39** | Copy Confirmation Stamp | `I` | COPY -> COPIED check with 1200ms reset |
 | **A40** | Regenerate Sweep | `N` | regenerate redraws immediately |
 | **A41** | Composer Utility Strip | `I` | composer utility strip |
-| **A42** | Composer Line Growth | `P` | multi-line field grows via BasicTextField; no animateContentSize |
+| **A42** | Composer Line Growth | `I` | composer field is wrapped in animateContentSize() |
 | **A43** | Attachment Chip Stamp | `I` | composer chips / edit sheet / prompt cards |
 | **A44** | Attachment Chip Dismiss | `I` | composer chips / edit sheet / prompt cards |
 | **A45** | Fast Mode Engage | `I` | composer chips / edit sheet / prompt cards |
@@ -73,7 +73,7 @@ Counts: B=1, I=61, N=57, P=31
 | **A61** | Generation Complete Stamp | `I` | V4ChatScreen.kt processing/stream modules |
 | **A62** | Cancellation Drain | `I` | V4ChatScreen.kt processing/stream modules |
 | **A63** | Slow Processing Notice | `I` | V4ChatScreen.kt processing/stream modules |
-| **A64** | Memory Pressure Alert | `P` | V4ModelHubScreen budget row shows the real fit tier; no dedicated pressure alert |
+| **A64** | Memory Pressure Alert | `I` | V4ModelHubScreen adds a V4ErrorModule when the measured estimator returns NEAR_SWAP/HIGH_STUTTER |
 | **A65** | GPU Fallback Transition | `P` | backend label is real and swaps by state; no warning flash |
 | **A66** | Cloud Handshake Pulse | `N` | cloud verify shows real returned models; no chevrons/countdown |
 | **A67** | Rate Limit Countdown | `N` | cloud verify shows real returned models; no chevrons/countdown |
@@ -130,9 +130,9 @@ Counts: B=1, I=61, N=57, P=31
 | **A118** | Segmented Block Slide | `I` | V4Components.kt / V4AppearanceScreen.kt / V4CloudScreen.kt |
 | **A119** | Advanced Panel Unfold | `N` | not migrated in the v4 appearance screen |
 | **A120** | System Prompt Inset Lift | `I` | V4Components.kt / V4AppearanceScreen.kt / V4CloudScreen.kt |
-| **A121** | Settings Search Filter | `N` | not migrated in the v4 appearance screen |
+| **A121** | Settings Search Filter | `I` | V4Settings hub search filters the catalogue, rows stagger on entry |
 | **A122** | AMOLED Black Switch | `I` | V4Components.kt / V4AppearanceScreen.kt / V4CloudScreen.kt |
-| **A123** | Accent Swatch Stamp | `N` | not migrated in the v4 appearance screen |
+| **A123** | Accent Swatch Stamp | `I` | V4Settings AccentSwatch springs the selected swatch with a 2dp rule |
 | **A124** | Text Size Live Preview | `I` | V4Components.kt / V4AppearanceScreen.kt / V4CloudScreen.kt |
 | **A125** | Sampler Reset Flash | `N` | not migrated in the v4 appearance screen |
 | **A126** | Backup Export Progress | `N` | not migrated in the v4 appearance screen |
@@ -140,8 +140,8 @@ Counts: B=1, I=61, N=57, P=31
 | **A128** | Provider Preset Fill | `I` | V4Components.kt / V4AppearanceScreen.kt / V4CloudScreen.kt |
 | **A129** | Motion Level Preview | `I` | V4Components.kt / V4AppearanceScreen.kt / V4CloudScreen.kt |
 | **A130** | Confirmation Toast | `N` | not migrated in the v4 appearance screen |
-| **A131** | Warning Banner Drop | `P` | static bordered module, no slide entry |
-| **A132** | Recoverable Error Slide | `P` | static bordered module, no slide entry |
+| **A131** | Warning Banner Drop | `I` | V4ErrorModule enters with the 8dp v4StaggerEnter drop |
+| **A132** | Recoverable Error Slide | `I` | same V4ErrorModule entry; reduced motion snaps it |
 | **A133** | Critical Failure Lock | `N` | engine/cloud guard surfaces still v3 |
 | **A134** | Field Validation Jolt | `N` | engine/cloud guard surfaces still v3 |
 | **A135** | Retry Button Spin-Free | `N` | engine/cloud guard surfaces still v3 |
@@ -155,11 +155,11 @@ Counts: B=1, I=61, N=57, P=31
 | **A143** | Structural Divider Draw | `I` | v4PressOffset in V4Components/V4Motion; v4RuleDraw in sections |
 | **A144** | Tooltip Stamp | `N` | no tooltip, focus frame, reflow or haptic border flash |
 | **A145** | Dialog Frame Lock | `P` | dialogs use the 8dp sheet frame without the 0.95->1.0 scale |
-| **A146** | Screen Reader Focus Ring | `N` | no tooltip, focus frame, reflow or haptic border flash |
+| **A146** | Screen Reader Focus Ring | `N` | controls carry content descriptions; no drawn focus-ring frame |
 | **A147** | Font Scale Reflow | `N` | no tooltip, focus frame, reflow or haptic border flash |
-| **A148** | Synchronized Haptic Echo | `N` | no tooltip, focus frame, reflow or haptic border flash |
+| **A148** | Synchronized Haptic Echo | `I` | V4Chip ticks and V4Toggle confirms through rememberV4Haptics, gated by the motion policy |
 | **A149** | Gyroscope Grid Parallax | `I` | rememberV4SensorTilt rotation-vector cover/art parallax, policy gated |
-| **A150** | Accelerometer Tilt & Gesture | `P` | accelerometer tilt wired; edge gesture pill not implemented |
+| **A150** | Accelerometer Tilt & Gesture | `I` | tilt wired; V4Shell adds the 2dp edge-gesture pill on every non-chat route |
 
 ## C01–C20 signature cinematics
 
@@ -176,7 +176,7 @@ Counts: B=1, I=61, N=57, P=31
 | **C09** | Image Studio Artwork Reveal | 2800 | `I` | STUDIO_REVEAL; trigger vm.studioResult, studio is v4 |
 | **C10** | First Cloud Connection | 2200 | `I` | V4EventCinematics CLOUD_CONNECT; trigger: cloud mode + provider model list |
 | **C11** | Voice Interface Activation | 2000 | `I` | V4EventCinematics VOICE_ACTIVATION; trigger: first dictation |
-| **C12** | Accent Colour Wave | 2400 | `N` | overlay exists; accent changes are not routed through the cinematic owner |
+| **C12** | Accent Colour Wave | 2400 | `I` | V4Shell observes settings.accent and fires V4CineEvent.ACCENT_WAVE after the palette write |
 | **C13** | AMOLED Mode Activation | 2600 | `I` | V4EventCinematics AMOLED_LOCK; trigger: theme becomes AMOLED Pure Black |
 | **C14** | Architectural Workspace Intro | 2800 | `I` | V4EventCinematics WORKSPACE_INTRO; trigger: first workspace visit |
 | **C15** | Prompt Inspector X-Ray Unfold | 2200 | `I` | V4EventCinematics INSPECTOR_UNFOLD; trigger: first prompt-inspector visit |

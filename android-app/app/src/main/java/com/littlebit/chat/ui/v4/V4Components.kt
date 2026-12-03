@@ -61,9 +61,11 @@ import com.littlebit.chat.ui.theme.V4Palette
 import com.littlebit.chat.ui.theme.V4Type
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
 import com.littlebit.chat.ui.v4.motion.V4Ease
+import com.littlebit.chat.ui.v4.motion.rememberV4Haptics
 import com.littlebit.chat.ui.v4.motion.rememberV4Sweep
 import com.littlebit.chat.ui.v4.motion.v4PressOffset
 import com.littlebit.chat.ui.v4.motion.v4RuleDraw
+import com.littlebit.chat.ui.v4.motion.v4StaggerEnter
 
 /**
  * v4 component library — "structure without cages".
@@ -335,6 +337,7 @@ fun V4Chip(
     enabled: Boolean = true,
 ) {
     val p = LocalV4Palette.current
+    val haptics = rememberV4Haptics()
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
@@ -345,7 +348,10 @@ fun V4Chip(
                 indication = null,
                 enabled = enabled,
                 role = Role.Checkbox,
-                onClick = onClick,
+                onClick = {
+                    haptics.tick()
+                    onClick()
+                },
             ),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -416,6 +422,7 @@ fun V4Toggle(
 ) {
     val p = LocalV4Palette.current
     val motion = LocalV4Motion.current
+    val haptics = rememberV4Haptics()
     val travel by animateDpAsState(
         targetValue = if (checked) 20.dp else 0.dp,
         animationSpec = if (motion.reduced) tween(0) else tween(motion.duration(120), easing = V4Ease.Struct),
@@ -430,7 +437,10 @@ fun V4Toggle(
                 indication = null,
                 enabled = enabled,
                 role = Role.Switch,
-                onClick = { onCheckedChange(!checked) },
+                onClick = {
+                    haptics.confirm()
+                    onCheckedChange(!checked)
+                },
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -807,7 +817,12 @@ fun V4ErrorModule(
     actions: @Composable RowScope.() -> Unit,
 ) {
     val p = LocalV4Palette.current
-    Row(modifier.fillMaxWidth().background(p.surfaceLow, SlabShape)) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .v4StaggerEnter(0, travelDp = 8f)
+            .background(p.surfaceLow, SlabShape),
+    ) {
         Box(Modifier.width(3.dp).heightIn(min = 84.dp).background(p.error))
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -926,11 +941,13 @@ fun V4Slider(
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
     steps: Int = 0,
     enabled: Boolean = true,
+    onValueChangeFinished: (() -> Unit)? = null,
 ) {
     val p = LocalV4Palette.current
     Slider(
         value = value.coerceIn(valueRange.start, valueRange.endInclusive),
         onValueChange = onValueChange,
+        onValueChangeFinished = onValueChangeFinished,
         modifier = modifier.fillMaxWidth().heightIn(min = 40.dp),
         enabled = enabled,
         valueRange = valueRange,
@@ -957,6 +974,7 @@ fun V4SliderRow(
     steps: Int = 0,
     detail: String? = null,
     enabled: Boolean = true,
+    onValueChangeFinished: (() -> Unit)? = null,
 ) {
     val p = LocalV4Palette.current
     Column(modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -967,6 +985,13 @@ fun V4SliderRow(
         if (detail != null) {
             Text(detail, style = V4Type.monoSm.copy(fontSize = 9.sp), color = p.onSurfaceVariant)
         }
-        V4Slider(value = value, onValueChange = onValueChange, valueRange = valueRange, steps = steps, enabled = enabled)
+        V4Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            steps = steps,
+            enabled = enabled,
+            onValueChangeFinished = onValueChangeFinished,
+        )
     }
 }

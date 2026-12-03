@@ -222,3 +222,34 @@ An authenticated push from the worktree was sent to `main` instead of the featur
 - A71 partial-file cleanup and concurrent cancel/complete paths remain unverified
   without a device.
 - APK build workflows were ignored as instructed; no APK artifact exists.
+
+## Pass 6 — Settings migration, route gate, A-series batch
+
+| Area | Change | File |
+| :--- | :--- | :--- |
+| Legacy Settings | `SettingsScreen` keeps every page/callback but now renders only v4 primitives: v4 header and page transition, section rules instead of cards, v4 chips/toggles/fields/sliders and accent stamps. Legacy cards, M3 switches, boxed fields and top bar are gone. | `ui/SettingsScreen.kt` |
+| Route choreography | The shell's `when(route)` is an `AnimatedContent` gate: roots enter from the left, leaves from the right, 260ms Arch in / 200ms Struct out, instant under reduced motion. Covers Workspace/Model Hub/Studio/Settings/Inspector entries. | `ui/v4/V4Shell.kt` |
+| Shell motion | A02 one-shot edition perimeter; A11 bottom-nav stagger; A150 edge-gesture pill on non-chat routes; C12 accent-wave trigger on a real accent change. | `ui/v4/V4Shell.kt` |
+| Chat motion | A33 send recoil (0.82 spring, reduced-motion gated) and A42 `animateContentSize` composer growth. | `ui/v4/V4ChatScreen.kt` |
+| Shared components | A148 haptic echo on chips/toggles, A131/A132 warning/error entry drop, slider drag-finished callback. | `ui/v4/V4Components.kt` |
+| Characters | A29 character focus rule springs in on selection. | `ui/v4/V4AssistantsScreen.kt` |
+| Model Hub | A64 persistent memory-pressure alert driven by the measured estimator tier. | `ui/v4/V4ModelHubScreen.kt` |
+| Settings motions | A121 catalogue search with staggered rows, A123 accent swatch stamp. | `ui/SettingsScreen.kt` |
+
+### Verification for this pass
+
+- Source-level: brace/paren balance, unused-import sweep, no duplicate imports, no new dependencies, no protected path touched.
+- CI result is recorded in the completion report; no local Gradle/JDK was used.
+- No device proof: the route gate, perimeter, recoil and pressure alert are compiled and source-audited, not visually verified.
+
+### Still open after pass 6
+
+- Remaining A-series: 46 `N`, 25 `P`, 1 blocked (`A107`). Largest clusters: TTS bar (A111–A115), engine/cloud guard surfaces (A133–A137), tooltip/focus-ring (A144–A147), Model Hub card/compare/switch (A74/A83/A85/A88/A90), workspace/archive micro-motion (A15/A16/A21–A28/A53), prompt-lab and message-edit states (A35/A40/A46/A48/A49/A50/A59).
+- BK03/BK04 remain partial (cascade synchronisation, bookmark ribbon).
+- No APK artifact has been produced yet in this pass; the build workflow result is reported after the push.
+
+### Skills applied
+
+- `kotlin-android-mastery` — no new dependencies, main-thread-only snapshot writes, draw-phase reads for animation values, reduced-motion gating, existing ViewModel owners untouched.
+- `ui-ux-craft-obsidian` — v4 tokens only, 48dp targets, no new shadows, no per-token animation, one authored moment per change.
+- A cloud lookup for these skills returned “not found”; the repository `.agents/skills/<name>/SKILL.md` files were read directly instead.

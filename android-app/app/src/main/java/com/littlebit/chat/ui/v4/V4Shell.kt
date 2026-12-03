@@ -2,8 +2,17 @@ package com.littlebit.chat.ui.v4
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +60,7 @@ import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Type
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
 import com.littlebit.chat.ui.v4.motion.V4Ease
+import com.littlebit.chat.ui.v4.motion.v4StaggerEnter
 
 /**
  * The v4 application shell.
@@ -112,6 +122,7 @@ fun V4App(vm: ChatViewModel) {
     var visionSeen by remember { mutableStateOf(false) }
     var lastBackend by remember { mutableStateOf("") }
     var lastTheme by remember { mutableStateOf(settings.theme) }
+    var lastAccent by remember { mutableStateOf(settings.accent) }
     var backProgress by remember { mutableFloatStateOf(0f) }
     val cinematic = rememberCinematicThemeController()
     val drawerOffset = remember { Animatable(1f) }
@@ -216,6 +227,13 @@ fun V4App(vm: ChatViewModel) {
             cinematicEvent = V4CineEvent.AMOLED_LOCK
         }
     }
+    // C12: an accent change is a real palette change, not decoration. The wave
+    // overlay is owned by the cinematic layer and never delays the theme write.
+    LaunchedEffect(settings.accent) {
+        val previous = lastAccent
+        lastAccent = settings.accent
+        if (previous != settings.accent) cinematicEvent = V4CineEvent.ACCENT_WAVE
+    }
     LaunchedEffect(vm.activeBackendLabel, vm.isLoaded) {
         val label = vm.activeBackendLabel
         val wasGpu = lastBackend.contains("VULKAN", true) || lastBackend.contains("GPU", true)
@@ -274,7 +292,27 @@ fun V4App(vm: ChatViewModel) {
                         alpha = 1f - backProgress * 0.2f
                     },
             ) {
-                when (route) {
+                AnimatedContent(
+                    targetState = route,
+                    modifier = Modifier.fillMaxSize(),
+                    transitionSpec = {
+                        if (motion.reduced) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else if (isRootRoute(targetState)) {
+                            (slideInHorizontally(tween(motion.duration(260), easing = V4Ease.Arch)) { -it / 4 } +
+                                fadeIn(tween(motion.duration(180)))) togetherWith
+                                (slideOutHorizontally(tween(motion.duration(200), easing = V4Ease.Struct)) { it / 8 } +
+                                    fadeOut(tween(motion.duration(120))))
+                        } else {
+                            (slideInHorizontally(tween(motion.duration(260), easing = V4Ease.Arch)) { it / 4 } +
+                                fadeIn(tween(motion.duration(180)))) togetherWith
+                                (slideOutHorizontally(tween(motion.duration(200), easing = V4Ease.Struct)) { -it / 8 } +
+                                    fadeOut(tween(motion.duration(120))))
+                        }
+                    },
+                    label = "v4-route",
+                ) { activeRoute ->
+                when (activeRoute) {
                     V4Route.CHAT -> V4ChatScreen(
                         vm = vm,
                         onMenu = { drawerOpen = true },
@@ -347,6 +385,7 @@ fun V4App(vm: ChatViewModel) {
                     V4Route.PLUGINS -> V4PluginsScreen(vm, onBack = { go(V4Route.TOOLS) })
                     V4Route.ENGINE_SETTINGS -> SettingsScreen(vm = vm, onBack = { go(V4Route.SETTINGS) })
                 }
+                }
             }
 
             BottomNavigation(
@@ -378,6 +417,22 @@ fun V4App(vm: ChatViewModel) {
                     onClose = { drawerOpen = false },
                 )
             }
+        }
+
+        // A02: the edition perimeter locks once around the whole shell, then
+        // stays as a static 2dp frame. It is decoration, never a hit target.
+        EditionPerimeter()
+
+        // A150: the edge gesture affordance, shown only where back is available.
+        if (route != V4Route.CHAT) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 2.dp)
+                    .width(2.dp)
+                    .height(40.dp)
+                    .background(palette.primary.copy(alpha = 0.65f)),
+            )
         }
 
         if (launchVisible) {
@@ -471,12 +526,13 @@ private fun BottomNavigation(current: V4Route, onSelect: (V4Route) -> Unit) {
     Column(Modifier.fillMaxWidth().background(palette.background)) {
         V4Divider()
         Row(Modifier.fillMaxWidth().navigationBarsPadding()) {
-            for (tab in tabs) {
+            tabs.forEachIndexed { index, tab ->
                 val active = routeBelongsTo(current, tab.route)
                 Column(
                     Modifier
                         .weight(1f)
                         .heightIn(min = 56.dp)
+                        .v4StaggerEnter(index, staggerMs = 24, travelDp = 6f)
                         .clickable { onSelect(tab.route) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
@@ -504,6 +560,34 @@ private fun BottomNavigation(current: V4Route, onSelect: (V4Route) -> Unit) {
                 }
             }
         }
+    }
+}
+
+private fun isRootRoute(route: V4Route): Boolean = when (route) {
+    V4Route.CHAT, V4Route.WORKSPACE, V4Route.TOOLS, V4Route.SETTINGS -> true
+    else -> false
+}
+
+/** A02: a one-shot perimeter draw, skipped entirely under reduced motion. */
+@Composable
+private fun EditionPerimeter() {
+    val motion = LocalV4Motion.current
+    val palette = LocalV4Palette.current
+    val progress = remember { Animatable(if (motion.reduced) 1f else 0f) }
+    LaunchedEffect(motion.reduced) {
+        if (motion.reduced) progress.snapTo(1f) else
+            progress.animateTo(1f, tween(motion.duration(420), easing = V4Ease.Arch))
+    }
+    Canvas(Modifier.fillMaxSize()) {
+        val stroke = 2.dp.toPx()
+        val t = progress.value
+        drawLine(palette.primary, Offset(0f, stroke / 2f), Offset(size.width * t, stroke / 2f), stroke)
+        drawLine(
+            palette.primary,
+            Offset(size.width, size.height - stroke / 2f),
+            Offset(size.width - size.width * t, size.height - stroke / 2f),
+            stroke,
+        )
     }
 }
 

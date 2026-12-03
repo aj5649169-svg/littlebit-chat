@@ -2,6 +2,9 @@ package com.littlebit.chat.ui.v4
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,6 +48,7 @@ import com.littlebit.chat.ui.ChatViewModel
 import com.littlebit.chat.ui.modelTitle
 import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Type
+import com.littlebit.chat.ui.v4.motion.LocalV4Motion
 import java.util.UUID
 
 /**
@@ -246,12 +251,20 @@ private fun AssistantRow(
     onDelete: () -> Unit,
 ) {
     val palette = LocalV4Palette.current
+    val motion = LocalV4Motion.current
+    // A29: selecting a character stamps the focus rule in from the centre.
+    val ruleScale by animateFloatAsState(
+        targetValue = if (selected) 1f else 0.18f,
+        animationSpec = if (motion.reduced) tween(0) else spring(dampingRatio = 0.75f, stiffness = 480f),
+        label = "character-focus-rule",
+    )
     Row(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
         androidx.compose.foundation.layout.Box(
             Modifier
                 .padding(end = 10.dp)
                 .width(2.dp)
                 .height(44.dp)
+                .graphicsLayer { scaleY = ruleScale }
                 .background(if (selected) palette.primary else androidx.compose.ui.graphics.Color.Transparent),
         )
         Column(Modifier.weight(1f)) {

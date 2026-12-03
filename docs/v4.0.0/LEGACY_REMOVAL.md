@@ -18,7 +18,7 @@
 | :--- | :--- | :--- |
 | `ui/ChatViewModel.kt`, `ui/ChatUiState.kt` | application state, not presentation | single owner of engine/operation state; the contract forbids rewriting it for animation |
 | `ui/components.kt`, `ui/LittleBitEmblem.kt`, `ui/LaunchSplashOverlay.kt`, `ui/MarkdownText.kt`, `ui/MarkdownParser.kt` | legacy visual, **unreachable** from the v4 shell | still compiled because `ui/SettingsScreen.kt` (the last v3 screen) imports some of them; deletion follows that migration. `MarkdownText`/`MarkdownParser` are also used by `V4ChatScreen` and stay as content renderers, not chrome |
-| `ui/SettingsScreen.kt` | legacy visual, **reachable** on Engine settings | the last un-migrated screen; functional coverage is intact, presentation is still v3 |
+| `ui/SettingsScreen.kt` | **migrated in place** | v4 header, section rules, chips, toggles, fields, sliders and accent stamps; every page and callback preserved. No v3 screen file remains |
 | `ui/LorebooksScreen.kt` | legacy visual, **unreachable** | replaced by `ui/v4/V4LorebookScreen.kt`; no route or import remains, deletion in the next sweep with `components.kt` |
 
 ## Deleted in this revision
@@ -38,9 +38,9 @@ delete), so the removal is a source deletion rather than a behaviour change.
 
 ## Not yet removed (open)
 
-- `ui/SettingsScreen.kt` still renders with v4 tokens and v4 geometry, but its
-  internal motion (pill crossfades, sheet springs) is not the approved catalogue.
-  It is the only reachable v3 presentation left.
+- No reachable v3 presentation remains. `ui/SettingsScreen.kt` keeps its page
+  bodies but now renders only v4 primitives; the 1,494-line file is the engine
+  settings implementation, not a legacy screen.
 - `CrispMotion` remains as a compatibility façade; v4 code uses `V4Ease` only.
 - The six screens above were deleted whole; no v3 motion path is reachable for
   Chat, Model Hub, Image Studio, Characters, Prompt Inspector, Plugins,

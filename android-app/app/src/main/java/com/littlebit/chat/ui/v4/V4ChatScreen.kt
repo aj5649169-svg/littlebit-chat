@@ -1,5 +1,13 @@
 package com.littlebit.chat.ui.v4
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.graphicsLayer
+import com.littlebit.chat.ui.v4.motion.LocalV4Motion
+import kotlinx.coroutines.launch
+
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,7 +23,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -46,7 +53,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -624,8 +630,12 @@ private fun Composer(
     onOpenControls: () -> Unit,
 ) {
     val palette = LocalV4Palette.current
+    val motion = LocalV4Motion.current
     val state by vm.uiState.collectAsState()
     var toolsOpen by remember { mutableStateOf(false) }
+    // A33: the send glyph recoils once when the message is committed.
+    val sendScope = rememberCoroutineScope()
+    val sendScale = remember { Animatable(1f) }
 
     Column(
         Modifier
@@ -676,14 +686,21 @@ private fun Composer(
 
             Row(verticalAlignment = Alignment.Bottom) {
                 V4IconButton(LbIcons.Attach, "Composer tools", onClick = { toolsOpen = true })
-                V4Field(
-                    value = state.input,
-                    onValueChange = vm::onInputChange,
-                    modifier = Modifier.weight(1f),
-                    placeholder = if (vm.isLoaded || vm.cloudMode) "Message LittleBit…" else "Load a model to start",
-                    minHeight = 44.dp,
-                    enabled = vm.isLoaded || vm.cloudMode,
-                )
+                // A42: the composer grows with its content instead of jumping.
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .animateContentSize(),
+                ) {
+                    V4Field(
+                        value = state.input,
+                        onValueChange = vm::onInputChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = if (vm.isLoaded || vm.cloudMode) "Message LittleBit…" else "Load a model to start",
+                        minHeight = 44.dp,
+                        enabled = vm.isLoaded || vm.cloudMode,
+                    )
+                }
                 V4IconButton(
                     LbIcons.Mic,
                     if (vm.dictating) "Stop dictation" else "Dictate",
@@ -701,14 +718,24 @@ private fun Composer(
                         iconSize = 18.dp,
                     )
                 } else {
-                    V4IconButton(
-                        LbIcons.Send,
-                        "Send message",
-                        onClick = { vm.send() },
-                        selected = state.canSend,
-                        enabled = state.canSend,
-                        iconSize = 18.dp,
-                    )
+                    Box(Modifier.graphicsLayer { scaleX = sendScale.value; scaleY = sendScale.value }) {
+                        V4IconButton(
+                            LbIcons.Send,
+                            "Send message",
+                            onClick = {
+                                if (!motion.reduced) {
+                                    sendScope.launch {
+                                        sendScale.snapTo(0.82f)
+                                        sendScale.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 700f))
+                                    }
+                                }
+                                vm.send()
+                            },
+                            selected = state.canSend,
+                            enabled = state.canSend,
+                            iconSize = 18.dp,
+                        )
+                    }
                 }
             }
             if (vm.used > 0 && vm.capacity > 0 && vm.settings.showContextBar) {
