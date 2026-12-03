@@ -16,9 +16,9 @@
 | Model Hub (catalog, import, download, cancellation, mmproj pairing) | `ChatViewModel` + catalog/downloader | v4 screen (`V4ModelHubScreen`) over the same view-model and downloader; cancellation renders from the real controller state, native partial-file cleanup remains unverified |
 | Image Studio | `ImageStudio` | v4 screen (`V4StudioScreen`) over the same staging and render entry points; engine untouched |
 | Cloud providers / credentials | `ChatViewModel` + `net/CloudModels` | v4 cloud screen with masked key, presets, real model listing |
-| Settings, samplers, engine options | `SettingsScreen` | reachable from v4 Appearance (“ENGINE →”); system prompt moved to the IME-safe v4 editor |
+| Settings, samplers, engine options | `SettingsScreen` | reachable from v4 Appearance (“ENGINE →”); system prompt moved to the IME-safe v4 editor. Presentation is still the v3 screen |
 | Diagnostics trace, redaction, export | `Diagnostics` | v4 screen; redaction runs before display and export; export reports write/share outcome |
-| Characters, notes, plugs | v3 screens | retained |
+| Characters, notes, plugins | `ChatViewModel` character/note owners, `PluginRegistry` | v4 screens (`V4AssistantsScreen`, `V4PluginsScreen`) over the same import, linking, note and plugin owners; no behaviour change |
 | Lorebooks, keywords, activation, insertion order | `Lorebook` + `PromptAssembler` | preserved; v4 codex edits the same entries and never re-implements scanning |
 | Offline network isolation | manifests + build check | untouched: no permission, no new dependency, no runtime asset |
 | Fonts / icons offline | new | Syne, Space Grotesk, JetBrains Mono bundled with OFL notices; 26 vectors native |
