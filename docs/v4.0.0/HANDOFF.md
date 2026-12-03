@@ -117,3 +117,45 @@ The first run failed on five root causes, all fixed in this pass:
   `TRACEABILITY.md`; no IDs were marked complete without implementation.
 - A107 real RMS, A149/A150 sensor wiring and A13 predictive back remain blocked
   exactly as recorded in pass 1.
+
+## Pass 3 — de-boxing completion, targets, contrast and CI repair
+
+| Area | Change | File |
+| :--- | :--- | :--- |
+| Remaining content lists | Workspace destinations, archive rows, lorebook page index and the icon catalogue are 48 dp text rows separated by hairlines; no stacked bordered cards remain. | `V4Screens.kt`, `V4LorebookScreen.kt` |
+| Drawer selection | The active destination uses the same `2dp` primary rule as the bottom bar instead of a filled block. | `V4Shell.kt` |
+| Touch targets | Chips, segmented controls and clickable setting rows returned to 48 dp after de-boxing shrank them to 44; chat overflow buttons are 48 dp. | `V4Components.kt`, `V4ChatScreen.kt` |
+| Observability | Context size and thread count are plain SharedPreferences reads, so the controls tab keeps local drafts and writes through; otherwise the tab never redrew. | `V4ChatControlsScreen.kt` |
+| Frame-rate reads | `rememberV4Sweep` returns `State<Float>` read inside `graphicsLayer`; the cinematic beat label is derived from the clock, which is read inside the canvas. This removes per-frame recomposition of chat rows while a reply streams. | `motion/V4Motion.kt`, `V4Components.kt`, `V4EventCinematics.kt` |
+| Contrast | Measured against the approved light background, primary ink was 4.52:1 and warning 4.25:1 — AA fails at 8–10 sp. Text ink now darkens those two tones only (5.75:1 and 5.38:1); palette values are untouched. | `V4Components.kt` |
+| Restored behaviour | Idle-unload notice with the real reload path, one-shot web-search switch (standard flavour), and the thermal guard notice with its "run anyway" acknowledgement. | `V4ChatScreen.kt` |
+| C07 honesty | The first-response cinematic now fires on the stream-active falling edge, so opening existing history cannot trigger it. | `V4Shell.kt` |
+
+### CI root cause in the run for `bc3ee62`
+
+Seven compiler messages, one cause: `V4EventCinematics.kt:494` called
+`Float.min(1f)`, which does not exist without `kotlin.math.min`. With
+`headerY` untyped, the six `+` expressions at lines 500/506/507 could not
+choose between the `plus` candidates, in both flavours. Replaced with
+`coerceAtMost(1f)`; the log shows no other error.
+
+### Verification for this pass
+
+- `git diff --check` before every commit.
+- Symbol audit: every `vm.*`, `settings.*`, `LbIcons.*`, `V4Type.*`, `V4Tone.*`,
+  `V4Frame.*` and `V4ButtonVariant.*` reference in the v4 package resolves; all
+  legacy screen signatures match their call sites.
+- Brace/paren balance per file.
+- Contrast ratios computed from the actual ARGB values.
+- Detekt succeeded for `bc3ee62`. The lint job for `ad32c35` was still
+  executing when this section was written; the PR records the final result.
+- No device or emulator, so no runtime, frame-timing or hardware claim.
+
+### Still open
+
+- C08 and C12 overlays exist but still have no honest trigger.
+- The web-search switch is restored, but its settings deep link is not routed
+  from composer tools.
+- Model Hub, Image Studio, Assistants, Prompt Inspector and Plugins remain on
+  the v3 presentation layer, routed through v4 tokens.
+- A-series coverage and the A13/A107/A149/A150 blockers are unchanged.
