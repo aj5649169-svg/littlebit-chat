@@ -588,22 +588,28 @@ private fun DrawerRow(label: String, icon: ImageVector, active: Boolean, onClick
         Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .background(if (active) palette.primary else Color.Transparent, androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            Modifier
+                .width(2.dp)
+                .height(16.dp)
+                .background(if (active) palette.primary else Color.Transparent),
+        )
+        Spacer(Modifier.width(8.dp))
         Icon(
             icon,
             contentDescription = null,
-            tint = if (active) palette.onPrimary else palette.onSurfaceVariant,
+            tint = if (active) palette.primary else palette.onSurfaceVariant,
             modifier = Modifier.size(18.dp),
         )
         Spacer(Modifier.width(10.dp))
         Text(
             label,
             style = V4Type.control.copy(fontSize = 10.sp),
-            color = if (active) palette.onPrimary else palette.onSurface,
+            color = if (active) palette.primary else palette.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -616,7 +622,7 @@ private fun DrawerSession(session: ChatSession, selected: Boolean, onOpen: () ->
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .clickable(onClick = onOpen)
             .padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
