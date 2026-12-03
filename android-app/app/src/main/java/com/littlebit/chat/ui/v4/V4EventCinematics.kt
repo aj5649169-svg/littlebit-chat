@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -154,10 +155,15 @@ fun V4EventCinematic(event: V4CineEvent?, onFinished: () -> Unit) {
         }
     }
 
-    val progress = anim.value
-    val beat = active.beats[
-        (progress * active.beats.size).toInt().coerceIn(0, active.beats.lastIndex)
-    ]
+    // The label only invalidates when the visible beat changes; the raw clock is
+    // read inside the Canvas lambda so 60 fps updates stay in the draw phase.
+    val beat by remember(active) {
+        derivedStateOf {
+            active.beats[
+                (anim.value * active.beats.size).toInt().coerceIn(0, active.beats.lastIndex)
+            ]
+        }
+    }
 
     Box(
         Modifier
@@ -167,7 +173,7 @@ fun V4EventCinematic(event: V4CineEvent?, onFinished: () -> Unit) {
             .statusBarsPadding(),
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            drawEvent(active, progress, palette)
+            drawEvent(active, anim.value, palette)
         }
         Column(
             Modifier
