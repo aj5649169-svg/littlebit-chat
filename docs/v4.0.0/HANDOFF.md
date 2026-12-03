@@ -59,3 +59,61 @@ A-entries are `N`/`P`/`B`, phase 7 is open and no device proof exists. Stating a
 positive score would be false evidence, so this handoff claims none. What is
 delivered is a compiling-unknown but coherent foundation plus six production
 screens, not a finished v4.0.0.
+
+---
+
+## Pass 2 — hierarchy, dedicated controls, C05–C20 (commit after e3937cd)
+
+Triggered by owner review: the first pass over-framed every element and packed
+chat-adjacent controls into the conversation screen.
+
+### What changed
+
+| Area | Change | Files |
+| :--- | :--- | :--- |
+| Component system | `V4Slab` defaults to `V4Frame.NONE` (layout only, no fill/stroke); icon buttons, chips, fields, toggles and segmented controls draw no outline at rest; fields are underline-only; buttons are solid or single-stroke; sheets use one top rule. Status text uses a derived readable tint (`v4StatusInk`). | `ui/v4/V4Components.kt` |
+| Chat workspace | Per-message frames removed. User turns use a tinted trailing block; assistant turns are document typography with one overflow menu; streaming/processing are inline with a single `2dp` anchor. Telemetry strip, mode chips and utility row moved out. | `ui/v4/V4ChatScreen.kt` |
+| Chat controls | New dedicated screen with `GENERATION / CONTEXT / VOICE / SESSION` tabs; sampling, context, KV cache, dictation, TTS and measured telemetry live there. | `ui/v4/V4ChatControlsScreen.kt` (new) |
+| Settings | Split into `THEME / MOTION / READING / DATA` tabs plus an expandable motion reference; surface ladder replaces the framed theme card. | `ui/v4/V4AppearanceScreen.kt` |
+| Navigation | Five intent tabs (`CHAT, WORKSPACE, TOOLS, MODELS, SETTINGS`); Tools grouped into Create/Knowledge/System; drawer trimmed; active tab marked by a `2dp` rule instead of a filled block. | `ui/v4/V4Shell.kt` |
+| Archive | Rename, pin/unpin and delete actions (with confirmation) on every archive row, using the existing view-model APIs. | `ui/v4/V4Screens.kt` |
+| Event cinematics | C05–C20 implemented as one skippable overlay set with its own clock, reduced-motion cut and no fabricated progress; 14 of the 16 are wired to real state transitions (C08/C12 have no honest trigger yet). | `ui/v4/V4EventCinematics.kt` (new), `ui/v4/V4Shell.kt` |
+
+### Compilation findings from CI run for `e3937cd` (Android Lint job)
+
+The first run failed on five root causes, all fixed in this pass:
+
+1. `LocalV4Motion` was declared in `ui/theme/Theme.kt` while every consumer imports
+   `ui/v4/motion/LocalV4Motion` — moved to `ui/v4/motion/V4Motion.kt` and imported
+   by the theme.
+2. `V4Type.kt` used `FontVariation` without the required experimental opt-in —
+   file-level `@OptIn(ExperimentalTextApi::class)`.
+3. `V4Motion.kt` press animation supplied a `Float` spring to `animateDpAsState` —
+   now `tween<Dp>` / `spring<Dp>`.
+4. `V4LorebookScreen` called `items(List<LoreEntry>)` without
+   `androidx.compose.foundation.lazy.items`, so it resolved to the `count: Int`
+   overload — import added.
+5. `V4Screens` cloud warning rendered `palette.warning` as text on a dark
+   surface — replaced with `v4StatusInk(V4Tone.WARNING)`; its slabs keep padding.
+
+### Verification for this pass
+
+- `git diff --check` run before commit.
+- Static reference audit: every `vm.*` / `settings.*` / `LbIcons.*` / `V4Type.*`
+  identifier in the v4 package resolves to a declaration.
+- Brace/paren balance checked for every v4 file.
+- GitHub Actions remains the only compiler. The PR (`#37`) is the CI surface;
+  the result of this pass's run is reported in the final answer.
+- No device or emulator; no runtime or frame-timing claim.
+
+### Still open
+
+- C08 and C12 overlays exist but have no honest trigger (download progress is
+  not exposed as a stable event; accent switching is not routed through the
+  cinematic owner).
+- Model Hub, Image Studio, Assistants, Prompt Inspector and Plugins still use
+  the v3 presentation layer (now on v4 tokens); they are routed, not rebuilt.
+- A-series coverage is unchanged: the 91 unimplemented entries remain listed in
+  `TRACEABILITY.md`; no IDs were marked complete without implementation.
+- A107 real RMS, A149/A150 sensor wiring and A13 predictive back remain blocked
+  exactly as recorded in pass 1.

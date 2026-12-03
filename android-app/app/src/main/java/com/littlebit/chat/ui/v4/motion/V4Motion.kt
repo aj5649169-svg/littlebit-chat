@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -36,6 +37,13 @@ import kotlinx.coroutines.isActive
  * Components take their timing from here, so a spec change is one edit and the
  * catalogue in `docs/v4.0.0/TRACEABILITY.md` stays the single reference.
  */
+/**
+ * The single motion policy for the process. Provided once by `LittleBitTheme`
+ * and read by every animated component, so the effective level can never differ
+ * between two surfaces in the same frame.
+ */
+val LocalV4Motion = staticCompositionLocalOf { V4MotionPolicy() }
+
 object V4Ease {
     /** Primary architectural entrance: `CubicBezier(0.16, 1, 0.3, 1)`. */
     val Arch: Easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
@@ -112,7 +120,11 @@ fun Modifier.v4PressOffset(
     if (policy.reduced) return this
     val travel by animateDpAsState(
         targetValue = if (pressed) distance else 0.dp,
-        animationSpec = if (pressed) tween(100, easing = V4Ease.Struct) else V4Spring.Press,
+        animationSpec = if (pressed) {
+            tween<Dp>(100, easing = V4Ease.Struct)
+        } else {
+            spring<Dp>(dampingRatio = 0.8f, stiffness = 600f)
+        },
         label = "v4-press",
     )
     return this.graphicsLayer {

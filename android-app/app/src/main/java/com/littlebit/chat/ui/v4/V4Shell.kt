@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -56,27 +54,33 @@ import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Type
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
 import com.littlebit.chat.ui.v4.motion.V4Ease
-import kotlinx.coroutines.launch
 
 /**
  * The v4 application shell.
  *
- * One place owns routes, the drawer, the bottom navigation, the theme
- * cinematic and the first-launch assembly. The screen composables are
+ * One place owns routes, the drawer, the bottom navigation, the launch assembly,
+ * the theme cinematic and the event cinematics. The screen composables are
  * presentation only; [ChatViewModel] remains the single application-state owner,
  * created by the activity and passed in, so a navigation or theme change can
  * never recreate engine sessions, downloads, drafts or the active conversation.
+ *
+ * Navigation is organised by intent, not by feature list: the chat workspace is
+ * only conversation, `Chat controls` owns generation/context/voice/session,
+ * `Tools` owns lore, characters, plugins and inspection, and `Settings` owns
+ * appearance, motion, reading and data. Advanced features are reachable in one
+ * tap from the tab that owns them instead of being packed into the chat screen.
  */
 enum class V4Route {
     CHAT,
+    CHAT_CONTROLS,
     WORKSPACE,
+    TOOLS,
     MODEL_HUB,
     STUDIO,
     CLOUD,
     SETTINGS,
     ENGINE_SETTINGS,
     DIAGNOSTICS,
-    TOOLS,
     LOREBOOKS,
     ASSISTANTS,
     INSPECTOR,
@@ -88,9 +92,9 @@ private data class NavTab(val route: V4Route, val label: String, val icon: Image
 
 private val tabs = listOf(
     NavTab(V4Route.CHAT, "CHAT", LbIcons.Chat),
+    NavTab(V4Route.WORKSPACE, "WORKSPACE", LbIcons.Menu),
+    NavTab(V4Route.TOOLS, "TOOLS", LbIcons.Bolt),
     NavTab(V4Route.MODEL_HUB, "MODELS", LbIcons.ModelHub),
-    NavTab(V4Route.STUDIO, "STUDIO", LbIcons.ImageStudio),
-    NavTab(V4Route.CLOUD, "CLOUD", LbIcons.Cloud),
     NavTab(V4Route.SETTINGS, "SETTINGS", LbIcons.Settings),
 )
 
@@ -104,9 +108,15 @@ fun V4App(vm: ChatViewModel) {
     var drawerOpen by remember { mutableStateOf(false) }
     var drawerMounted by remember { mutableStateOf(false) }
     var launchVisible by remember { mutableStateOf(!settings.v4Launched) }
+    var cinematicEvent by remember { mutableStateOf<V4CineEvent?>(null) }
+    var workspaceSeen by remember { mutableStateOf(false) }
+    var inspectorSeen by remember { mutableStateOf(false) }
+    var loreSeen by remember { mutableStateOf(false) }
+    var visionSeen by remember { mutableStateOf(false) }
+    var lastBackend by remember { mutableStateOf("") }
+    var lastTheme by remember { mutableStateOf(settings.theme) }
     val cinematic = rememberCinematicThemeController()
     val drawerOffset = remember { Animatable(1f) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     fun go(target: V4Route) {
         routeName = target.name
@@ -114,8 +124,6 @@ fun V4App(vm: ChatViewModel) {
     }
 
     // A12: velocity-free but cancellable drawer slide; instant under reduced motion.
-    // The open flag is read in composition; the offset is only read in draw, so
-    // the frame-by-frame slide never recomposes the whole shell.
     LaunchedEffect(drawerOpen) {
         if (drawerOpen) drawerMounted = true
         val target = if (drawerOpen) 0f else 1f
@@ -133,8 +141,81 @@ fun V4App(vm: ChatViewModel) {
         if (!drawerOpen) drawerMounted = false
     }
 
+    // ------------------------------------------------------------- C05–C20
+    // Every trigger below observes a transition that has already happened in the
+    // view model. No cinematic is awaited by engine, download or inference work.
+    LaunchedEffect(vm.vulkanCrashNotice) {
+        if (vm.vulkanCrashNotice != null) cinematicEvent = V4CineEvent.SAFE_MODE
+    }
+    LaunchedEffect(vm.modelLoadSuccessVersion, vm.isLoaded) {
+        if (vm.isLoaded && vm.modelLoadSuccessVersion > 0 && !settings.v4FirstModelSeen) {
+            settings.v4FirstModelSeen = true
+            cinematicEvent = V4CineEvent.MODEL_ACTIVATION
+        }
+    }
+    LaunchedEffect(vm.currentMessages.size, vm.streamActive) {
+        val last = vm.currentMessages.lastOrNull() ?: return@LaunchedEffect
+        val assistant = !last.role.equals("user", true) && !last.role.equals("human", true)
+        if (assistant && !vm.streamActive && !settings.v4FirstResponseSeen) {
+            settings.v4FirstResponseSeen = true
+            cinematicEvent = V4CineEvent.FIRST_RESPONSE
+        }
+    }
+    LaunchedEffect(vm.dictating) {
+        if (vm.dictating && !settings.v4FirstVoiceSeen) {
+            settings.v4FirstVoiceSeen = true
+            cinematicEvent = V4CineEvent.VOICE_ACTIVATION
+        }
+    }
+    LaunchedEffect(vm.studioResult) {
+        if (vm.studioResult != null) cinematicEvent = V4CineEvent.STUDIO_REVEAL
+    }
+    LaunchedEffect(vm.imageAttachment, vm.linkedModels.size) {
+        if (vm.imageAttachment != null && vm.linkedModels.isNotEmpty() && !visionSeen) {
+            visionSeen = true
+            cinematicEvent = V4CineEvent.VISION_PAIR
+        }
+    }
+    LaunchedEffect(settings.activeLorebookId) {
+        if (!settings.activeLorebookId.isNullOrBlank() && !loreSeen) {
+            loreSeen = true
+            cinematicEvent = V4CineEvent.LORE_LOCK
+        }
+    }
+    LaunchedEffect(vm.cloudModels.size, vm.cloudMode) {
+        if (vm.cloudMode && vm.cloudModels.isNotEmpty() && !settings.v4FirstCloudSeen) {
+            settings.v4FirstCloudSeen = true
+            cinematicEvent = V4CineEvent.CLOUD_CONNECT
+        }
+    }
+    LaunchedEffect(route) {
+        if (route == V4Route.WORKSPACE && !workspaceSeen) {
+            workspaceSeen = true
+            cinematicEvent = V4CineEvent.WORKSPACE_INTRO
+        }
+        if (route == V4Route.INSPECTOR && !inspectorSeen) {
+            inspectorSeen = true
+            cinematicEvent = V4CineEvent.INSPECTOR_UNFOLD
+        }
+    }
+    LaunchedEffect(settings.theme) {
+        val previous = lastTheme
+        lastTheme = settings.theme
+        if (previous != settings.theme && settings.theme == "AMOLED Pure Black") {
+            cinematicEvent = V4CineEvent.AMOLED_LOCK
+        }
+    }
+    LaunchedEffect(vm.activeBackendLabel, vm.isLoaded) {
+        val label = vm.activeBackendLabel
+        val wasGpu = lastBackend.contains("VULKAN", true) || lastBackend.contains("GPU", true)
+        val isCpu = label.contains("CPU", true)
+        if (vm.isLoaded && wasGpu && isCpu) cinematicEvent = V4CineEvent.FALLBACK
+        lastBackend = label
+    }
+
+    BackHandler(enabled = cinematicEvent != null) { cinematicEvent = null }
     BackHandler(enabled = drawerOpen) { drawerOpen = false }
-    BackHandler(enabled = !drawerOpen && route != V4Route.CHAT) { go(V4Route.CHAT) }
+    BackHandler(enabled = cinematicEvent == null && !drawerOpen && route != V4Route.CHAT) { go(V4Route.CHAT) }
 
     ModelApproval(vm)
     RamGuardDialog(vm)
@@ -146,18 +227,18 @@ fun V4App(vm: ChatViewModel) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .background(palette.surfaceLowest)
-                        .border(2.dp, palette.warning, RoundedCornerShape(0.dp))
-                        .padding(10.dp)
+                        .background(palette.surfaceLow)
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
                         .statusBarsPadding(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Box(Modifier.width(3.dp).height(38.dp).background(v4StatusInk(V4Tone.WARNING)))
+                    Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("SAFE-MODE RECOVERY", style = V4Type.control.copy(fontSize = 10.sp), color = palette.warning)
+                        Text("SAFE-MODE RECOVERY", style = V4Type.control.copy(fontSize = 10.sp), color = v4StatusInk(V4Tone.WARNING))
                         Text(notice, style = V4Type.bodySm, color = palette.onSurface, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
-                    V4Button("CPU MODE", { vm.loadOnCpu() }, variant = V4ButtonVariant.OUTLINE, compact = true)
-                    Spacer(Modifier.width(6.dp))
+                    V4Button("CPU MODE", { vm.loadOnCpu() }, variant = V4ButtonVariant.GHOST, compact = true)
                     V4Chip("DISMISS", selected = false, onClick = vm::dismissVulkanCrashNotice)
                 }
             }
@@ -167,11 +248,19 @@ fun V4App(vm: ChatViewModel) {
                     V4Route.CHAT -> V4ChatScreen(
                         vm = vm,
                         onMenu = { drawerOpen = true },
+                        onOpenControls = { go(V4Route.CHAT_CONTROLS) },
                         onOpenModelHub = { go(V4Route.MODEL_HUB) },
                         onOpenSettings = { go(V4Route.SETTINGS) },
                         onOpenDiagnostics = { go(V4Route.DIAGNOSTICS) },
                         onOpenInspector = { go(V4Route.INSPECTOR) },
                         onToggleTheme = { origin -> requestTheme(settings, motion, cinematic, palette.isDark, origin) },
+                    )
+                    V4Route.CHAT_CONTROLS -> V4ChatControlsScreen(
+                        vm = vm,
+                        onBack = { go(V4Route.CHAT) },
+                        onOpenDiagnostics = { go(V4Route.DIAGNOSTICS) },
+                        onOpenInspector = { go(V4Route.INSPECTOR) },
+                        onOpenModelHub = { go(V4Route.MODEL_HUB) },
                     )
                     V4Route.WORKSPACE -> V4WorkspaceScreen(
                         vm = vm,
@@ -194,8 +283,12 @@ fun V4App(vm: ChatViewModel) {
                         onOpenEngineSettings = { go(V4Route.ENGINE_SETTINGS) },
                         onOpenDiagnostics = { go(V4Route.DIAGNOSTICS) },
                     )
-                    V4Route.DIAGNOSTICS -> V4DiagnosticsScreen(vm, onBack = { go(V4Route.SETTINGS) })
-                    V4Route.ICONS -> V4IconsScreen(onBack = { go(V4Route.WORKSPACE) })
+                    V4Route.DIAGNOSTICS -> V4DiagnosticsScreen(
+                        vm = vm,
+                        onBack = { go(V4Route.SETTINGS) },
+                        onExported = { cinematicEvent = V4CineEvent.DIAGNOSTICS_SEAL },
+                    )
+                    V4Route.ICONS -> V4IconsScreen(onBack = { go(V4Route.TOOLS) })
                     V4Route.LOREBOOKS -> V4LorebookScreen(vm, onBack = { go(V4Route.TOOLS) })
                     V4Route.TOOLS -> ToolsHub(
                         onOpenInspector = { go(V4Route.INSPECTOR) },
@@ -203,6 +296,9 @@ fun V4App(vm: ChatViewModel) {
                         onOpenCharacters = { go(V4Route.ASSISTANTS) },
                         onOpenPlugins = { go(V4Route.PLUGINS) },
                         onOpenIcons = { go(V4Route.ICONS) },
+                        onOpenStudio = { go(V4Route.STUDIO) },
+                        onOpenDiagnostics = { go(V4Route.DIAGNOSTICS) },
+                        onOpenCloud = { go(V4Route.CLOUD) },
                         onBack = { go(V4Route.CHAT) },
                     )
                     V4Route.MODEL_HUB -> ModelHubScreen(
@@ -214,7 +310,7 @@ fun V4App(vm: ChatViewModel) {
                     V4Route.STUDIO -> ImageStudio(vm) { go(V4Route.CHAT) }
                     V4Route.ASSISTANTS -> AssistantsScreen(
                         vm = vm,
-                        onBack = { go(V4Route.CHAT) },
+                        onBack = { go(V4Route.TOOLS) },
                         onOpenLorebooks = { go(V4Route.LOREBOOKS) },
                     )
                     V4Route.INSPECTOR -> PromptInspectorScreen(vm, onBack = { go(V4Route.CHAT) })
@@ -226,7 +322,6 @@ fun V4App(vm: ChatViewModel) {
             BottomNavigation(
                 current = route,
                 onSelect = { go(it) },
-                onWorkspace = { drawerOpen = true },
             )
         }
 
@@ -241,11 +336,10 @@ fun V4App(vm: ChatViewModel) {
             )
             Column(
                 Modifier
-                    .width(304.dp)
+                    .width(300.dp)
                     .fillMaxHeight()
                     .graphicsLayer { translationX = -size.width * drawerOffset.value }
-                    .background(palette.surfaceHigh)
-                    .border(2.dp, palette.outline, RoundedCornerShape(0.dp)),
+                    .background(palette.surfaceHigh),
             ) {
                 DrawerContent(
                     vm = vm,
@@ -257,16 +351,20 @@ fun V4App(vm: ChatViewModel) {
         }
 
         if (launchVisible) {
+            val firstLaunch = !settings.v4Launched
             LaunchAssemblyOverlay(
                 onFinished = {
                     launchVisible = false
                     settings.v4Launched = true
+                    if (firstLaunch) cinematicEvent = V4CineEvent.ONBOARDING
                 },
                 durationMs = motion.cinematicDuration(3200),
             )
         }
 
         ThemeCinematicOverlay(cinematic)
+
+        V4EventCinematic(cinematicEvent) { cinematicEvent = null }
     }
 
     // A13/A17: the shared-text sheet keeps its real merge semantics.
@@ -282,7 +380,7 @@ fun V4App(vm: ChatViewModel) {
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 for (task in listOf("Summarize", "Explain", "Fix grammar", "Send as-is")) {
                     V4Button(
                         task,
@@ -298,7 +396,7 @@ fun V4App(vm: ChatViewModel) {
                     )
                     Spacer(Modifier.height(6.dp))
                 }
-                V4Button("CANCEL", vm::dismissShared, variant = V4ButtonVariant.OUTLINE, compact = true)
+                V4Button("CANCEL", vm::dismissShared, variant = V4ButtonVariant.GHOST, compact = true)
             }
         }
     }
@@ -332,35 +430,45 @@ private fun requestTheme(
     )
 }
 
+/**
+ * Five destinations, each a whole area of the product. The active tab is marked
+ * by a `2dp` primary rule and primary ink, not by a filled block, so the bar
+ * stays a navigation instrument rather than another panel.
+ */
 @Composable
-private fun BottomNavigation(current: V4Route, onSelect: (V4Route) -> Unit, onWorkspace: () -> Unit) {
+private fun BottomNavigation(current: V4Route, onSelect: (V4Route) -> Unit) {
     val palette = LocalV4Palette.current
-    Column(Modifier.fillMaxWidth().background(palette.surfaceHigh)) {
-        Box(Modifier.fillMaxWidth().height(2.dp).background(palette.outline))
+    Column(Modifier.fillMaxWidth().background(palette.background)) {
+        V4Divider()
         Row(Modifier.fillMaxWidth().navigationBarsPadding()) {
             for (tab in tabs) {
                 val active = routeBelongsTo(current, tab.route)
                 Column(
                     Modifier
                         .weight(1f)
-                        .heightIn(min = 54.dp)
-                        .background(if (active) palette.primary else Color.Transparent)
-                        .clickable { onSelect(tab.route) }
-                        .padding(vertical = 6.dp),
+                        .heightIn(min = 56.dp)
+                        .clickable { onSelect(tab.route) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
+                    Box(
+                        Modifier
+                            .width(18.dp)
+                            .height(2.dp)
+                            .background(if (active) palette.primary else Color.Transparent),
+                    )
+                    Spacer(Modifier.height(6.dp))
                     Icon(
                         tab.icon,
                         contentDescription = tab.label,
-                        tint = if (active) palette.onPrimary else palette.onSurface,
+                        tint = if (active) palette.primary else palette.onSurfaceVariant,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.height(3.dp))
                     Text(
                         tab.label,
-                        style = V4Type.control.copy(fontSize = 9.sp, letterSpacing = 0.4.sp),
-                        color = if (active) palette.onPrimary else palette.onSurface,
+                        style = V4Type.control.copy(fontSize = 8.sp, letterSpacing = 0.4.sp),
+                        color = if (active) palette.primary else palette.onSurfaceVariant,
                         maxLines = 1,
                     )
                 }
@@ -370,10 +478,12 @@ private fun BottomNavigation(current: V4Route, onSelect: (V4Route) -> Unit, onWo
 }
 
 private fun routeBelongsTo(current: V4Route, tab: V4Route): Boolean = when (tab) {
-    V4Route.CHAT -> current == V4Route.CHAT || current == V4Route.WORKSPACE
-    V4Route.SETTINGS -> current == V4Route.SETTINGS || current == V4Route.ENGINE_SETTINGS ||
-        current == V4Route.DIAGNOSTICS || current == V4Route.TOOLS ||
-        current == V4Route.LOREBOOKS || current == V4Route.ICONS
+    V4Route.CHAT -> current == V4Route.CHAT || current == V4Route.CHAT_CONTROLS
+    V4Route.TOOLS -> current == V4Route.TOOLS || current == V4Route.LOREBOOKS ||
+        current == V4Route.ASSISTANTS || current == V4Route.PLUGINS ||
+        current == V4Route.INSPECTOR || current == V4Route.DIAGNOSTICS || current == V4Route.ICONS
+    V4Route.MODEL_HUB -> current == V4Route.MODEL_HUB || current == V4Route.STUDIO || current == V4Route.CLOUD
+    V4Route.SETTINGS -> current == V4Route.SETTINGS || current == V4Route.ENGINE_SETTINGS
     else -> current == tab
 }
 
@@ -391,10 +501,10 @@ private fun DrawerContent(
         Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .padding(12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CantileverSlice(size = 34.dp)
+            CantileverSlice(size = 32.dp)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text("LITTLEBIT", style = V4Type.titleMd, color = palette.onSurface)
@@ -407,7 +517,7 @@ private fun DrawerContent(
             }
             V4IconButton(LbIcons.Close, "Close navigation", onClose, iconSize = 16.dp)
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         V4Button(
             "NEW CHAT",
             onClick = {
@@ -418,7 +528,7 @@ private fun DrawerContent(
             modifier = Modifier.fillMaxWidth(),
             compact = true,
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
         V4Field(
             value = query,
             onValueChange = { query = it },
@@ -429,15 +539,14 @@ private fun DrawerContent(
         Spacer(Modifier.height(8.dp))
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             DrawerRow("WORKSPACE", LbIcons.Menu, route == V4Route.WORKSPACE) { onNavigate(V4Route.WORKSPACE) }
+            DrawerRow("CHAT CONTROLS", LbIcons.Settings, route == V4Route.CHAT_CONTROLS) { onNavigate(V4Route.CHAT_CONTROLS) }
             DrawerRow("MODEL HUB", LbIcons.ModelHub, route == V4Route.MODEL_HUB) { onNavigate(V4Route.MODEL_HUB) }
-            DrawerRow("IMAGE STUDIO", LbIcons.ImageStudio, route == V4Route.STUDIO) { onNavigate(V4Route.STUDIO) }
             DrawerRow("CLOUD API", LbIcons.Cloud, route == V4Route.CLOUD) { onNavigate(V4Route.CLOUD) }
-            DrawerRow("ADVANCED TOOLS", LbIcons.Inspector, route == V4Route.TOOLS) { onNavigate(V4Route.TOOLS) }
+            DrawerRow("TOOLS", LbIcons.Bolt, route == V4Route.TOOLS) { onNavigate(V4Route.TOOLS) }
             DrawerRow("LOREBOOKS", LbIcons.Lorebook, route == V4Route.LOREBOOKS) { onNavigate(V4Route.LOREBOOKS) }
-            DrawerRow("CHARACTERS", LbIcons.Characters, route == V4Route.ASSISTANTS) { onNavigate(V4Route.ASSISTANTS) }
             DrawerRow("SETTINGS", LbIcons.Settings, route == V4Route.SETTINGS) { onNavigate(V4Route.SETTINGS) }
             DrawerRow("DIAGNOSTICS", LbIcons.Diagnostics, route == V4Route.DIAGNOSTICS) { onNavigate(V4Route.DIAGNOSTICS) }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             V4SectionRule("Conversations")
             val visible = if (query.isBlank()) {
                 sessions
@@ -478,10 +587,10 @@ private fun DrawerRow(label: String, icon: ImageVector, active: Boolean, onClick
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .background(if (active) palette.primary else Color.Transparent, RoundedCornerShape(2.dp))
+            .heightIn(min = 46.dp)
+            .background(if (active) palette.primary else Color.Transparent, androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(horizontal = 8.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
@@ -493,7 +602,7 @@ private fun DrawerRow(label: String, icon: ImageVector, active: Boolean, onClick
         Spacer(Modifier.width(10.dp))
         Text(
             label,
-            style = V4Type.control.copy(fontSize = 11.sp),
+            style = V4Type.control.copy(fontSize = 10.sp),
             color = if (active) palette.onPrimary else palette.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -507,16 +616,16 @@ private fun DrawerSession(session: ChatSession, selected: Boolean, onOpen: () ->
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = 44.dp)
             .clickable(onClick = onOpen)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
                 .width(2.dp)
-                .height(24.dp)
-                .background(if (selected) palette.primary else palette.outlineVariant),
+                .height(22.dp)
+                .background(if (selected) palette.primary else Color.Transparent),
         )
         Spacer(Modifier.width(8.dp))
         Text(
@@ -530,7 +639,11 @@ private fun DrawerSession(session: ChatSession, selected: Boolean, onOpen: () ->
     }
 }
 
-/** Advanced tools hub: routes to existing functionality without hiding it. */
+/**
+ * Tools is the home of everything that is not the conversation: creation,
+ * knowledge and system inspection are separate sections rather than one long
+ * list of undifferentiated rows.
+ */
 @Composable
 private fun ToolsHub(
     onOpenInspector: () -> Unit,
@@ -538,32 +651,56 @@ private fun ToolsHub(
     onOpenCharacters: () -> Unit,
     onOpenPlugins: () -> Unit,
     onOpenIcons: () -> Unit,
+    onOpenStudio: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onOpenCloud: () -> Unit,
     onBack: () -> Unit,
 ) {
     val palette = LocalV4Palette.current
     Column(Modifier.fillMaxSize().background(palette.background).statusBarsPadding()) {
-        V4ScreenHeader(title = "Advanced tools", subtitle = "inspector · lore · plugins", onBack = onBack)
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ToolsRow("PROMPT INSPECTOR", "System prompt, lore injection and token budget strata", LbIcons.Inspector, onOpenInspector)
-            ToolsRow("LOREBOOKS", "Architectural codex with book and list editing", LbIcons.Lorebook, onOpenLorebooks)
-            ToolsRow("CHARACTERS & NOTES", "Character cards, notes and world links", LbIcons.Characters, onOpenCharacters)
-            ToolsRow("PLUGINS & TOOLS", "Calculator, clock and import utilities", LbIcons.Bolt, onOpenPlugins)
+        V4ScreenHeader(title = "Tools", subtitle = "create · knowledge · system", onBack = onBack)
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+        ) {
+            V4SectionRule("Create")
+            ToolsRow("IMAGE STUDIO", "Diffusion, vision projector and image attachments", LbIcons.ImageStudio, onOpenStudio)
+            ToolsRow("CHARACTERS", "Character cards, notes and world links", LbIcons.Characters, onOpenCharacters)
+
+            V4SectionRule("Knowledge")
+            ToolsRow("LOREBOOKS", "Codex with book and list editing", LbIcons.Lorebook, onOpenLorebooks)
+            ToolsRow("PROMPT INSPECTOR", "System, lore and token budget strata", LbIcons.Inspector, onOpenInspector)
+
+            V4SectionRule("System")
+            ToolsRow("PLUGINS", "Calculator, clock and import utilities", LbIcons.Bolt, onOpenPlugins)
+            ToolsRow("CLOUD API", "Provider, endpoint and masked credential", LbIcons.Cloud, onOpenCloud)
+            ToolsRow("DIAGNOSTICS", "Redacted trace, export and clear", LbIcons.Diagnostics, onOpenDiagnostics)
             ToolsRow("ICON LIBRARY", "All 26 architectural vectors", LbIcons.Chat, onOpenIcons)
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
 
 @Composable
 private fun ToolsRow(title: String, subtitle: String, icon: ImageVector, onClick: () -> Unit) {
-    V4Slab(frame = V4Frame.FLAT, onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = null, tint = LocalV4Palette.current.primary, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = V4Type.titleSm, color = LocalV4Palette.current.onSurface)
-                Text(subtitle, style = V4Type.bodySm, color = LocalV4Palette.current.onSurfaceVariant)
-            }
-            Icon(LbIcons.ChevronRight, contentDescription = null, tint = LocalV4Palette.current.onSurfaceVariant, modifier = Modifier.size(16.dp))
+    val palette = LocalV4Palette.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = palette.primary, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = V4Type.titleSm, color = palette.onSurface)
+            Text(subtitle, style = V4Type.bodySm, color = palette.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        Icon(LbIcons.ChevronRight, contentDescription = null, tint = palette.onSurfaceVariant, modifier = Modifier.size(16.dp))
     }
+    V4Divider()
 }
