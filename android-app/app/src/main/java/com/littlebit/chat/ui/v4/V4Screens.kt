@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -35,6 +37,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -139,7 +142,11 @@ fun V4WorkspaceScreen(
                     )
                 }
             } else {
-                items(items = filtered, key = { it.id }) { session ->
+                items(
+                    items = filtered,
+                    key = { it.id },
+                    contentType = { "conversation" },
+                ) { session ->
                     ArchiveRow(
                         session = session,
                         selected = session.id == vm.currentSession?.id,
@@ -269,6 +276,14 @@ private fun ArchiveRow(
 ) {
     val palette = LocalV4Palette.current
     var menu by remember { mutableStateOf(false) }
+    val accentProgress = animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = tween(
+            160,
+            easing = com.littlebit.chat.ui.v4.motion.V4Ease.Struct,
+        ),
+        label = "archive-highlight",
+    )
     Row(
         Modifier
             .fillMaxWidth()
@@ -280,6 +295,7 @@ private fun ArchiveRow(
             Modifier
                 .width(4.dp)
                 .height(30.dp)
+                .graphicsLayer { scaleY = accentProgress.value }
                 .background(if (selected) palette.primary else palette.outlineVariant),
         )
         Spacer(Modifier.width(10.dp))

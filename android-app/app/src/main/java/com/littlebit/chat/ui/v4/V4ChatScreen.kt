@@ -35,6 +35,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -103,6 +108,7 @@ fun V4ChatScreen(
     val clipboard = LocalClipboardManager.current
     val state by vm.uiState.collectAsState()
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     var editingIndex by remember { mutableStateOf<Int?>(null) }
     var editDraft by remember { mutableStateOf("") }
     var elapsedSeconds by remember { mutableIntStateOf(0) }
@@ -309,6 +315,29 @@ fun V4ChatScreen(
                             }
                         }
                     }
+
+                    val canJumpToBottom =
+                        listState.firstVisibleItemIndex < (listState.layoutInfo.totalItemsCount - 2).coerceAtLeast(0)
+                    AnimatedVisibility(
+                        visible = canJumpToBottom,
+                        enter = slideInVertically { it / 2 } + fadeIn(),
+                        exit = slideOutVertically { it / 2 } + fadeOut(),
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 12.dp),
+                    ) {
+                        V4IconButton(
+                            LbIcons.ChevronRight,
+                            "Scroll to latest message",
+                            onClick = {
+                                val last = listState.layoutInfo.totalItemsCount - 1
+                                if (last >= 0) {
+                                    scope.launch {
+                                        listState.animateScrollToItem(last)
+                                    }
+                                }
+                            },
+                            iconSize = 16.dp,
+                        )
+                    }
                 }
             }
         }
@@ -431,6 +460,22 @@ private fun AssistantTurn(
     var copied by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var listening by remember { mutableStateOf(false) }
+    val ruleProgress = remember { androidx.compose.animation.core.Animatable(if (LocalV4Motion.current.reduced) 1f else 0f) }
+
+    LaunchedEffect(isLast, LocalV4Motion.current.reduced) {
+        val motion = LocalV4Motion.current
+        if (motion.reduced) {
+            ruleProgress.snapTo(1f)
+        } else {
+            ruleProgress.animateTo(
+                1f,
+                androidx.compose.animation.core.tween(
+                    motion.duration(200),
+                    easing = com.littlebit.chat.ui.v4.motion.V4Ease.Struct,
+                ),
+            )
+        }
+    }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -446,7 +491,13 @@ private fun AssistantTurn(
             .padding(top = 12.dp, bottom = 14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(12.dp).height(2.dp).background(palette.primary))
+            Box(
+                Modifier
+                    .width(12.dp)
+                    .height(2.dp)
+                    .graphicsLayer { scaleY = ruleProgress.value }
+                    .background(palette.primary),
+            )
             Spacer(Modifier.width(8.dp))
             Text(
                 if (copied) "COPIED" else "LITTLEBIT",

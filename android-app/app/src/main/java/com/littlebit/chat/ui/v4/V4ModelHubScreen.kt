@@ -680,12 +680,17 @@ private fun CatalogModelRow(
             )
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val transferActive = download?.state == ResumableModelDownloader.State.RUNNING ||
+                download?.state == ResumableModelDownloader.State.PAUSED
             V4Button(
-                if (entry.downloadable) "DOWNLOAD" else "CONVERSION GUIDE",
+                if (entry.downloadable) {
+                    if (transferActive) "TRANSFER ACTIVE" else "DOWNLOAD"
+                } else "CONVERSION GUIDE",
                 onDownload,
                 variant = if (entry.downloadable) V4ButtonVariant.PRIMARY else V4ButtonVariant.OUTLINE,
                 compact = true,
                 icon = if (entry.downloadable) LbIcons.Download else null,
+                enabled = entry.downloadable && !transferActive,
             )
             if (BuildConfig.WEB_SEARCH && entry.downloadable) {
                 V4Button("OPEN LINK", { onOpenLink(entry.url) }, variant = V4ButtonVariant.GHOST, compact = true)
