@@ -111,7 +111,7 @@ enum class V4Tone { NEUTRAL, PRIMARY, SUCCESS, WARNING, ERROR }
 
 enum class V4ButtonVariant { PRIMARY, SECONDARY, GHOST, OUTLINE, ERROR }
 
-private val SlabShape = RoundedCornerShape(3.dp)
+internal val SlabShape = RoundedCornerShape(3.dp)
 private val SheetShape = RoundedCornerShape(6.dp)
 
 /**

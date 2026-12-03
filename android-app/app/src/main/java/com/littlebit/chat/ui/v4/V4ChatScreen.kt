@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
 import com.littlebit.chat.ui.v4.motion.V4Ease
 import com.littlebit.chat.ui.v4.motion.v4RuleDraw
+import com.littlebit.chat.ui.v4.motion.v4StaggerEnter
 import kotlinx.coroutines.launch
 
 import android.Manifest
@@ -85,6 +86,9 @@ import androidx.core.content.ContextCompat
 import com.littlebit.chat.data.ChatMessage
 import com.littlebit.chat.engine.ThermalGuard
 import com.littlebit.chat.engine.ThinkBlocks
+import com.littlebit.chat.ui.ChatViewModel
+import com.littlebit.chat.ui.theme.LocalV4Palette
+import com.littlebit.chat.ui.theme.V4Type
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first

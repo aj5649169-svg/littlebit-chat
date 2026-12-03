@@ -153,7 +153,6 @@ object ThinkBlocks {
                 val trimmed = inside.trim()
                 if (trimmed.isNotEmpty()) thinkParts += trimmed
                 unclosed = true
-                pos = norm.length
                 break
             }
         }
