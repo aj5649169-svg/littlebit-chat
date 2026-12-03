@@ -6,7 +6,7 @@ No entry is `VERIFIED`: no physical-device run was possible in this environment 
 
 ## A01–A150 microinteractions
 
-Counts: B=1, I=60, N=58, P=31
+Counts: B=1, I=61, N=57, P=31
 
 | ID | Name | Status | Implementation / blocker |
 | :--- | :--- | :--- | :--- |
