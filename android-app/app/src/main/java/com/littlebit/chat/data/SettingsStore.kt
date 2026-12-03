@@ -179,6 +179,7 @@ class SettingsStore(context: Context) {
     /** One-shot gates for first-launch / first-operation cinematics. */
     var v4Launched by flag("v4_launched", false)
     var v4FirstModelSeen by flag("v4_first_model_seen", false)
+    var v4FirstInstallSeen by flag("v4_first_install_seen", false)
     var v4FirstResponseSeen by flag("v4_first_response_seen", false)
     var v4FirstCloudSeen by flag("v4_first_cloud_seen", false)
     var v4FirstVoiceSeen by flag("v4_first_voice_seen", false)

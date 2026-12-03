@@ -84,6 +84,9 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
     var editorBook by remember { mutableStateOf<Lorebook?>(null) }
     val scope = rememberCoroutineScope()
     val haptics = rememberV4Haptics()
+    // A149/A150: optional cover parallax. The policy gate is checked inside, so
+    // reduced motion, thermal pressure or an active render keeps the book still.
+    val tilt = rememberV4SensorTilt(motion.allowSensorMotion)
     val coverOpen = remember { Animatable(0f) }
     val flap = remember { Animatable(0f) }
 
@@ -268,7 +271,8 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         .fillMaxWidth()
                         .weight(1f)
                         .graphicsLayer {
-                            rotationY = -18f * (1f - coverOpen.value)
+                            rotationY = -18f * (1f - coverOpen.value) + tilt.value.x * 3f
+                            rotationX = -tilt.value.y * 2f
                             cameraDistance = 12f * density
                             transformOrigin = TransformOrigin(0f, 0.5f)
                         }

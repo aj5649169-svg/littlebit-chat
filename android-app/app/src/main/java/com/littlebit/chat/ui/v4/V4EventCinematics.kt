@@ -78,6 +78,10 @@ enum class V4CineEvent(
         "C07 · FIRST RESPONSE", 2200,
         listOf("SEQUENCER COMPRESSION", "FIRST-TOKEN SPARK", "TELEMETRY STAMP"),
     ),
+    MODEL_INSTALL(
+        "C08 · MODEL DOWNLOADED", 2400,
+        listOf("TRANSFER COMPLETE", "FILE HANDOFF", "READY TO LOAD"),
+    ),
     STUDIO_REVEAL(
         "C09 · ARTWORK REVEAL", 2800,
         listOf("STEP-GRID COLLAPSE", "3-BAND SHUTTER", "FRAME LOCK"),
@@ -251,6 +255,30 @@ private fun DrawScope.drawEvent(event: V4CineEvent, p: Float, palette: V4Palette
                     style = Stroke(2.dp.toPx()),
                 )
             }
+        }
+
+        V4CineEvent.MODEL_INSTALL -> {
+            // C08 reflects a completed transfer only. Nothing here claims a hash
+            // verification, because the downloader does not perform one.
+            val fill = phase(p, 0f, 0.55f)
+            val land = phase(p, 0.55f, 0.82f)
+            val seal = phase(p, 0.82f, 1f)
+            val left = w * 0.16f
+            val width = w * 0.68f
+            val top = h * 0.34f
+            drawRect(ink.copy(alpha = 0.06f), Offset(left, top), Size(width, 12.dp.toPx()))
+            drawRect(accent, Offset(left, top), Size(width * fill, 12.dp.toPx()))
+            val gap = 8.dp.toPx()
+            val cellW = (width - gap * 3f) / 4f
+            for (index in 0 until 4) {
+                val lit = phase(p, 0.55f + index * 0.05f, 0.72f + index * 0.05f)
+                drawRect(
+                    ink.copy(alpha = 0.05f + 0.09f * lit),
+                    Offset(left + index * (cellW + gap), top + 34.dp.toPx()),
+                    Size(cellW, (54.dp.toPx() * (0.5f + land * 0.5f))),
+                )
+            }
+            drawLine(accent, Offset(left, h * 0.62f), Offset(left + width * seal, h * 0.62f), 2.dp.toPx())
         }
 
         V4CineEvent.MODEL_ACTIVATION -> {
