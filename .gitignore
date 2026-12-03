@@ -6,3 +6,6 @@ local.properties
 .env
 .env.*
 !.env.example
+
+# CI-built APKs extracted for hand-off (never committed)
+/artifacts/

@@ -51,6 +51,23 @@ neural ASR path reports no amplitude (idle rule instead of bars), model switchin
 dedicated sweep (A90 partial), BK03/BK04 remain partial, and none of the 27 not-started
 A-series entries has an implementation yet.
 
+## CI evidence (this session)
+
+- Compile failure at `80ca0b5`: run 47079873805, job 144166305806 lineage — read from the
+  downloaded job log, four Kotlin errors, all `V4ChatScreen.kt` `AnimatedVisibility`
+  receiver errors.
+- Fix at `0b06189`: build run https://github.com/aj5649169-svg/littlebit-chat/actions/runs/47081487243
+  (job 144166305806) — **success** at 10:05:38Z. Step 14 compiled both flavors, ran
+  `testOfflineDebugUnitTest` and `testStandardDebugUnitTest`, and assembled `offlineDebug`;
+  the JNI export check in step 15 also passed. Artifact `app-debug-apk`
+  (id 15706788498, zip sha256 `1212222a9cf719e20c1a7fb08994278edd563cb0769371f06f0940fdc4e45eaf`)
+  contains `app-offline-debug.apk`, 99,494,100 bytes, sha256
+  `b4fb2b777a84b4adbb8e532d0f958bbe466839647089ae07b37ca88cc16a34fe`. The extracted APK is at
+  `artifacts/littlebit-chat-v4.0.0-offline-debug-0b06189.apk` (git-ignored, not committed).
+- Static analysis run https://github.com/aj5649169-svg/littlebit-chat/actions/runs/47081487507:
+  Detekt job 144166307684 **success**. The Android Lint job (144166308054) was still running
+  `Run lint for both flavors` when this note was written; its verdict is not claimed here.
+
 ## Owner acceptance score (AGENTS.md §2)
 
 Computed against the 150 A-series entries and the honesty rules, not against effort:
