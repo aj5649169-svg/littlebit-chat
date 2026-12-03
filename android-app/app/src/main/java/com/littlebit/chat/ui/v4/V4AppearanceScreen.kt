@@ -24,7 +24,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,7 +44,9 @@ import com.littlebit.chat.ui.v4.motion.CinematicMode
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
 import com.littlebit.chat.ui.v4.motion.MotionQuality
 import com.littlebit.chat.ui.v4.motion.V4Ease
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Settings (screen 8 of the eleven), split into four tabs.
@@ -70,6 +75,7 @@ fun V4AppearanceScreen(
     onBack: () -> Unit,
     onOpenEngineSettings: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    onExportChats: () -> String,
 ) {
     val palette = LocalV4Palette.current
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -107,7 +113,13 @@ fun V4AppearanceScreen(
                 SettingsTab.THEME -> ThemeTab(settings, onRequestTheme)
                 SettingsTab.MOTION -> MotionTab(settings)
                 SettingsTab.READING -> ReadingTab(settings)
-                SettingsTab.DATA -> DataTab(settings, onOpenEngineSettings, onOpenDiagnostics, onEditPrompt = { promptOpen = true })
+                SettingsTab.DATA -> DataTab(
+                    settings = settings,
+                    onOpenEngineSettings = onOpenEngineSettings,
+                    onOpenDiagnostics = onOpenDiagnostics,
+                    onEditPrompt = { promptOpen = true },
+                    onExportChats = onExportChats,
+                )
             }
             Spacer(Modifier.height(36.dp))
         }
@@ -394,14 +406,54 @@ private fun ReadingTab(settings: SettingsStore) {
     V4Divider()
 }
 
+private enum class BackupStage { IDLE, WRITING, DONE, FAILED }
+
 @Composable
 private fun DataTab(
     settings: SettingsStore,
     onOpenEngineSettings: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onEditPrompt: () -> Unit,
+    onExportChats: () -> String,
 ) {
     val palette = LocalV4Palette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // A126: the backup is produced on IO and streamed straight to the chosen
+    // document, and the row reports the real stage and payload size instead of a
+    // synthetic percentage.
+    var exportStage by remember { mutableStateOf(BackupStage.IDLE) }
+    var exportDetail by remember { mutableStateOf("") }
+    val createBackup = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        exportStage = BackupStage.WRITING
+        exportDetail = ""
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val payload = onExportChats()
+                    val stream = context.contentResolver.openOutputStream(uri)
+                        ?: error("The destination stream could not be opened.")
+                    stream.use { out ->
+                        out.write(payload.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                    payload.length
+                }
+            }
+            outcome
+                .onSuccess { chars ->
+                    exportStage = BackupStage.DONE
+                    exportDetail = "$chars characters written"
+                }
+                .onFailure {
+                    exportStage = BackupStage.FAILED
+                    exportDetail = it.message ?: "The backup could not be written."
+                }
+        }
+    }
     V4SectionRule("Prompt")
     V4SettingRow(
         "System prompt",
@@ -429,6 +481,30 @@ private fun DataTab(
         "Thinking budget",
         settings.thinkingBudget,
         control = { Text("ENGINE →", style = V4Type.control.copy(fontSize = 9.sp), color = palette.primary) },
+    )
+    V4Divider()
+
+    V4SectionRule("Backup")
+    V4SettingRow(
+        "Export chat backup",
+        when (exportStage) {
+            BackupStage.IDLE -> "Every stored conversation as JSON · streamed to the document you pick"
+            BackupStage.WRITING -> "WRITING · the export is being produced off the main thread"
+            BackupStage.DONE -> "EXPORTED · $exportDetail"
+            BackupStage.FAILED -> "FAILED · $exportDetail"
+        },
+        onClick = if (exportStage == BackupStage.WRITING) null else ({ createBackup.launch("littlebit-chat-backup.json") }),
+        control = {
+            Text(
+                when (exportStage) {
+                    BackupStage.WRITING -> "…"
+                    BackupStage.DONE -> "AGAIN →"
+                    else -> "EXPORT →"
+                },
+                style = V4Type.control.copy(fontSize = 9.sp),
+                color = if (exportStage == BackupStage.FAILED) palette.error else palette.primary,
+            )
+        },
     )
     V4Divider()
 

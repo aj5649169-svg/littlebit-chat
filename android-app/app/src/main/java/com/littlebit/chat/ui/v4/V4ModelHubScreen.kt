@@ -8,7 +8,9 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -115,6 +118,7 @@ fun V4ModelHubScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var compare by remember { mutableStateOf<List<ModelEntry>>(emptyList()) }
     var compareOpen by remember { mutableStateOf(false) }
+    var switcherOpen by remember { mutableStateOf(false) }
 
     val total = remember(context) {
         ActivityManager.MemoryInfo().also {
@@ -155,6 +159,9 @@ fun V4ModelHubScreen(
             subtitle = if (vm.isLoaded) vm.activeBackendLabel else "no model loaded",
             onMenu = onMenu,
             actions = {
+                // A23/A24: the linked models are one tap away, so switching does not
+                // require scrolling the catalogue back to the installed list.
+                V4Chip("SWITCH", selected = switcherOpen, onClick = { switcherOpen = true })
                 V4IconButton(
                     LbIcons.Import,
                     "Import local model",
@@ -573,6 +580,120 @@ fun V4ModelHubScreen(
             fitRight = fit(right),
             onDismiss = { compareOpen = false },
         )
+    }
+
+    if (switcherOpen) {
+        QuickSwitchSheet(
+            models = vm.linkedModels,
+            activePath = vm.activeModelPath,
+            onPick = { path ->
+                switcherOpen = false
+                runCatching { vm.loadModelFromUri(Uri.parse(path)) }
+            },
+            onDismiss = { switcherOpen = false },
+        )
+    }
+}
+
+/**
+ * A23/A24 Quick Switch: the linked models rise under a real spring, so the travel
+ * carries mass instead of a fixed curve, and dismissal lets the sheet drop before
+ * it leaves composition. Reduced motion presents and dismisses it instantly.
+ */
+@Composable
+private fun QuickSwitchSheet(
+    models: List<Pair<String, String>>,
+    activePath: String?,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalV4Palette.current
+    val motion = LocalV4Motion.current
+    val scope = rememberCoroutineScope()
+    val lift = remember { Animatable(if (motion.reduced) 1f else 0f) }
+    var closing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (motion.reduced) {
+            lift.snapTo(1f)
+        } else {
+            lift.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 520f))
+        }
+    }
+
+    fun drop() {
+        if (closing) return
+        closing = true
+        if (motion.reduced) {
+            onDismiss()
+            return
+        }
+        scope.launch {
+            lift.animateTo(-0.15f, spring(dampingRatio = 1f, stiffness = 620f))
+            onDismiss()
+        }
+    }
+
+    Dialog(onDismissRequest = ::drop) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    translationY = (1f - lift.value) * 64.dp.toPx()
+                    alpha = lift.value.coerceIn(0f, 1f)
+                }
+                .background(palette.surfaceHigh, RoundedCornerShape(14.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("QUICK SWITCH", style = V4Type.control.copy(fontSize = 10.sp, letterSpacing = 1.sp), color = palette.primary)
+            Text(
+                "${models.size} linked · tap to load",
+                style = V4Type.monoSm,
+                color = palette.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            if (models.isEmpty()) {
+                Text(
+                    "No linked models yet. Import a GGUF with the import action.",
+                    style = V4Type.bodySm,
+                    color = palette.onSurface,
+                )
+            }
+            models.forEach { (path, name) ->
+                val active = path == activePath
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !active) { onPick(path) }
+                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .width(6.dp)
+                            .height(6.dp)
+                            .background(if (active) palette.primary else palette.outline),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        name,
+                        style = V4Type.bodySm,
+                        color = if (active) palette.primary else palette.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (active) {
+                        Text("LOADED", style = V4Type.monoSm.copy(fontSize = 9.sp), color = palette.primary)
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                V4Button("CLOSE", ::drop, variant = V4ButtonVariant.GHOST, compact = true)
+            }
+        }
     }
 }
 

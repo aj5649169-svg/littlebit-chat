@@ -358,6 +358,7 @@ fun V4App(vm: ChatViewModel) {
                         onBack = { go(V4Route.CHAT) },
                         onOpenEngineSettings = { go(V4Route.ENGINE_SETTINGS) },
                         onOpenDiagnostics = { go(V4Route.DIAGNOSTICS) },
+                        onExportChats = vm::exportChatsJson,
                     )
                     V4Route.DIAGNOSTICS -> V4DiagnosticsScreen(
                         vm = vm,

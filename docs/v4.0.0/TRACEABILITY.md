@@ -6,7 +6,7 @@ No entry is `VERIFIED`: no physical-device run was possible in this environment 
 
 ## A01–A150 microinteractions
 
-Counts: B=0, I=114, N=24, P=12, R=0
+Counts: B=0, I=124, N=17, P=9, R=0
 
 | ID | Name | Status | Implementation / blocker |
 | :--- | :--- | :--- | :--- |
@@ -32,8 +32,8 @@ Counts: B=0, I=114, N=24, P=12, R=0
 | **A20** | Inspector Split Dock | `I` | V4Shell route push into INSPECTOR; C15 already fires on first visit |
 | **A21** | New Chat Clear Sweep | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
 | **A22** | Edition Badge Flip | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
-| **A23** | Quick-Switch Sheet Physics | `N` | v3 QuickModelSwitcherSheet still ships in ModelHubScreen |
-| **A24** | Quick-Switch Sheet Drop | `N` | v3 QuickModelSwitcherSheet still ships in ModelHubScreen |
+| **A23** | Quick-Switch Sheet Physics | `I` | `V4ModelHubScreen.QuickSwitchSheet`: linked models rise under `spring(0.72, 520)`, active row marked, tap loads through `loadModelFromUri` |
+| **A24** | Quick-Switch Sheet Drop | `I` | the same sheet drops to -0.15 under `spring(1.0, 620)` before dismissal; reduced motion presents and dismisses instantly |
 | **A25** | Tablet Rail Collapse | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
 | **A26** | Context Shortcut Pop | `I` | the context-pressure row is a labelled shortcut into Controls and pops in over 180 ms; reduced motion collapses it |
 | **A27** | Scroll-to-Bottom Snap | `I` | V4ChatScreen.kt: jump-to-latest is a Box overlay above the list; alpha/offset from derivedStateOf atTail, scrollToItem under reduced motion |
@@ -78,7 +78,7 @@ Counts: B=0, I=114, N=24, P=12, R=0
 | **A66** | Cloud Handshake Pulse | `N` | cloud verify shows real returned models; no chevrons/countdown |
 | **A67** | Rate Limit Countdown | `N` | cloud verify shows real returned models; no chevrons/countdown |
 | **A68** | Auth Failure Shake | `N` | v3 ModelHubScreen retained for this phase |
-| **A69** | Background Pre-Warm | `N` | v3 ModelHubScreen retained for this phase |
+| **A69** | Background Pre-Warm | `I` | `preWarming` is surfaced in the composer as "PRE-WARMING DRAFT · 2 THREADS"; it is set by `startPrewarm` and cleared by `cancelPrewarm` |
 | **A70** | Unload Sweep | `P` | V4ModelHubScreen unload action; no sweep choreography |
 | **A71** | Clean Download Cancel | `P` | V4ModelHubScreen renders pause/cancel/restart from the downloader state; native partial-file cleanup still unverified |
 | **A72** | Category Tab Slide | `I` | V4ModelHubScreen catalogue segmented control |
@@ -108,9 +108,9 @@ Counts: B=0, I=114, N=24, P=12, R=0
 | **A96** | Img2Img Photo Dock | `I` | V4StudioScreen photo picker and mask canvas |
 | **A97** | Seed Lock Toggle | `I` | V4StudioScreen seed field locks the value |
 | **A98** | Save Artwork Stamp | `I` | V4StudioScreen SAVE uses saveStudioImage/CreateDocument |
-| **A99** | Vision Image Attach | `P` | photo attachment validated in Chat; studio does not own vision attach |
-| **A100** | Visual Encoding Sweep | `P` | real progress fraction shown; separate encoding sweep not distinct |
-| **A101** | Missing Projector Warn | `P` | error modules cover mask/projector preconditions |
+| **A99** | Vision Image Attach | `I` | photo attach already existed (`attachImage`, IMAGE chip); the missing projector guard was added so the attach path is complete |
+| **A100** | Visual Encoding Sweep | `I` | `visionTurn` is set only in the `generateVision` branch; the processing block labels "ENCODING IMAGE" and keeps the native prefill counter as its detail |
+| **A101** | Missing Projector Warn | `I` | attach-time warnings from `engine.supportsVision()` and `engine.isLoaded`, stating the missing mmproj instead of failing the turn |
 | **A102** | Bundle Import Unpack | `I` | V4StudioScreen ZIP/folder staging with real progress |
 | **A103** | Preset Chip Select | `I` | V4StudioScreen preset chips |
 | **A104** | Tilt-Responsive Artwork Parallax | `I` | V4StudioScreen result tilt via rememberV4SensorTilt |
@@ -135,18 +135,18 @@ Counts: B=0, I=114, N=24, P=12, R=0
 | **A123** | Accent Swatch Stamp | `I` | V4Settings AccentSwatch springs the selected swatch with a 2dp rule |
 | **A124** | Text Size Live Preview | `I` | V4Components.kt / V4AppearanceScreen.kt / V4CloudScreen.kt |
 | **A125** | Sampler Reset Flash | `I` | V4ChatControlsScreen.kt: RESET writes SamplerConfig() and the rule flashes only after the write |
-| **A126** | Backup Export Progress | `N` | not migrated in the v4 appearance screen |
+| **A126** | Backup Export Progress | `I` | Data tab exports through SAF `CreateDocument` with `vm.exportChatsJson()` on IO; stages WRITING / DONE / FAILED carry the real payload size |
 | **A127** | Cloud Connection Test | `P` | VERIFY runs the real listModels call; result is the returned model count, no latency claim |
 | **A128** | Provider Preset Fill | `I` | V4Components.kt / V4AppearanceScreen.kt / V4CloudScreen.kt |
 | **A129** | Motion Level Preview | `I` | V4Components.kt / V4AppearanceScreen.kt / V4CloudScreen.kt |
 | **A130** | Confirmation Toast | `I` | V4ChatControlsScreen.kt: DEFAULTS RESTORED stamp appears for 1.4 s after the real reset |
 | **A131** | Warning Banner Drop | `I` | V4ErrorModule enters with the 8dp v4StaggerEnter drop |
 | **A132** | Recoverable Error Slide | `I` | same V4ErrorModule entry; reduced motion snaps it |
-| **A133** | Critical Failure Lock | `N` | engine/cloud guard surfaces still v3 |
-| **A134** | Field Validation Jolt | `N` | engine/cloud guard surfaces still v3 |
-| **A135** | Retry Button Spin-Free | `N` | engine/cloud guard surfaces still v3 |
-| **A136** | Model Missing Escape | `N` | engine/cloud guard surfaces still v3 |
-| **A137** | Cloud Offline Guard | `N` | engine/cloud guard surfaces still v3 |
+| **A133** | Critical Failure Lock | `N` | no v4 lock surface exists. `EngineInitState.describe` lands only in `chatError` (`ChatViewModel:114`). Remaining: add an engine-failure flag cleared on a successful load and a locked composer with RETRY LOAD / MODEL HUB |
+| **A134** | Field Validation Jolt | `N` | no field-level validation exists in the v4 cloud screen (`V4Screens:480+`). Remaining: validate the endpoint/key field before `applyCloudPreset` and shake the field on an invalid https/blank value |
+| **A135** | Retry Button Spin-Free | `I` | no `CircularProgressIndicator` exists in `ui/v4`; every retry is a text control (`V4ChatScreen:314`, `V4ModelHubScreen:986`) |
+| **A136** | Model Missing Escape | `I` | empty workspace shows NO MODEL LOADED + OPEN MODEL HUB, and `SendGuard.NO_MODEL` still explains a refused send |
+| **A137** | Cloud Offline Guard | `I` | `V4Screens:496-508` renders the OFFLINE EDITION slab and returns early; `V4Shell:117,134` refuses to route to cloud in the offline edition |
 | **A138** | Trace Clear Wipe | `I` | V4DiagnosticsScreen.kt, V4Shell.kt safe-mode banner |
 | **A139** | Trace Export Confirm | `I` | V4DiagnosticsScreen.kt, V4Shell.kt safe-mode banner |
 | **A140** | Crash Recovery Banner | `I` | V4DiagnosticsScreen.kt, V4Shell.kt safe-mode banner |

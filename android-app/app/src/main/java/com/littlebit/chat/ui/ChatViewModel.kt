@@ -1013,6 +1013,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             result
                 .onSuccess { pending ->
                     imageAttachment = pending
+                    // A101: a photo cannot be read without a projector. The limit is
+                    // stated at attach time from the engine's own capability flag, so
+                    // the turn is not silently attempted and then failed.
+                    when {
+                        !engine.isLoaded -> chatError =
+                            "No model is loaded yet. The photo stays attached; send it once a model with a projector is running."
+                        !engine.supportsVision() -> chatError =
+                            "This model has no vision projector. Load a matching mmproj in Model Hub to read images."
+                    }
                     cancelPrewarm()
                     invalidateDraft()
                 }
@@ -1325,6 +1334,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     var preWarming by mutableStateOf(false)
+        private set
+
+    /**
+     * A100: true while the running attempt is a vision turn. The prefill counter is
+     * real for both paths; this only names the phase, it never invents progress.
+     */
+    var visionTurn by mutableStateOf(false)
         private set
     private var speculative: SpeculativeDraft? = null
     private var prewarmJob: Job? = null
@@ -1693,6 +1709,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         com.littlebit.chat.InferenceForegroundService.finish(getApplication())
 
     fun cancelModelLoad() { cancelLoad = true; canCancelLoad = false; loadStatus = "Cancelling…" }
+
+    /**
+     * A126: the backup payload handed to the Data tab. The caller writes it through a
+     * SAF stream on IO, so this only serialises the stored conversations.
+     */
+    fun exportChatsJson(): String = store.exportJson()
 
     val linkedModels: List<Pair<String, String>> get() {
         val docs = org.json.JSONObject(settings.linkedModelNames)
@@ -3700,6 +3722,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             lastTps = 0.0
             promptDecoded = false
             promptProgress = ""
+            visionTurn = false
         }
         publishStream(seedText)
         engine.setThreads(settings.threads)
@@ -3817,6 +3840,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         )
         val result = try { when {
             visionImage != null -> {
+                ui { visionTurn = true }
                 val prepared = AttachmentStore.file(getApplication<Application>(), visionImage)?.let { stored ->
                     runCatching { VisionImagePreprocessor.prepare(stored) }
                         .onFailure { Diagnostics.record("chat", "VISION_IMAGE_FAILED", it.message ?: "decode failed") }

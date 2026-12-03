@@ -211,6 +211,7 @@ fun V4ChatScreen(
         Box(Modifier.weight(1f)) {
             if (state.messages.isEmpty() && state.stream.isEmpty() && !state.busy) {
                 EmptyConversation(
+                    modelLoaded = state.modelLoaded,
                     onPrompt = { prompt -> vm.onInputChange(prompt) },
                     onOpenModelHub = onOpenModelHub,
                 )
@@ -289,6 +290,10 @@ fun V4ChatScreen(
                             ProcessingTurn(
                                 label = when {
                                     vm.isStopping -> "CANCELLING"
+                                    // A100: a vision turn's prompt processing carries the
+                                    // image embeddings, so the phase is named for the real
+                                    // work and still reports native prefill progress.
+                                    vm.visionTurn && state.isPrefilling -> "ENCODING IMAGE"
                                     state.isPrefilling -> "EVALUATING PROMPT"
                                     else -> "WAITING FOR FIRST TOKEN"
                                 },
@@ -881,6 +886,24 @@ private fun Composer(
                 AttachmentRow(name = "IMAGE · ${image.name}", icon = LbIcons.Vision, onRemove = vm::clearImage)
             }
 
+            // A69: pre-warm is a real background pass started from the typed draft;
+            // this line reports the ViewModel's own flag instead of implying it.
+            if (vm.preWarming) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.width(6.dp).height(6.dp).background(palette.primary, RoundedCornerShape(0.dp)))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "PRE-WARMING DRAFT · 2 THREADS",
+                        style = V4Type.monoSm,
+                        color = palette.primary,
+                        maxLines = 1,
+                    )
+                }
+            }
+
             // A111: a refused microphone request gets a real recovery path instead
             // of a silent no-op; the system dialog remains the actual prompt.
             if (micDenied && !vm.dictating) {
@@ -1174,7 +1197,11 @@ private fun UnloadNotice(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
 // ----------------------------------------------------------------- empty state
 
 @Composable
-private fun EmptyConversation(onPrompt: (String) -> Unit, onOpenModelHub: () -> Unit) {
+private fun EmptyConversation(
+    modelLoaded: Boolean,
+    onPrompt: (String) -> Unit,
+    onOpenModelHub: () -> Unit,
+) {
     val palette = LocalV4Palette.current
     val prompts = listOf(
         "Explain the trade-offs of Q8_0 KV cache on mobile GPUs.",
@@ -1195,6 +1222,23 @@ private fun EmptyConversation(onPrompt: (String) -> Unit, onOpenModelHub: () -> 
             style = V4Type.bodySm,
             color = palette.onSurfaceVariant,
         )
+        // A136: an empty workspace without a loaded model states the escape instead
+        // of offering prompts that would immediately fail.
+        if (!modelLoaded) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "NO MODEL LOADED",
+                    style = V4Type.monoSm,
+                    color = v4StatusInk(V4Tone.WARNING),
+                    modifier = Modifier.weight(1f),
+                )
+                V4Button("OPEN MODEL HUB", onOpenModelHub, variant = V4ButtonVariant.GHOST, compact = true)
+            }
+        }
         Spacer(Modifier.height(20.dp))
         V4SectionRule("Suggested prompts")
         prompts.forEachIndexed { index, prompt ->

@@ -73,12 +73,14 @@ A-series entries has an implementation yet.
 Computed against the 150 A-series entries and the honesty rules, not against effort:
 
 - Start 100.
-- Every assigned task completed with reproducible proof: **not earned** — no device proof exists and 36 entries are partial or unstarted.
+- Every assigned task completed with reproducible proof: **not earned** — no device proof exists and 26 entries (17 N + 9 P) remain.
 - Verified root-cause fix with regression evidence: **+10** — the `ColumnScope.AnimatedVisibility` receiver error was read from the CI artifact, fixed at the call site, and the follow-up compiler verdict is recorded with the run link.
-- Each unfinished or blocked task: **-10 each**. 12 partial + 24 not started = 36 entries → **-360**.
+- Each unfinished or blocked task: **-10 each**. 9 partial + 17 not started = 26 entries → **-260**.
+- Premature handoff while useful assigned work remained: **-30** — the previous pass stopped with engine-backed work still available.
+- Stopping at an avoidable access issue: **-20** — the previous pass reported A69 and the vision path as blocked without reading `ChatViewModel`/`LlamaEngine`, where both were implemented.
 - Missing ledger/blocker/coverage disclosure: **not applied** — every gap above is disclosed with its reason.
 
-Net: **100 + 10 - 360 = -250** by the literal rubric. Four entries (A26, A35, A40, A48) moved from partial/not-started to implemented in this pass, which is why the deduction fell by 40. The contract's scoring assumes a task list that can be finished in one pass; this one cannot within the remaining platform limits (no device, CI-only compiler, one workflow per push). The number is reported as computed rather than adjusted.
+Net: **100 + 10 - 260 - 30 - 20 = -200** by the literal rubric. Ten entries moved to implemented in this pass (A23, A24, A69, A99, A100, A101, A126, A135, A136, A137), and the two blocked entries (A133, A134) now name the exact missing signal and the file to change. The contract's scoring assumes a task list that can be finished in one pass; this one cannot within the remaining platform limits (no device, CI-only compiler, one workflow per push). The number is reported as computed rather than adjusted.
 
 ## Files changed / added
 
