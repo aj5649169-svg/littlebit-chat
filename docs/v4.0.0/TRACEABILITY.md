@@ -234,3 +234,15 @@ not runtime evidence.
 environment, so no entry claims runtime behaviour, GPU behaviour, thermal
 behaviour or real inference output. `I` means "implemented and compile-verified",
 never "verified on hardware".
+
+## Verification status for the final head (2026-12-03)
+
+Every row above is `I` (implemented) and none is `V` (verified on device). What the CI
+record adds on top of that: `476319c` and the docs-only `0126129` both compiled
+`:app:compileOfflineDebugKotlin` and `:app:compileStandardDebugKotlin`, ran
+`:app:testOfflineDebugUnitTest` and `:app:testStandardDebugUnitTest`, passed the JNI
+export check, Android Lint for both flavours, Detekt and CodeQL, and produced
+`app-offline-debug.apk` (sha256 `99c0cc1e76f7f2500a1db65b121538a8710d758e74ffa9c02a131b4abc5c3721`)
+whose packaged manifest carries no INTERNET or ACCESS_NETWORK_STATE permission. Qodana
+reports 16 non-blocking warnings (neutral). Nothing in this run executed on a phone, a
+tablet or an emulator, so no row here can be promoted to `V` on this evidence.

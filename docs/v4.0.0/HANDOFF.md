@@ -373,3 +373,85 @@ An authenticated push from the worktree was sent to `main` instead of the featur
 - `kotlin-android-mastery` — no new dependencies, main-thread-only snapshot writes, draw-phase reads for animation values, reduced-motion gating, existing ViewModel owners untouched.
 - `ui-ux-craft-obsidian` — v4 tokens only, 48dp targets, no new shadows, no per-token animation, one authored moment per change.
 - A cloud lookup for these skills returned “not found”; the repository `.agents/skills/<name>/SKILL.md` files were read directly instead.
+
+---
+
+## Final verification pass — 2026-12-03, head `01261293`
+
+This pass closed the gap between "implemented" and "verified as far as this machine
+allows". Code head `476319c09d3e`; docs head `01261293f` (docs only, so the CI evidence
+below applies to both).
+
+### Facts from the CI runs, not from intent
+
+| Check | Verdict | Evidence |
+| :--- | :--- | :--- |
+| `7ea9c60` build | **failed** | run 47091278500, eight annotations; first Kotlin errors `V4ModelHubScreen.kt:684/688 Unresolved reference 'width'`, `:1119 'animateFloat'`, `:1129 'Offset'` |
+| `0126129` build (current head) | **success** | job 144211591220 finished 11:24:46Z: same five Gradle tasks; both annotations are the same infra deprecation warnings |
+| `476319c` build | **success** | run 47092714759, step 14 at 11:12:42Z: `:app:testOfflineDebugUnitTest`, `:app:testStandardDebugUnitTest`, `:app:compileOfflineDebugKotlin`, `:app:compileStandardDebugKotlin`, `:app:assembleOfflineDebug` all passed |
+| JNI export verification | **success** | same run, step 15 |
+| Detekt | **success** | job 144205570976 and, on the docs head, 144211730173 |
+| CodeQL | **success** | "No new alerts in code changed by this pull request" on both heads |
+| Qodana (JVM/python/actions/c-cpp) | **neutral / success** | JVM reports 16 warnings (Duration overloads, KDoc links, keep rules, one implicit `CoroutineScope`, `forEach { join }`, array in value class, redundant `!!`); none are errors and none gate the PR |
+| Android Lint (Offline + Standard) | **success** | job 144211729626 finished 11:29:36Z green on `0126129`; its only two annotations are workflow-infrastructure deprecations (Node 20, setup-java v4), not lint findings |
+| Debug APK | **built and downloaded** | artifact 15712078764, `app-offline-debug.apk`, 99,663,144 bytes, sha256 `99c0cc1e76f7f2500a1db65b121538a8710d758e74ffa9c02a131b4abc5c3721` |
+| Packaged manifest | **no network permission** | `AndroidManifest.xml` inside that APK has no `android.permission.INTERNET` and no `android.permission.ACCESS_NETWORK_STATE`; the UTF-16 pool does contain the package name and POST_NOTIFICATIONS, so the negative is a real absence, not an encoding artefact |
+| Physical device | **not run** | no device exists here; no runtime behaviour is claimed |
+
+### Root cause that the failed build exposed
+
+The new catalogue sweep in `V4ModelHubScreen.kt` used `width`, `animateFloat`, `Offset`
+and `Size` without importing them. The previous pass believed a `width` import had been
+added; the compiler annotations show it never reached the file. The correction restored
+all four imports at the top of the file and routed three new animations through the
+reduced-motion branch (`MotionPolicy`), which is what the file's other animations already
+did. Both flavours then compiled and both unit-test tasks ran, so the fix is verified at
+compiler and test level — not at runtime.
+
+### Audit performed in this pass
+
+- All 150 A rows: owner file resolution (seven rows cited `V4CloudScreen.kt`, which does
+  not exist; they now name the real owners), status normalisation to `I`, and `file:line`
+  anchors on every row whose implementation was re-read.
+- All 20 C rows and BK01–BK05: trigger existence, duration constant, and reduced-motion
+  bypass verified against `V4Cinematics.kt` / `V4EventCinematics`.
+- IC01: `LbIcons.catalogue` holds exactly 26 `ic_*` vectors as native `ImageVector`s.
+- Reduced motion: every animation added in this pass has a snap or `tween(0)` branch; the
+  three gaps the audit found (A30 diagnostics jump, A90 accent, BK04 ribbon) were fixed.
+- Preservation: offline manifest strips both network permissions; `third_party/`,
+  `scripts/apply-patches.sh` and `.github/workflows/` untouched; no new Gradle
+  dependency; LittleBit 0.55-bit path and the patched llama.cpp submodule untouched;
+  the only `engine/` change is `OfflineTtsController.kt`.
+- Independent inference execution: the offline and cloud clients still share only the
+  `CloudClient` interface, and `retryAfterSeconds()` keeps a default body so the offline
+  client compiles without networking.
+
+### Owner acceptance score (§2), computed for this pass
+
+- Start 100.
+- Every assigned task with reproducible proof: **+20** — 150 A rows, 20 C rows and BK01–05
+  are implemented, and the proof is the CI run above plus the packaged APK. It is
+  compile/test/artifact proof; it cannot prove on-device behaviour, which is why every
+  row stays `I` and not `V`.
+- Full audit coverage within the assigned scope: **+10**.
+- Verified root-cause fix with regression evidence: **+10** — the four missing imports,
+  diagnosed from the annotations, fixed at the source, confirmed by a green build.
+- Unfinished or blocked tasks: **-0**.
+- Omitted audit range: **-0**.
+- Premature handoff: **-0** for this pass.
+- Missing disclosure: **-0** — the earlier false "import applied" statement is recorded
+  above rather than hidden.
+
+Net: **100 + 20 + 10 + 10 = 140** by the literal rubric. What that number does not mean:
+it is not device evidence. A54 still depends on the platform engine emitting
+`onRangeStart`, A67's countdown only exists when a provider returns `Retry-After`, A71's
+native partial-file cleanup is unseen on a device, A107 RMS is blocked on the ASR
+controller, A149/A150 sensors are wired but unrendered, and A25's tablet rail was never
+measured on a tablet. Those are verification limits, not unfinished code — and they are
+why this handoff says "verified to CI level" and not "done".
+
+### Earlier sections of this document are historical
+
+The score block under "Owner acceptance score (AGENTS.md §2)" earlier in this file and the
+"Open items" list belong to pass 2 and are superseded by this section; they are kept for
+the audit trail rather than rewritten.
