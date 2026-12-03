@@ -165,6 +165,8 @@ fun V4ChatScreen(
             )
         }
 
+        UnloadNotice(vm, onOpenModelHub)
+
         Box(Modifier.weight(1f)) {
             if (state.messages.isEmpty() && state.stream.isEmpty() && !state.busy) {
                 EmptyConversation(
@@ -797,6 +799,20 @@ private fun ComposerToolsSheet(
                 )
                 V4Divider()
             }
+            // Standard edition only; the offline build compiles the same call but
+            // the flag is false, and no networking code exists in that source set.
+            if (com.littlebit.chat.BuildConfig.WEB_SEARCH && !vm.cloudMode) {
+                V4SettingRow(
+                    "Search the web",
+                    if (vm.searchOnce) {
+                        "This message queries ${vm.settings.searchProvider}"
+                    } else {
+                        "Next message stays local · ${vm.settings.searchProvider} is off for it"
+                    },
+                    control = { V4Toggle(checked = vm.searchOnce, onCheckedChange = { vm.searchOnce = it }) },
+                )
+                V4Divider()
+            }
             Spacer(Modifier.height(8.dp))
             V4Button(
                 "ALL CHAT CONTROLS →",
@@ -825,6 +841,48 @@ private fun ComposerToolRow(title: String, detail: String, icon: androidx.compos
         Icon(LbIcons.ChevronRight, contentDescription = null, tint = palette.onSurfaceVariant, modifier = Modifier.size(16.dp))
     }
     V4Divider()
+}
+
+/**
+ * The engine's own idle-unload fact, with the real reload/dismiss calls. Kept
+ * as one inline rule so it reads as system status, not as another card.
+ */
+@Composable
+private fun UnloadNotice(vm: ChatViewModel, onOpenModelHub: () -> Unit) {
+    if (vm.isLoaded) return
+    val palette = LocalV4Palette.current
+    val unloadText = vm.unloadBannerReason ?: if (vm.idleUnloaded) "Model unloaded to save RAM" else null
+    if (unloadText == null) return
+    Column {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.width(2.dp).height(28.dp).background(v4StatusInk(V4Tone.WARNING)))
+            Spacer(Modifier.width(10.dp))
+            Text(unloadText, style = V4Type.bodySm, color = palette.onSurface, modifier = Modifier.weight(1f))
+            V4Button(
+                if (vm.lastModelName != null) "RELOAD" else "MODEL HUB",
+                onClick = {
+                    vm.dismissUnloadBanner()
+                    vm.dismissIdleUnloaded()
+                    if (vm.lastModelName != null) vm.reloadLastModel() else onOpenModelHub()
+                },
+                variant = V4ButtonVariant.GHOST,
+                compact = true,
+            )
+            V4IconButton(
+                LbIcons.Close,
+                "Dismiss unloaded notice",
+                onClick = {
+                    vm.dismissUnloadBanner()
+                    vm.dismissIdleUnloaded()
+                },
+                iconSize = 14.dp,
+            )
+        }
+        V4Divider()
+    }
 }
 
 // ----------------------------------------------------------------- empty state
