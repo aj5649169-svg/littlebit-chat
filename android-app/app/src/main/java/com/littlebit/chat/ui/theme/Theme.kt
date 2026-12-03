@@ -3,36 +3,19 @@ package com.littlebit.chat.ui.theme
 import android.app.Activity
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Shapes
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.littlebit.chat.data.SettingsStore
-import com.littlebit.chat.ui.v4.motion.LocalV4Motion
-import com.littlebit.chat.ui.v4.motion.V4MotionPolicy
-import com.littlebit.chat.ui.v4.motion.rememberV4MotionPolicy
 
 val LocalHapticsEnabled = compositionLocalOf { true }
 
@@ -40,408 +23,206 @@ val LocalHapticsEnabled = compositionLocalOf { true }
 val LocalReduceMotion = compositionLocalOf { false }
 
 /**
- * Raw token values for v4.0.0 "Architectural Brutalism".
+ * LittleBit "Obsidian-Amber" tokens.
  *
- * Held as plain `Int` ARGB so the palette maths (contrast checks, the C01/C02
- * colour interpolation targets) stay pure Kotlin and unit-testable off-device.
- */
-object V4Hex {
-    // Constructivist Grid (light) — drafting steel, technical ink, signal crimson.
-    const val LightPrimary = 0xFFC81E00.toInt()
-    const val LightOnPrimary = 0xFFF7F8F9.toInt()
-    const val LightPrimaryContainer = 0xFFFFD9D1.toInt()
-    const val LightOnPrimaryContainer = 0xFF0A0A0A.toInt()
-    const val LightSecondary = 0xFF0A0A0A.toInt()
-    const val LightOnSecondary = 0xFFF7F8F9.toInt()
-    const val LightTertiary = 0xFF002BFF.toInt()
-    const val LightBackground = 0xFFE2E4E6.toInt()
-    const val LightSurfaceLowest = 0xFFF7F8F9.toInt()
-    const val LightSurfaceLow = 0xFFECEEEF.toInt()
-    const val LightSurfaceHigh = 0xFFD6D9DD.toInt()
-    const val LightOnSurface = 0xFF0A0A0A.toInt()
-    const val LightOnSurfaceVariant = 0xFF4A4D52.toInt()
-    const val LightOutline = 0xFF0A0A0A.toInt()
-    const val LightOutlineVariant = 0xFF4A4D52.toInt()
-    const val LightSuccess = 0xFF1F6E4A.toInt()
-    const val LightWarning = 0xFF9A5B13.toInt()
-    const val LightError = 0xFFBA1A1A.toInt()
-
-    // Monolith Volt (dark) — matte obsidian, acid volt instrumentation.
-    const val DarkPrimary = 0xFFD9FF00.toInt()
-    const val DarkOnPrimary = 0xFF0B0B0C.toInt()
-    const val DarkPrimaryContainer = 0xFF2A3008.toInt()
-    const val DarkOnPrimaryContainer = 0xFFD9FF00.toInt()
-    const val DarkSecondary = 0xFFF4F4F0.toInt()
-    const val DarkOnSecondary = 0xFF0B0B0C.toInt()
-    const val DarkTertiary = 0xFF80D0F8.toInt()
-    const val DarkBackground = 0xFF0B0B0C.toInt()
-    const val DarkSurfaceLowest = 0xFF080809.toInt()
-    const val DarkSurfaceLow = 0xFF141416.toInt()
-    const val DarkSurfaceHigh = 0xFF1D1D20.toInt()
-    const val DarkOnSurface = 0xFFF4F4F0.toInt()
-    const val DarkOnSurfaceVariant = 0xFF8E8E96.toInt()
-    const val DarkOutline = 0xFFF4F4F0.toInt()
-    const val DarkOutlineVariant = 0xFF2E2E33.toInt()
-    const val DarkSuccess = 0xFF1F6E4A.toInt()
-    const val DarkWarning = 0xFF9A5B13.toInt()
-    const val DarkError = 0xFFC41E1A.toInt()
-
-    // AMOLED override — only the surface ladder changes.
-    const val AmoledBackground = 0xFF000000.toInt()
-    const val AmoledSurfaceLowest = 0xFF000000.toInt()
-    const val AmoledSurfaceLow = 0xFF080809.toInt()
-    const val AmoledSurfaceHigh = 0xFF141416.toInt()
-
-    // Optional accent swatches (A123 / C12). The canonical accent is always
-    // Signal (crimson / volt); the alternates keep the same contrast contract.
-    const val BlueprintLight = 0xFF002BFF.toInt()
-    const val BlueprintDark = 0xFF80D0F8.toInt()
-    const val GraphiteLight = 0xFF0A0A0A.toInt()
-    const val GraphiteDark = 0xFFF4F4F0.toInt()
-    const val EmberLight = 0xFF8A4B00.toInt()
-    const val EmberDark = 0xFFFFB020.toInt()
-}
-
-/** The complete semantic role set both palettes share. */
-@androidx.compose.runtime.Immutable
-data class V4Palette(
-    val isDark: Boolean,
-    val amoled: Boolean,
-    val primary: Color,
-    val onPrimary: Color,
-    val primaryContainer: Color,
-    val onPrimaryContainer: Color,
-    val secondary: Color,
-    val onSecondary: Color,
-    val tertiary: Color,
-    val background: Color,
-    val surface: Color,
-    val surfaceLowest: Color,
-    val surfaceLow: Color,
-    val surfaceHigh: Color,
-    val onSurface: Color,
-    val onSurfaceVariant: Color,
-    val outline: Color,
-    val outlineVariant: Color,
-    val success: Color,
-    val warning: Color,
-    val error: Color,
-) {
-    /** Text/icon colour that reads on an [error] fill. */
-    val onError: Color get() = Color(0xFFFFFFFF)
-    /** Text/icon colour that reads on a [success] or [warning] fill. */
-    val onStatusFill: Color get() = Color(0xFFFFFFFF)
-}
-
-/** Constructivist Grid: drafting steel canvas, crimson structural accent. */
-fun constructivistPalette(): V4Palette = V4Palette(
-    isDark = false,
-    amoled = false,
-    primary = Color(V4Hex.LightPrimary),
-    onPrimary = Color(V4Hex.LightOnPrimary),
-    primaryContainer = Color(V4Hex.LightPrimaryContainer),
-    onPrimaryContainer = Color(V4Hex.LightOnPrimaryContainer),
-    secondary = Color(V4Hex.LightSecondary),
-    onSecondary = Color(V4Hex.LightOnSecondary),
-    tertiary = Color(V4Hex.LightTertiary),
-    background = Color(V4Hex.LightBackground),
-    surface = Color(V4Hex.LightBackground),
-    surfaceLowest = Color(V4Hex.LightSurfaceLowest),
-    surfaceLow = Color(V4Hex.LightSurfaceLow),
-    surfaceHigh = Color(V4Hex.LightSurfaceHigh),
-    onSurface = Color(V4Hex.LightOnSurface),
-    onSurfaceVariant = Color(V4Hex.LightOnSurfaceVariant),
-    outline = Color(V4Hex.LightOutline),
-    outlineVariant = Color(V4Hex.LightOutlineVariant),
-    success = Color(V4Hex.LightSuccess),
-    warning = Color(V4Hex.LightWarning),
-    error = Color(V4Hex.LightError),
-)
-
-/** Monolith Volt: obsidian canvas, acid volt structural accent. */
-fun monolithVoltPalette(amoled: Boolean = false): V4Palette = V4Palette(
-    isDark = true,
-    amoled = amoled,
-    primary = Color(V4Hex.DarkPrimary),
-    onPrimary = Color(V4Hex.DarkOnPrimary),
-    primaryContainer = Color(V4Hex.DarkPrimaryContainer),
-    onPrimaryContainer = Color(V4Hex.DarkOnPrimaryContainer),
-    secondary = Color(V4Hex.DarkSecondary),
-    onSecondary = Color(V4Hex.DarkOnSecondary),
-    tertiary = Color(V4Hex.DarkTertiary),
-    background = Color(if (amoled) V4Hex.AmoledBackground else V4Hex.DarkBackground),
-    surface = Color(if (amoled) V4Hex.AmoledBackground else V4Hex.DarkBackground),
-    surfaceLowest = Color(if (amoled) V4Hex.AmoledSurfaceLowest else V4Hex.DarkSurfaceLowest),
-    surfaceLow = Color(if (amoled) V4Hex.AmoledSurfaceLow else V4Hex.DarkSurfaceLow),
-    surfaceHigh = Color(if (amoled) V4Hex.AmoledSurfaceHigh else V4Hex.DarkSurfaceHigh),
-    onSurface = Color(V4Hex.DarkOnSurface),
-    onSurfaceVariant = Color(V4Hex.DarkOnSurfaceVariant),
-    outline = Color(V4Hex.DarkOutline),
-    outlineVariant = Color(V4Hex.DarkOutlineVariant),
-    success = Color(V4Hex.DarkSuccess),
-    warning = Color(V4Hex.DarkWarning),
-    error = Color(V4Hex.DarkError),
-)
-
-/** The active palette, read by every v4 component. */
-val LocalV4Palette = staticCompositionLocalOf { monolithVoltPalette() }
-
-/** Effective (not persisted) motion policy for this frame. */
-
-
-/**
- * Legacy colour object, re-pointed at the v4 token values.
- *
- * The v3 screens still reference these names directly; remapping them at the
- * source means no screen can render an amber accent or a rounded obsidian card
- * while its layout is migrated.
+ * A dark-first, warm-lit palette: one amber accent doing real work on calm
+ * layered surfaces. Screens read these through [MaterialTheme.colorScheme], so
+ * the swatches and the AMOLED option re-tint everything together.
  */
 object ObsidianAmber {
-    val canvasDark = Color(V4Hex.DarkBackground)
-    val canvasAmoled = Color(V4Hex.AmoledBackground)
-    val cardDark = Color(V4Hex.DarkSurfaceLow)
-    val pillDark = Color(V4Hex.DarkSurfaceHigh)
-    val cardAmoled = Color(V4Hex.AmoledSurfaceLow)
-    val pillAmoled = Color(V4Hex.AmoledSurfaceHigh)
+    /** Crisp Obsidian-Amber: the exact Google Stitch tonal steps. */
+    val canvasDark = Color(0xFF0B0C10)
+    val canvasAmoled = Color(0xFF000000)
+    val cardDark = Color(0xFF14161D)
+    val pillDark = Color(0xFF1B1E28)
+    val cardAmoled = Color(0xFF0E0E11)
+    val pillAmoled = Color(0xFF17171C)
 
-    val hairline = Color(V4Hex.DarkOutlineVariant)
-    val outlineSubtle = Color(V4Hex.DarkOutlineVariant)
-    val pillHighlight = Color.White.copy(alpha = 0.06f)
+    /** 1.dp hairlines replace shadows on cards, code blocks and floating pills. */
+    val hairline = Color(0xFF262A36)
+    val outlineSubtle = Color(0xFF1E222D)
+    val pillHighlight = Color.White.copy(alpha = 0.08f)
 
-    val primary = Color(V4Hex.DarkPrimary)
-    val glow = Color(V4Hex.DarkOnSurface)
-    val primaryContainer = Color(V4Hex.DarkPrimaryContainer)
-    val onPrimaryContainer = Color(V4Hex.DarkOnPrimaryContainer)
-    val onAccent = Color(V4Hex.DarkOnPrimary)
+    val primary = Color(0xFFF59E0B)
+    val glow = Color(0xFFFBBF24)
+    val primaryContainer = Color(0xFF2A1E08)
+    val onPrimaryContainer = Color(0xFFFBBF24)
+    val onAccent = Color(0xFF0B0C10)
 
-    val textPrimary = Color(V4Hex.DarkOnSurface)
-    val textSecondary = Color(V4Hex.DarkOnSurfaceVariant)
-    val textMuted = Color(V4Hex.DarkOnSurfaceVariant)
+    val textPrimary = Color(0xFFF4F5F7)
+    val textSecondary = Color(0xFF9499A6)
+    val textMuted = Color(0xFF6B7280)
 
-    val success = Color(V4Hex.DarkSuccess)
-    val successBright = Color(0xFF2E8B62)
-    val successContainer = Color(0xFF0C2A1E)
-    val warning = Color(V4Hex.DarkWarning)
-    val error = Color(V4Hex.DarkError)
+    /** Emerald is reserved for local readiness / active acceleration. */
+    val success = Color(0xFF10B981)
+    val successBright = Color(0xFF34D399)
+    val successContainer = Color(0xFF0B291E)
+    val warning = Color(0xFFFBBF24)
+    val error = Color(0xFFDC2626)
 
-    /** Blueprint blue replaces the former decorative violet. */
-    val experimental = Color(V4Hex.DarkTertiary)
+    /** Badge hue for experimental options; never the brand accent. */
+    val experimental = Color(0xFF7C8CF8)
 
-    val canvasLight = Color(V4Hex.LightBackground)
-    val cardLight = Color(V4Hex.LightSurfaceLowest)
-    val pillLight = Color(V4Hex.LightSurfaceLow)
-    val hairlineLight = Color(V4Hex.LightSurfaceHigh)
-    val accentLight = Color(V4Hex.LightPrimary)
-    val textPrimaryLight = Color(V4Hex.LightOnSurface)
-    val textSecondaryLight = Color(V4Hex.LightOnSurfaceVariant)
+    /** Warm light counterpart: never a pure-white canvas; Amber >= 4.5:1 vs white onPrimary. */
+    val canvasLight = Color(0xFFFAF9F6)
+    val cardLight = Color(0xFFFFFFFF)
+    val pillLight = Color(0xFFF3F1EC)
+    val hairlineLight = Color(0xFFE7E5E4)
+    val accentLight = Color(0xFFB45309)
+    val textPrimaryLight = Color(0xFF1C1D22)
+    val textSecondaryLight = Color(0xFF5F6368)
 }
 
-/**
- * v4 geometry: 4dp for interactive controls and slabs, 8dp for modal sheets,
- * 0dp for full-bleed bands. Pills are gone; the name survives so v3 call sites
- * keep compiling while they are migrated.
- */
+/** Stitch radii: code/badges 8, cards 12, studio/dialogs 16, sheets 24, pills full. */
 object CrispShapes {
-    val badge = RoundedCornerShape(2.dp)
-    val card = RoundedCornerShape(4.dp)
-    val studio = RoundedCornerShape(4.dp)
-    val sheet = RoundedCornerShape(8.dp)
-    val pill = RoundedCornerShape(4.dp)
+    val badge = RoundedCornerShape(8.dp)
+    val card = RoundedCornerShape(12.dp)
+    val studio = RoundedCornerShape(16.dp)
+    val sheet = RoundedCornerShape(24.dp)
+    val pill = RoundedCornerShape(999.dp)
 }
 
-/** v4 duration and easing tokens. The A-series tables in the design system use these. */
+/** Stitch motion tokens. Reduced motion collapses every duration to zero. */
 object CrispMotion {
-    const val STATE_CHANGE_MS = 120
-    const val SURFACE_ENTER_MS = 200
+    const val STATE_CHANGE_MS = 100
+    const val SURFACE_ENTER_MS = 220
     const val SURFACE_EXIT_MS = 150
-    val enter: Easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
-    val exit: Easing = CubicBezierEasing(0.4f, 0f, 1f, 1f)
-    val structural: Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
-    val linear: Easing = LinearEasing
+    val enter: Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+    val exit: Easing = CubicBezierEasing(0.3f, 0f, 1f, 1f)
 }
 
-/** Every telemetry readout is tabular monospace, per the design system. */
-val MonoTelemetry = TextStyle(
+/** Every telemetry readout is tabular monospace, per the Stitch spec. */
+val MonoTelemetry = androidx.compose.ui.text.TextStyle(
     fontFamily = FontFamily.Monospace,
     fontSize = 11.sp,
     lineHeight = 14.sp,
     letterSpacing = 0.sp,
-    fontWeight = FontWeight.Medium,
+    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
     fontFeatureSettings = "tnum",
 )
 
-/** Material 3 shape bridge: only [Shapes] slots the legacy screens actually use. */
-private val V4MaterialShapes = Shapes(
-    extraSmall = RoundedCornerShape(2.dp),
-    small = RoundedCornerShape(4.dp),
-    medium = RoundedCornerShape(4.dp),
-    large = RoundedCornerShape(4.dp),
-    extraLarge = RoundedCornerShape(8.dp),
-)
-
-private fun accentOverride(name: String, dark: Boolean): Color? = when (name) {
-    "Blueprint" -> Color(if (dark) V4Hex.BlueprintDark else V4Hex.BlueprintLight)
-    "Graphite" -> Color(if (dark) V4Hex.GraphiteDark else V4Hex.GraphiteLight)
-    "Ember" -> Color(if (dark) V4Hex.EmberDark else V4Hex.EmberLight)
-    else -> null
-}
+/** One accent swatch: the dark tone, its luminous glow and the light-theme tone. */
+private data class AccentSwatch(val dark: Color, val glow: Color, val light: Color)
 
 /**
- * Resolves the persisted appearance preference into a palette.
- *
- * v3 stored `System` / `Light` / `Dark` / `AMOLED Pure Black`; v4 adds the two
- * named editions. Every legacy value keeps its meaning, so an upgrade never
- * resets the user's choice, and `System` still follows the platform.
+ * Amber is the first impression; the other swatches stay available and re-tint
+ * the logo, glow and active-row highlight together.
  */
-fun resolveV4Palette(theme: String, accent: String, systemDark: Boolean): V4Palette {
-    val dark = when (theme) {
-        "Constructivist" -> false
-        "Monolith Volt", "Monolith Volt AMOLED" -> true
-        "Light" -> false
-        "Dark", "AMOLED Pure Black" -> true
-        else -> systemDark
-    }
-    val amoled = theme == "AMOLED Pure Black" || theme == "Monolith Volt AMOLED"
-    val base = if (dark) monolithVoltPalette(amoled) else constructivistPalette()
-    val override = accentOverride(accent, dark) ?: return base
-    return base.copy(
-        primary = override,
-        primaryContainer = if (dark) base.surfaceHigh else base.primaryContainer,
-        onPrimary = base.onPrimary,
-    )
+private fun swatchFor(name: String): AccentSwatch = when (name) {
+    "Emerald" -> AccentSwatch(Color(0xFF34D399), Color(0xFF6EE7B7), Color(0xFF047857))
+    "Ocean Blue" -> AccentSwatch(Color(0xFF6366F1), Color(0xFF818CF8), Color(0xFF4338CA))
+    "Violet" -> AccentSwatch(Color(0xFFA78BFA), Color(0xFFC4B5FD), Color(0xFF6D28D9))
+    "Rose" -> AccentSwatch(Color(0xFFFB7185), Color(0xFFFDA4AF), Color(0xFFBE123C))
+    else -> AccentSwatch(ObsidianAmber.primary, ObsidianAmber.glow, ObsidianAmber.accentLight)
 }
 
-private fun V4Palette.toColorScheme() = if (isDark) {
-    darkColorScheme(
-        primary = primary,
-        onPrimary = onPrimary,
-        primaryContainer = primaryContainer,
-        onPrimaryContainer = onPrimaryContainer,
-        secondary = secondary,
-        onSecondary = onSecondary,
-        tertiary = tertiary,
-        background = background,
-        onBackground = onSurface,
-        surface = surface,
-        onSurface = onSurface,
-        surfaceVariant = surfaceHigh,
-        onSurfaceVariant = onSurfaceVariant,
-        surfaceTint = primary,
-        surfaceContainerLowest = surfaceLowest,
-        surfaceContainerLow = surfaceLow,
-        surfaceContainer = surfaceLow,
-        surfaceContainerHigh = surfaceHigh,
-        surfaceContainerHighest = surfaceHigh,
-        surfaceBright = surfaceHigh,
-        surfaceDim = surfaceLowest,
-        outline = outline,
-        outlineVariant = outlineVariant,
-        error = error,
-        onError = onError,
-    )
-} else {
-    lightColorScheme(
-        primary = primary,
-        onPrimary = onPrimary,
-        primaryContainer = primaryContainer,
-        onPrimaryContainer = onPrimaryContainer,
-        secondary = secondary,
-        onSecondary = onSecondary,
-        tertiary = tertiary,
-        background = background,
-        onBackground = onSurface,
-        surface = surface,
-        onSurface = onSurface,
-        surfaceVariant = surfaceHigh,
-        onSurfaceVariant = onSurfaceVariant,
-        surfaceTint = primary,
-        surfaceContainerLowest = surfaceLowest,
-        surfaceContainerLow = surfaceLow,
-        surfaceContainer = surfaceLow,
-        surfaceContainerHigh = surfaceHigh,
-        surfaceContainerHighest = surfaceHigh,
-        surfaceBright = surfaceLowest,
-        surfaceDim = surfaceHigh,
-        outline = outline,
-        outlineVariant = outlineVariant,
-        error = error,
-        onError = onError,
-    )
-}
-
-/**
- * The single v4 presentation entry point.
- *
- * It owns tokens, typography, geometry, the motion policy and the system-bar
- * appearance, and nothing else: model lifetime, conversations and operation
- * ownership stay in [com.littlebit.chat.ui.ChatViewModel] so a theme change can
- * never recreate an engine session.
- */
 @Composable
 fun LittleBitTheme(settings: SettingsStore, content: @Composable () -> Unit) {
-    val systemDark = isSystemInDarkTheme()
-    val palette = resolveV4Palette(settings.theme, settings.accent, systemDark)
-    val motion = rememberV4MotionPolicy(settings)
-    val typography = V4Type.typography(bodySizeSp = settings.font)
+    val dark = when (settings.theme) {
+        "System" -> isSystemInDarkTheme()
+        "Light" -> false
+        else -> true
+    }
+    val black = settings.theme == "AMOLED Pure Black"
+    val swatch = swatchFor(settings.accent)
+    val base = if (dark) darkColorScheme() else lightColorScheme()
+    val accent = if (dark) swatch.dark else swatch.light
+    val paper = when {
+        black -> ObsidianAmber.canvasAmoled
+        dark -> ObsidianAmber.canvasDark
+        else -> ObsidianAmber.canvasLight
+    }
+    val card = when {
+        black -> ObsidianAmber.cardAmoled
+        dark -> ObsidianAmber.cardDark
+        else -> ObsidianAmber.cardLight
+    }
+    val pill = when {
+        black -> ObsidianAmber.pillAmoled
+        dark -> ObsidianAmber.pillDark
+        else -> ObsidianAmber.pillLight
+    }
+    val edge = if (dark) ObsidianAmber.hairline else ObsidianAmber.hairlineLight
+    val subtleEdge = if (dark) ObsidianAmber.outlineSubtle else ObsidianAmber.hairlineLight
+    val ink = if (dark) ObsidianAmber.textPrimary else ObsidianAmber.textPrimaryLight
+    val muted = if (dark) ObsidianAmber.textSecondary else ObsidianAmber.textSecondaryLight
+    val tint = accent.copy(alpha = if (dark) .14f else .12f).compositeOver(card)
+    val colors = base.copy(
+        primary = accent,
+        secondary = if (dark) swatch.glow else accent,
+        tertiary = ObsidianAmber.success,
+        onPrimary = if (dark) ObsidianAmber.onAccent else Color.White,
+        primaryContainer = if (dark) ObsidianAmber.primaryContainer else tint,
+        onPrimaryContainer = if (dark) ObsidianAmber.onPrimaryContainer else ink,
+        secondaryContainer = tint, onSecondaryContainer = ink,
+        background = paper, onBackground = ink,
+        surface = paper, onSurface = ink, onSurfaceVariant = muted,
+        surfaceContainerLowest = paper, surfaceContainerLow = card, surfaceContainer = card,
+        surfaceContainerHigh = card, surfaceContainerHighest = card,
+        surfaceVariant = pill, outlineVariant = subtleEdge,
+        outline = edge,
+        error = if (dark) ObsidianAmber.error else Color(0xFFDC2626),
+    )
     val context = LocalContext.current
+    // The system animator scale is the user's own "reduce motion" switch; treat a
+    // zero duration scale as a request for instant state changes and observe changes live.
+    fun readAnimatorScale(): Float = runCatching {
+        android.provider.Settings.Global.getFloat(
+            context.contentResolver,
+            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f,
+        )
+    }.getOrDefault(1f)
+
+    var animatorScale by remember(context) { mutableFloatStateOf(readAnimatorScale()) }
+    DisposableEffect(context) {
+        val resolver = context.contentResolver
+        val uri = android.provider.Settings.Global.getUriFor(android.provider.Settings.Global.ANIMATOR_DURATION_SCALE)
+        val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                animatorScale = readAnimatorScale()
+            }
+        }
+        runCatching { resolver.registerContentObserver(uri, false, observer) }
+        animatorScale = readAnimatorScale()
+        onDispose { runCatching { resolver.unregisterContentObserver(observer) } }
+    }
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             val controller = WindowCompat.getInsetsController(window, view)
-            controller.isAppearanceLightStatusBars = !palette.isDark
-            controller.isAppearanceLightNavigationBars = !palette.isDark
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
         }
     }
+    val typography = Typography()
+    val body = settings.font.sp
     CompositionLocalProvider(
-        LocalHapticsEnabled provides (settings.haptics && !motion.reduced),
-        LocalReduceMotion provides motion.reduced,
-        LocalV4Palette provides palette,
-        LocalV4Motion provides motion,
+        LocalHapticsEnabled provides settings.haptics,
+        LocalReduceMotion provides (settings.reduceMotion || animatorScale == 0f),
     ) {
         MaterialTheme(
-            colorScheme = palette.toColorScheme(),
-            typography = typography,
-            shapes = V4MaterialShapes,
+            colorScheme = colors,
+            typography = typography.copy(
+                displaySmall = typography.displaySmall.copy(
+                    fontFamily = FontFamily.SansSerif,
+                    letterSpacing = (-0.5).sp,
+                ),
+                headlineMedium = typography.headlineMedium.copy(
+                    fontFamily = FontFamily.SansSerif,
+                    letterSpacing = (-0.4).sp,
+                ),
+                headlineSmall = typography.headlineSmall.copy(
+                    fontFamily = FontFamily.SansSerif,
+                ),
+                labelSmall = typography.labelSmall.copy(letterSpacing = .45.sp),
+                bodyLarge = typography.bodyLarge.copy(
+                    fontSize = body,
+                    lineHeight = (settings.font * 1.55f).sp,
+                ),
+            ),
             content = content,
         )
     }
-}
-
-/**
- * Reads the platform "remove animations" switch and keeps it live.
- *
- * A zero animator duration scale is the user's own reduced-motion request, so
- * every v4 transition becomes an instant state change while the preference
- * itself is untouched.
- */
-@Composable
-fun rememberSystemAnimationsDisabled(): Boolean {
-    val context = LocalContext.current
-    fun read(): Boolean = runCatching {
-        android.provider.Settings.Global.getFloat(
-            context.contentResolver,
-            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
-            1f,
-        ) == 0f
-    }.getOrDefault(false)
-
-    var disabled by remember(context) { mutableFloatStateOf(if (read()) 1f else 0f) }
-    DisposableEffect(context) {
-        val resolver = context.contentResolver
-        val uri = android.provider.Settings.Global.getUriFor(
-            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
-        )
-        val observer = object : android.database.ContentObserver(
-            android.os.Handler(android.os.Looper.getMainLooper()),
-        ) {
-            override fun onChange(selfChange: Boolean) {
-                disabled = if (read()) 1f else 0f
-            }
-        }
-        runCatching { resolver.registerContentObserver(uri, false, observer) }
-        disabled = if (read()) 1f else 0f
-        onDispose { runCatching { resolver.unregisterContentObserver(observer) } }
-    }
-    return disabled == 1f
 }

@@ -23,22 +23,6 @@ included with any binary distribution.
 | Vulkan headers / loader | NDK / host SDK | Apache-2.0 headers; platform loader | Vulkan backend and host compilation | The loader is an Android platform library, not bundled. |
 | OpenCL headers | Bundled in MNN `3rd_party/OpenCLHeaders` | Apache-2.0 | MNN OpenCL backend compilation | Covered by the MNN distribution. |
 
-## 1a. Bundled typefaces (v4.0.0)
-
-All three families ship inside `app/src/main/res/font/` as variable TrueType
-files. Nothing is fetched at runtime, and the full licence text is stored next to
-this file under `docs/licensing/fonts/`.
-
-| Font | Files | License | Redistribution |
-| :--- | :--- | :--- | :--- |
-| Syne | `syne_variable.ttf` (wght 700/800 instances selected via the variation axis) | SIL Open Font License 1.1 | Ship `docs/licensing/fonts/OFL-syne.txt` with the APK or source distribution; the font may not be sold on its own. |
-| Space Grotesk | `space_grotesk_variable.ttf` (wght 400/500/700) | SIL Open Font License 1.1 | Ship `docs/licensing/fonts/OFL-spacegrotesk.txt`. |
-| JetBrains Mono | `jetbrains_mono_variable.ttf` (wght 500/600/700) | SIL Open Font License 1.1 | Ship `docs/licensing/fonts/OFL-jetbrainsmono.txt`. |
-
-The 26 architectural icons and the Cantilever Slice mark are original project
-IP, drawn natively in `ui/v4/V4Icons.kt` and `ui/v4/V4Brand.kt`; no third-party
-icon font or SVG set is bundled.
-
 ## 2. Test-only components (not packaged)
 
 | Component | Version | License | Use |
