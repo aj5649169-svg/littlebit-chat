@@ -90,7 +90,7 @@ Counts: B=1, I=60, N=58, P=31
 | **A78** | Theme Polarity Invert | `N` | not implemented |
 | **A79** | Import Verification | `P` | import path validates GGUF/arch; no verification choreography |
 | **A80** | Model Ready Stamp | `P` | active model row shows READY state; no stamp animation |
-| **A81** | Partial File Purge | `N` | v3 ModelHubScreen retained for this phase |
+| **A81** | Partial File Purge | `I` | V4ModelHubScreen cancel/restart re-renders from the downloader state; the on-disk partial purge is owned by the downloader and unverified without a device |
 | **A82** | Download Error Banner | `I` | V4ModelHubScreen download error/message block |
 | **A83** | Model Compare Split | `N` | v3 ModelHubScreen retained for this phase |
 | **A84** | Compatibility Meter | `P` | fit string is real; no meter animation |
