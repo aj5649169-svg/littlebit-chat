@@ -1,0 +1,222 @@
+package com.littlebit.chat.ui.v4.motion
+
+import android.content.Context
+import android.os.Build
+import android.os.PowerManager
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.littlebit.chat.data.SettingsStore
+import com.littlebit.chat.ui.theme.rememberSystemAnimationsDisabled
+import kotlinx.coroutines.isActive
+
+/**
+ * The exact easings and durations the A/C/BK catalogues name.
+ *
+ * Components take their timing from here, so a spec change is one edit and the
+ * catalogue in `docs/v4.0.0/TRACEABILITY.md` stays the single reference.
+ */
+object V4Ease {
+    /** Primary architectural entrance: `CubicBezier(0.16, 1, 0.3, 1)`. */
+    val Arch: Easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+
+    /** Structural state change: `CubicBezier(0.2, 0, 0, 1)`. */
+    val Struct: Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+
+    /** Collapse / dismissal: `CubicBezier(0.4, 0, 1, 1)`. */
+    val Exit: Easing = CubicBezierEasing(0.4f, 0f, 1f, 1f)
+
+    val Linear: Easing = LinearEasing
+}
+
+object V4Spring {
+    val Press: androidx.compose.animation.core.SpringSpec<Float> =
+        spring(dampingRatio = 0.8f, stiffness = 600f)
+    val Sheet: androidx.compose.animation.core.SpringSpec<Float> =
+        spring(dampingRatio = 0.82f, stiffness = 420f)
+    val Stamp: androidx.compose.animation.core.SpringSpec<Float> =
+        spring(dampingRatio = 0.7f, stiffness = 500f)
+    val Medium: androidx.compose.animation.core.SpringSpec<Float> =
+        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+}
+
+/**
+ * Reads real device pressure so heavy execution can simplify decoration without
+ * touching the saved preference.
+ *
+ * Only coarse, cheap signals are used: power-saver state and the platform
+ * thermal status. Neither is a performance measurement.
+ */
+@Composable
+fun rememberDevicePressure(): Boolean {
+    val context = LocalContext.current
+    val power = remember(context) { context.getSystemService(Context.POWER_SERVICE) as? PowerManager }
+    val saveMode = power?.isPowerSaveMode == true
+    val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && power != null) {
+        runCatching { power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE }.getOrDefault(false)
+    } else {
+        false
+    }
+    return saveMode || thermal
+}
+
+/**
+ * Builds the effective motion policy from the saved preferences and the live
+ * system signals. Composition-only: nothing here touches the engine.
+ */
+@Composable
+fun rememberV4MotionPolicy(settings: SettingsStore): V4MotionPolicy {
+    val systemDisabled = rememberSystemAnimationsDisabled()
+    val pressure = rememberDevicePressure()
+    return V4MotionPolicy(
+        quality = MotionQuality.byLabel(settings.v4MotionQuality),
+        cinematics = CinematicMode.byLabel(settings.v4Cinematics),
+        sensorMotionPreference = settings.v4SensorMotion,
+        hapticsEnabled = settings.haptics,
+        systemAnimationsDisabled = systemDisabled,
+        heavyLoad = pressure,
+    )
+}
+
+/**
+ * A2 "Brutalist Button Press": the control steps `(+2dp, +2dp)` on press and
+ * springs back. Reduced motion keeps the pointer feedback but removes travel.
+ */
+@Composable
+fun Modifier.v4PressOffset(
+    interactionSource: MutableInteractionSource,
+    distance: Dp = 2.dp,
+): Modifier {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val policy = LocalV4Motion.current
+    if (policy.reduced) return this
+    val travel by animateDpAsState(
+        targetValue = if (pressed) distance else 0.dp,
+        animationSpec = if (pressed) tween(100, easing = V4Ease.Struct) else V4Spring.Press,
+        label = "v4-press",
+    )
+    return this.graphicsLayer {
+        translationX = travel.toPx()
+        translationY = travel.toPx()
+    }
+}
+
+/**
+ * A143 "Structural Divider Draw": a rule grows from its left anchor once.
+ */
+@Composable
+fun Modifier.v4RuleDraw(drawn: Boolean = true): Modifier {
+    val policy = LocalV4Motion.current
+    val scale = remember { Animatable(0f) }
+    LaunchedEffect(drawn, policy) {
+        val target = if (drawn) 1f else 0f
+        if (policy.reduced) scale.snapTo(target) else scale.animateTo(
+            targetValue = target,
+            animationSpec = tween(policy.duration(220), easing = V4Ease.Arch),
+        )
+    }
+    return this.graphicsLayer {
+        scaleX = scale.value
+        transformOrigin = TransformOrigin(0f, 0.5f)
+    }
+}
+
+/**
+ * A11/A52 stacked entrance: `translateY(10dp) -> 0`, `alpha 0 -> 1`.
+ *
+ * [index] is the item's position in its group; the stagger is 30 ms. Items
+ * beyond six share the last delay so a long list never queues a slow cascade.
+ */
+@Composable
+fun Modifier.v4StaggerEnter(index: Int, staggerMs: Int = 30, travelDp: Float = 10f): Modifier {
+    val policy = LocalV4Motion.current
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(index, policy) {
+        if (policy.reduced) {
+            progress.snapTo(1f)
+        } else {
+            val delay = (index.coerceAtMost(6) * staggerMs).toLong()
+            progress.snapTo(0f)
+            kotlinx.coroutines.delay(delay)
+            progress.animateTo(1f, tween(policy.duration(220), easing = V4Ease.Arch))
+        }
+    }
+    return this.graphicsLayer {
+        alpha = progress.value
+        translationY = (1f - progress.value) * travelDp * density
+    }
+}
+
+/**
+ * One-shot decorative sweep (A06/A58/A79/A126) driven by the UI clock.
+ *
+ * It starts and stops with [active] and is skipped entirely under reduced
+ * motion, where the caller draws a static rule instead. It never reports
+ * progress: the loop is acknowledgement, not measurement.
+ */
+@Composable
+fun rememberV4Sweep(active: Boolean, durationMs: Int = 900): Float {
+    val policy = LocalV4Motion.current
+    val progress = remember { Animatable(0f) }
+    val running = active && policy.allowContinuousLoops
+    LaunchedEffect(running, durationMs) {
+        if (!running) {
+            progress.snapTo(0f)
+            return@LaunchedEffect
+        }
+        while (isActive) {
+            progress.snapTo(0f)
+            progress.animateTo(1f, tween(durationMs, easing = V4Ease.Linear))
+        }
+    }
+    return progress.value
+}
+
+/**
+ * A107 "Truthful Amplitude Bars" input: real RMS only.
+ *
+ * A null sample means the platform gave no amplitude, and the caller must show
+ * the idle rule (A108) rather than an invented waveform.
+ */
+@Composable
+fun rememberV4Haptics(): V4Haptics {
+    val feedback = LocalHapticFeedback.current
+    val policy = LocalV4Motion.current
+    return remember(feedback, policy) { V4Haptics(feedback, policy.allowHaptics) }
+}
+
+/** Haptic gate: one place decides whether a pulse may fire. */
+class V4Haptics internal constructor(
+    private val feedback: HapticFeedback,
+    private val enabled: Boolean,
+) {
+    /** Threshold tick (A117 detents, A12 snap, A13 commit). */
+    fun tick() {
+        if (enabled) feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
+    /** Confirmation (C01 structural lock, A148 sync flash). */
+    fun confirm() {
+        if (enabled) feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+}

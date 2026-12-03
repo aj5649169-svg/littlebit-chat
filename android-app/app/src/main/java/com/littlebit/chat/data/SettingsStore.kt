@@ -167,6 +167,28 @@ class SettingsStore(context: Context) {
     /** Folds older turns into a rolling summary at ~80% of context. */
     var autoSummarize by flag("auto_summarize", true)
 
+    // ---------------------------------------------------------------- v4.0.0
+    // Microinteraction quality and cinematic length are separate on purpose:
+    // a user may want full cinematics with cheap hover/press feedback. Both
+    // default to the v4 approved values and are additive keys, so an existing
+    // install keeps every v3 preference it already had.
+    var v4MotionQuality by label("v4_motion_quality", "Balanced")
+    var v4Cinematics by label("v4_cinematics", "Full")
+    var v4SensorMotion by flag("v4_sensor_motion", false)
+
+    /** One-shot gates for first-launch / first-operation cinematics. */
+    var v4Launched by flag("v4_launched", false)
+    var v4FirstModelSeen by flag("v4_first_model_seen", false)
+    var v4FirstResponseSeen by flag("v4_first_response_seen", false)
+    var v4FirstCloudSeen by flag("v4_first_cloud_seen", false)
+    var v4FirstVoiceSeen by flag("v4_first_voice_seen", false)
+
+    /** Lorebook reader bookmark, persisted as `bookId#pageIndex`. */
+    var v4LoreBookmark by label("v4_lore_bookmark", "")
+
+    /** Whether the lorebook opens as a physical book or the dense list editor. */
+    var v4LoreView by label("v4_lore_view", "Book")
+
     /** Author's Note text, injected at [authorNoteDepth] from the bottom. */
     var authorNote by label("author_note", "")
 
