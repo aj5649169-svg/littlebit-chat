@@ -278,6 +278,7 @@ private fun PromptLab(vm: ChatViewModel) {
     Spacer(Modifier.height(24.dp))
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PresetChooser(label: String, selected: SamplerPreset, onSelect: (SamplerPreset) -> Unit) {
     val palette = LocalV4Palette.current
