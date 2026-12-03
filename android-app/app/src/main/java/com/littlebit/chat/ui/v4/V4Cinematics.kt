@@ -630,7 +630,7 @@ fun LaunchAssemblyOverlay(
                 textAlign = TextAlign.Center,
             )
             Text(
-                "ARCHITECTURAL BRUTALISM · v4.0.0",
+                "ARCHITECTURAL BRUTALISM · v${com.littlebit.chat.BuildConfig.VERSION_NAME}",
                 style = V4Type.monoSm.copy(fontSize = 10.sp),
                 color = palette.onSurfaceVariant,
             )

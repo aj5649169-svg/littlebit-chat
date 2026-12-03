@@ -6,7 +6,7 @@
 ![Android 9+ ARM64](https://img.shields.io/badge/Android_9%2B-ARM64-326149?style=for-the-badge)
 ![llama.cpp + MNN](https://img.shields.io/badge/llama.cpp_%2B_MNN-On--Device-344861?style=for-the-badge)
 ![Offline edition](https://img.shields.io/badge/Offline-Zero_Network_Permissions-2E7D32?style=for-the-badge)
-![Version 3.2.0](https://img.shields.io/badge/v3.2.0-Obsidian--Amber-F59E0B?style=for-the-badge)
+![Version 4.0.0](https://img.shields.io/badge/v4.0.0-Architectural--Brutalism-F59E0B?style=for-the-badge)
 
 ---
 

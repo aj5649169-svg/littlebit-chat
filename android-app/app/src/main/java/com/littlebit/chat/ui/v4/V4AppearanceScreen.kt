@@ -518,7 +518,7 @@ private fun DataTab(
     V4Divider()
     Spacer(Modifier.height(16.dp))
     Text(
-        "LITTLEBIT CHAT v4.0.0 · ${com.littlebit.chat.BuildConfig.FLAVOR.uppercase()} EDITION",
+        "LITTLEBIT CHAT v${com.littlebit.chat.BuildConfig.VERSION_NAME} · ${com.littlebit.chat.BuildConfig.FLAVOR.uppercase()} EDITION",
         style = V4Type.control.copy(fontSize = 9.sp),
         color = palette.onSurfaceVariant,
     )
