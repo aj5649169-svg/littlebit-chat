@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -70,6 +72,9 @@ fun V4WorkspaceScreen(
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
     var contentMatches by remember { mutableStateOf(emptySet<String>()) }
+    var renameTarget by remember { mutableStateOf<ChatSession?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<ChatSession?>(null) }
     val sessions = vm.sortedSessions
     val sessionVersion = sessions.joinToString("\u0000") { it.id + it.updatedAt + it.title }
     val ram = remember(context) { deviceRamGb(context) }
@@ -148,6 +153,12 @@ fun V4WorkspaceScreen(
                         session = session,
                         selected = session.id == vm.currentSession?.id,
                         onOpen = { vm.switchChat(session.id); onOpenChat() },
+                        onPin = { vm.pin(session.id) },
+                        onRename = {
+                            renameTarget = session
+                            renameDraft = session.title
+                        },
+                        onDelete = { deleteTarget = session },
                     )
                 }
             }
@@ -156,12 +167,66 @@ fun V4WorkspaceScreen(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .border(1.dp, palette.outlineVariant, RoundedCornerShape(4.dp))
-                        .padding(10.dp),
+                        .padding(vertical = 10.dp),
                 ) {
                     V4Telemetry("DEVICE RAM", if (ram > 0) "%.1f GB".format(ram) else "—", Modifier.weight(1f))
                     V4Telemetry("BACKEND", if (vm.isLoaded) vm.activeBackendLabel else "—", Modifier.weight(1f))
                     V4Telemetry("EDITION", com.littlebit.chat.BuildConfig.FLAVOR.uppercase(), Modifier.weight(1f))
+                }
+            }
+        }
+    }
+
+    renameTarget?.let { target ->
+        androidx.compose.ui.window.Dialog(onDismissRequest = { renameTarget = null }) {
+            V4SheetSurface {
+                Text("RENAME CONVERSATION", style = V4Type.titleSm, color = palette.onSurface)
+                Spacer(Modifier.height(8.dp))
+                V4Field(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    V4Button(
+                        "SAVE",
+                        onClick = {
+                            if (renameDraft.isNotBlank()) vm.rename(target.id, renameDraft.trim())
+                            renameTarget = null
+                        },
+                        compact = true,
+                        enabled = renameDraft.isNotBlank(),
+                    )
+                    V4Button("CANCEL", { renameTarget = null }, variant = V4ButtonVariant.GHOST, compact = true)
+                }
+            }
+        }
+    }
+
+    deleteTarget?.let { target ->
+        androidx.compose.ui.window.Dialog(onDismissRequest = { deleteTarget = null }) {
+            V4SheetSurface {
+                Text("DELETE CONVERSATION", style = V4Type.titleSm, color = palette.onSurface)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "\"${target.title}\" and its ${target.messages.size} messages are removed from this device. This cannot be undone.",
+                    style = V4Type.bodySm,
+                    color = palette.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    V4Button(
+                        "DELETE",
+                        onClick = {
+                            vm.deleteChat(target.id)
+                            deleteTarget = null
+                        },
+                        variant = V4ButtonVariant.ERROR,
+                        compact = true,
+                    )
+                    V4Button("CANCEL", { deleteTarget = null }, variant = V4ButtonVariant.GHOST, compact = true)
                 }
             }
         }
@@ -187,8 +252,7 @@ private fun DestinationTile(
     val palette = LocalV4Palette.current
     Column(
         modifier
-            .background(if (active) palette.primary else palette.surfaceLowest, RoundedCornerShape(4.dp))
-            .border(2.dp, if (active) palette.outline else palette.outlineVariant, RoundedCornerShape(4.dp))
+            .background(if (active) palette.primary else palette.surfaceLow, RoundedCornerShape(3.dp))
             .clickable(onClick = onClick)
             .padding(12.dp),
     ) {
@@ -217,19 +281,21 @@ private fun DestinationTile(
 }
 
 @Composable
-private fun ArchiveRow(session: ChatSession, selected: Boolean, onOpen: () -> Unit) {
+private fun ArchiveRow(
+    session: ChatSession,
+    selected: Boolean,
+    onOpen: () -> Unit,
+    onPin: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
     val palette = LocalV4Palette.current
+    var menu by remember { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
-            .background(if (selected) palette.surfaceLow else palette.surfaceLowest, RoundedCornerShape(4.dp))
-            .border(
-                if (selected) 2.dp else 1.dp,
-                if (selected) palette.primary else palette.outlineVariant,
-                RoundedCornerShape(4.dp),
-            )
             .clickable(onClick = onOpen)
-            .padding(10.dp),
+            .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -254,7 +320,17 @@ private fun ArchiveRow(session: ChatSession, selected: Boolean, onOpen: () -> Un
                 maxLines = 1,
             )
         }
-        Icon(LbIcons.ChevronRight, contentDescription = null, tint = palette.onSurfaceVariant, modifier = Modifier.size(16.dp))
+        Box {
+            V4IconButton(LbIcons.More, "Conversation actions", onClick = { menu = true }, iconSize = 15.dp)
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(
+                    text = { Text(if (session.pinned) "Unpin" else "Pin", style = V4Type.bodyMd) },
+                    onClick = { menu = false; onPin() },
+                )
+                DropdownMenuItem(text = { Text("Rename", style = V4Type.bodyMd) }, onClick = { menu = false; onRename() })
+                DropdownMenuItem(text = { Text("Delete", style = V4Type.bodyMd) }, onClick = { menu = false; onDelete() })
+            }
+        }
     }
 }
 
@@ -267,7 +343,7 @@ private fun ArchiveRow(session: ChatSession, selected: Boolean, onOpen: () -> Un
  * intent both succeeded.
  */
 @Composable
-fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit) {
+fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () -> Unit = {}) {
     val palette = LocalV4Palette.current
     val context = LocalContext.current
     var report by remember { mutableStateOf("") }
@@ -321,6 +397,7 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                                 true
                             }.getOrDefault(false)
                             status = if (shared) "EXPORTED · CREDENTIALS REDACTED" else "WRITTEN · SHARE UNAVAILABLE"
+                            if (shared) onExported()
                         }
                     },
                     compact = true,
@@ -343,15 +420,14 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 Text(
                     it,
                     style = V4Type.monoSm,
-                    color = if (exported) palette.success else palette.warning,
+                    color = v4StatusInk(if (exported) V4Tone.SUCCESS else V4Tone.WARNING),
                 )
             }
             Column(
                 Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .background(palette.surfaceLowest)
-                    .border(1.dp, palette.outlineVariant, RoundedCornerShape(4.dp))
+                    .background(palette.surfaceLow)
                     .padding(10.dp),
             ) {
                 if (report.isBlank()) {
@@ -391,8 +467,11 @@ fun V4CloudScreen(vm: ChatViewModel, onBack: () -> Unit) {
         V4ScreenHeader(title = "Cloud API", subtitle = "standard edition", onBack = onBack)
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (!vm.cloudSupported) {
-                V4Slab(frame = V4Frame.WARNING) {
-                    Text("OFFLINE EDITION", style = V4Type.control, color = palette.warning)
+                V4Slab(
+                    frame = V4Frame.WARNING,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+                ) {
+                    Text("OFFLINE EDITION", style = V4Type.control, color = v4StatusInk(V4Tone.WARNING))
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "This build has no network permission by design. Cloud providers are unavailable; local GGUF inference is the only execution path.",
@@ -492,7 +571,7 @@ fun V4CloudScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 Text(
                     if (busy) "HANDSHAKE IN FLIGHT…" else "${models.size} MODELS RETURNED",
                     style = V4Type.monoSm,
-                    color = if (models.isEmpty() && !busy) palette.warning else palette.onSurfaceVariant,
+                    color = if (models.isEmpty() && !busy) v4StatusInk(V4Tone.WARNING) else palette.onSurfaceVariant,
                 )
             }
             status?.takeIf { it != "TESTING…" }?.let {
@@ -516,7 +595,10 @@ fun V4CloudScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     }
                 }
             }
-            V4Slab(frame = V4Frame.FLAT) {
+            V4Slab(
+                frame = V4Frame.FLAT,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Route chat through cloud", style = V4Type.bodyMd, color = palette.onSurface)

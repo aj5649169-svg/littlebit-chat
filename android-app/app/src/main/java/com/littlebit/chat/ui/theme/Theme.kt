@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.littlebit.chat.data.SettingsStore
+import com.littlebit.chat.ui.v4.motion.LocalV4Motion
 import com.littlebit.chat.ui.v4.motion.V4MotionPolicy
 import com.littlebit.chat.ui.v4.motion.rememberV4MotionPolicy
 
@@ -186,7 +187,7 @@ fun monolithVoltPalette(amoled: Boolean = false): V4Palette = V4Palette(
 val LocalV4Palette = staticCompositionLocalOf { monolithVoltPalette() }
 
 /** Effective (not persisted) motion policy for this frame. */
-val LocalV4Motion = staticCompositionLocalOf { V4MotionPolicy() }
+
 
 /**
  * Legacy colour object, re-pointed at the v4 token values.
