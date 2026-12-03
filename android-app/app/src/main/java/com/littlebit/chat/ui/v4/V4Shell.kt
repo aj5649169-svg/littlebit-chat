@@ -153,13 +153,15 @@ fun V4App(vm: ChatViewModel) {
             cinematicEvent = V4CineEvent.MODEL_ACTIVATION
         }
     }
-    LaunchedEffect(vm.currentMessages.size, vm.streamActive) {
-        val last = vm.currentMessages.lastOrNull() ?: return@LaunchedEffect
-        val assistant = !last.role.equals("user", true) && !last.role.equals("human", true)
-        if (assistant && !vm.streamActive && !settings.v4FirstResponseSeen) {
+    // Only a generation that actually streamed and then stopped counts; loading
+    // history never fires it.
+    var wasStreaming by remember { mutableStateOf(false) }
+    LaunchedEffect(vm.streamActive) {
+        if (wasStreaming && !vm.streamActive && !settings.v4FirstResponseSeen) {
             settings.v4FirstResponseSeen = true
             cinematicEvent = V4CineEvent.FIRST_RESPONSE
         }
+        wasStreaming = vm.streamActive
     }
     LaunchedEffect(vm.dictating) {
         if (vm.dictating && !settings.v4FirstVoiceSeen) {
@@ -684,7 +686,7 @@ private fun ToolsHub(
             ToolsRow("PLUGINS", "Calculator, clock and import utilities", LbIcons.Bolt, onOpenPlugins)
             ToolsRow("CLOUD API", "Provider, endpoint and masked credential", LbIcons.Cloud, onOpenCloud)
             ToolsRow("DIAGNOSTICS", "Redacted trace, export and clear", LbIcons.Diagnostics, onOpenDiagnostics)
-            ToolsRow("ICON LIBRARY", "All 26 architectural vectors", LbIcons.Chat, onOpenIcons)
+            ToolsRow("ICON LIBRARY", "All ${LbIcons.catalogue.size} architectural vectors", LbIcons.Chat, onOpenIcons)
             Spacer(Modifier.height(24.dp))
         }
     }
