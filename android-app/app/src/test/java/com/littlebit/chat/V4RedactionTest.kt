@@ -1,5 +1,6 @@
 package com.littlebit.chat
 
+import com.littlebit.chat.ui.v4.hasResidualSecrets
 import com.littlebit.chat.ui.v4.redactSecrets
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,5 +46,27 @@ class V4RedactionTest {
     fun redactionIsIdempotent() {
         val once = redactSecrets("token=abcd1234secret")
         assertEquals(once, redactSecrets(once))
+    }
+
+    @Test
+    fun jsonCloudAndPrivateKeysAreMasked() {
+        val out = redactSecrets(
+            "{\"api_key\":\"json-secret-value\",\"x\":1} " +
+                "AKIAIOSFODNN7EXAMPLE AIzaSyD-abcdefghijklmnopqrstuvwxyz01234 " +
+                "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----",
+        )
+        assertFalse(out.contains("json-secret-value"))
+        assertFalse(out.contains("AKIAIOSFODNN7EXAMPLE"))
+        assertFalse(out.contains("AIzaSyD-abcdefghijklmnopqrstuvwxyz01234"))
+        assertFalse(out.contains("MIIEvQIBADANBg"))
+        assertTrue(out.contains("\"x\":1"))
+    }
+
+    @Test
+    fun residualGateAcceptsRedactedTraceAndRejectsRawHeader() {
+        val redacted = redactSecrets("X-API-Key: plainsecretvalue\nAuthorization: Bearer abcdef12345678")
+        assertFalse(hasResidualSecrets(redacted))
+        assertTrue(hasResidualSecrets("X-API-Key: plainsecretvalue"))
+        assertTrue(hasResidualSecrets("Bearer abcdef12345678"))
     }
 }

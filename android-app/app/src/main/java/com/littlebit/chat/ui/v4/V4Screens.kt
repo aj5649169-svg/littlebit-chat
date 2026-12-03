@@ -327,6 +327,46 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () ->
     fun refresh() {
         report = redactSecrets(vm.diagnosticsReport())
     }
+
+    /**
+     * Writes and shares the trace only after redaction and a residual-secret
+     * check both pass. A blocked export writes nothing.
+     */
+    fun export() {
+        val redacted = redactSecrets(vm.diagnosticsReport())
+        if (hasResidualSecrets(redacted)) {
+            exported = false
+            status = "EXPORT BLOCKED · RESIDUAL CREDENTIAL"
+            return
+        }
+        val file = File(context.cacheDir, "littlebit-diagnostics.txt")
+        val wrote = runCatching {
+            file.writeText(redacted)
+            true
+        }.getOrDefault(false)
+        exported = wrote
+        if (!wrote) {
+            status = "EXPORT FAILED · nothing written"
+            return
+        }
+        val shared = runCatching {
+            val uri = FileProvider.getUriForFile(context, context.packageName + ".exports", file)
+            context.startActivity(
+                Intent.createChooser(
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    },
+                    "Share diagnostics",
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            true
+        }.getOrDefault(false)
+        status = if (shared) "EXPORTED · CREDENTIALS REDACTED" else "WRITTEN · SHARE UNAVAILABLE"
+        if (shared) onExported()
+    }
+
     LaunchedEffect(Unit) { refresh() }
 
     Column(Modifier.fillMaxSize().background(palette.background).statusBarsPadding()) {
@@ -342,38 +382,7 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 V4Button(
                     "REDACT & EXPORT",
-                    onClick = {
-                        val file = File(context.cacheDir, "littlebit-diagnostics.txt")
-                        val wrote = runCatching {
-                            file.writeText(redactSecrets(vm.diagnosticsReport()))
-                            true
-                        }.getOrDefault(false)
-                        exported = wrote
-                        if (!wrote) {
-                            status = "EXPORT FAILED · nothing written"
-                        } else {
-                            val shared = runCatching {
-                                val uri = FileProvider.getUriForFile(
-                                    context,
-                                    context.packageName + ".exports",
-                                    file,
-                                )
-                                context.startActivity(
-                                    Intent.createChooser(
-                                        Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_STREAM, uri)
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        },
-                                        "Share diagnostics",
-                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                )
-                                true
-                            }.getOrDefault(false)
-                            status = if (shared) "EXPORTED · CREDENTIALS REDACTED" else "WRITTEN · SHARE UNAVAILABLE"
-                            if (shared) onExported()
-                        }
-                    },
+                    onClick = { export() },
                     compact = true,
                     modifier = Modifier.weight(1f),
                 )
