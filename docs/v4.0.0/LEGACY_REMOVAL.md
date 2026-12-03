@@ -17,17 +17,31 @@
 | File | Classification | Reason |
 | :--- | :--- | :--- |
 | `ui/ChatViewModel.kt`, `ui/ChatUiState.kt` | application state, not presentation | single owner of engine/operation state; the contract forbids rewriting it for animation |
-| `ui/components.kt`, `ui/LittleBitEmblem.kt`, `ui/LaunchSplashOverlay.kt`, `ui/MarkdownText.kt`, `ui/MarkdownParser.kt` | legacy visual, **unreachable** from the v4 shell | still compiled because v3 screens import them; deletion belongs to the phase-7 sweep once those screens are migrated |
-| `ui/ChatScreen.kt` (1992 lines) | legacy visual, **unreachable** | replaced by `ui/v4/V4ChatScreen.kt`; still compiled |
-| `ui/ModelHubScreen.kt`, `studio/ImageStudio.kt`, `ui/AssistantsScreen.kt`, `ui/PromptInspectorScreen.kt`, `ui/PluginsScreen.kt`, `ui/SettingsScreen.kt`, `ui/LorebooksScreen.kt` | legacy visual, **reachable** on their routes | functional coverage retained; their layouts are the largest remaining migration unit |
-| `ui/LorebooksScreen.kt` | legacy visual, **unreachable** | replaced by `ui/v4/V4LorebookScreen.kt`; route now points at the v4 codex |
+| `ui/components.kt`, `ui/LittleBitEmblem.kt`, `ui/LaunchSplashOverlay.kt`, `ui/MarkdownText.kt`, `ui/MarkdownParser.kt` | legacy visual, **unreachable** from the v4 shell | still compiled because `ui/SettingsScreen.kt` (the last v3 screen) imports some of them; deletion follows that migration. `MarkdownText`/`MarkdownParser` are also used by `V4ChatScreen` and stay as content renderers, not chrome |
+| `ui/SettingsScreen.kt` | legacy visual, **reachable** on Engine settings | the last un-migrated screen; functional coverage is intact, presentation is still v3 |
+| `ui/LorebooksScreen.kt` | legacy visual, **unreachable** | replaced by `ui/v4/V4LorebookScreen.kt`; no route or import remains, deletion in the next sweep with `components.kt` |
+
+## Deleted in this revision
+
+| File | Lines | Replaced by |
+| :--- | ---: | :--- |
+| `ui/ChatScreen.kt` | 1992 | `ui/v4/V4ChatScreen.kt` |
+| `ui/ModelHubScreen.kt` | 1090 | `ui/v4/V4ModelHubScreen.kt` |
+| `studio/ImageStudio.kt` | 880 | `ui/v4/V4StudioScreen.kt` |
+| `ui/AssistantsScreen.kt` | 677 | `ui/v4/V4AssistantsScreen.kt` |
+| `ui/PromptInspectorScreen.kt` | 468 | `ui/v4/V4InspectorScreen.kt` |
+| `ui/PluginsScreen.kt` | 187 | `ui/v4/V4PluginsScreen.kt` |
+
+Each was confirmed to have no route, import or top-level symbol reference outside
+its own file (scripted audit over every `.kt` import and declaration before the
+delete), so the removal is a source deletion rather than a behaviour change.
 
 ## Not yet removed (open)
 
-- v3 screens listed above still render with v4 tokens and v4 geometry, but their
+- `ui/SettingsScreen.kt` still renders with v4 tokens and v4 geometry, but its
   internal motion (pill crossfades, sheet springs) is not the approved catalogue.
+  It is the only reachable v3 presentation left.
 - `CrispMotion` remains as a compatibility façade; v4 code uses `V4Ease` only.
-- No legacy file has been deleted in this revision, so a review diff stays
-  readable. The removal is staged, not silently mixed: no v3 motion path is
-  reachable for Chat, Workspace, Lorebooks, Diagnostics, Cloud, Appearance or the
-  icon showcase.
+- The six screens above were deleted whole; no v3 motion path is reachable for
+  Chat, Model Hub, Image Studio, Characters, Prompt Inspector, Plugins,
+  Workspace, Lorebooks, Diagnostics, Cloud, Appearance or the icon showcase.
