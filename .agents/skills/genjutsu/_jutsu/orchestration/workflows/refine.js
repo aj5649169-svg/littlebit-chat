@@ -57,19 +57,21 @@ const CACHES = ['.astro', '.vercel', '.next', '.nuxt', '.output', '.svelte-kit',
 const TOOLING = ['.claude', '.agents', '.impeccable']
 const EXCLUDE = [...new Set(['node_modules', 'dist', '.git', '.bunshin', ...TOOLING, ...CACHES, ...(A.build.exclude || []), ...LINK])]
 
-function copyDir(prefix, key) {
-  return `${SCRATCH}/${prefix}-${key}`
-}
-
 function isolatedBuild(prefix, key, tail) {
-  const dir = copyDir(prefix, key)
   const links = LINK.map(l => l === 'node_modules'
     ? `mkdir -p "$D/node_modules" && find ${q(`${ROOT_DIR}/node_modules`)} -mindepth 1 -maxdepth 1 ! -name .astro ! -name .vite ! -name .cache -exec ln -s {} "$D/node_modules/" \\;`
     : `ln -s ${q(`${ROOT_DIR}/${l}`)} "$D"/${q(l)}`)
   return [
-    `D=${q(dir)}; rm -rf "$D"; mkdir -p "$D"`,
+    'set -e',
+    `PROJECT=$(realpath -e -- ${q(ROOT_DIR)})`,
+    `SCRATCH_REAL=$(realpath -m -- ${q(SCRATCH)})`,
+    'case "$SCRATCH_REAL/" in "$PROJECT/"*) echo "scratch overlaps the project" >&2; exit 1;; esac',
+    'mkdir -p -- "$SCRATCH_REAL"',
+    `D=$(mktemp -d -- "$SCRATCH_REAL/${prefix}-${key}.XXXXXXXX")`,
+    'printf "Build copy: %s\\n" "$D"',
     `rsync -a ${EXCLUDE.map(e => `--exclude ${q(`/${e}`)}`).join(' ')} ${q(`${ROOT_DIR}/`)} "$D/"`,
     ...links,
+    'set +e',
     `cd "$D" && ${A.build.cmd} > "$D/.bunshin-build.log" 2>&1; echo "build exit code: $?"; tail -${tail} "$D/.bunshin-build.log"`,
     A.build.check ? `cd "$D" && ${A.build.check} > "$D/.bunshin-check.log" 2>&1; echo "check exit code: $?"; tail -${tail} "$D/.bunshin-check.log"` : '',
   ].filter(Boolean).join('\n')
@@ -77,24 +79,24 @@ function isolatedBuild(prefix, key, tail) {
 
 // When the build names its static output, the harness and the owner's routes, a clone sees its
 // own page: it captures from its own copy, with its own headless browser, and opens the images.
-function selfCapture(prefix, key) {
+function selfCapture(key) {
   const routes = ((A.build.routes && A.build.routes[key]) || []).map(r => (String(r).startsWith('/') ? String(r) : `/${r}`))
   if (!A.build.static || !A.build.shoot || !routes.length) return ''
-  const dir = copyDir(prefix, key)
   const name = r => (r.replace(/\W+/g, '-').replace(/^-|-$/g, '') || 'home')
   const shots = routes.flatMap(r => [
-    { path: r, w: 390, h: 664, out: `${dir}/shots/${name(r)}-390x664.png` },
-    { path: r, w: 1440, h: 900, out: `${dir}/shots/${name(r)}-1440x900.png` },
+    { path: r, w: 390, h: 664, out: `shots/${name(r)}-390x664.png` },
+    { path: r, w: 1440, h: 900, out: `shots/${name(r)}-1440x900.png` },
   ])
   return `
 Then look at what you built, from your own copy, with your own headless browser (never the
-shared one): write this JSON to ${dir}/shots.json, run the harness, and open every image it lists
+shared one): go to the “Build copy” directory printed above, write this JSON to shots.json,
+run the harness there, and open every image it lists
 with your file-reading tool. Fix what you see before you return: overflow, a broken first screen,
 a console error, a file of your build reported missing. Two missing entries are expected and are
 not yours: an analytics script the host injects at deploy time (such as /_vercel/insights/...),
 and /favicon.ico when the site ships another icon.
 ${JSON.stringify(shots)}
-node ${q(A.build.shoot)} --root ${q(`${dir}/${A.build.static}`)} --shots ${q(`${dir}/shots.json`)}
+node ${q(A.build.shoot)} --root ${q(A.build.static)} --shots shots.json
 `
 }
 // --- end of the isolated build block ---
@@ -128,7 +130,7 @@ Never start a server, never drive the shared browser, never run the package mana
 an isolated copy, exactly, and fix until every exit code it prints is 0. An error from a file
 you do not own is not yours: retry once later.
 ${isolatedBuild('fix', o.key, 20)}
-${selfCapture('fix', o.key)}`
+${selfCapture(o.key)}`
 }
 
 const shared = A.shared ? A.owners.find(o => o.key === A.shared) : null
@@ -140,7 +142,11 @@ let sharedNotes = ''
 if (shared) {
   const r = await agent(prompt(shared, ''), { label: `fix:${shared.key}`, phase: 'Shared', schema: RESULT }).catch(() => null)
   results.push(r ? { owner: shared.key, ...r } : { owner: shared.key, failed: true })
-  sharedNotes = r ? `${r.notes}\nFiles: ${(r.files_changed || []).join(', ')}` : '(the shared clone failed: do not rely on any new shared contract)'
+  if (r?.build_ok !== true) {
+    log('Shared fixes did not pass their build. Inspect the live changes before retrying dependent fixes.')
+    return results
+  }
+  sharedNotes = `${r.notes}\nFiles: ${r.files_changed.join(', ')}`
 } else {
   log('no shared owner in this plan')
 }

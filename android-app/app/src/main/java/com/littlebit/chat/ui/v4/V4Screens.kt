@@ -387,6 +387,8 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () ->
         if (residual) {
             exported = false
             status = "TRACE HIDDEN · RESIDUAL CREDENTIAL"
+        } else if (status == "TRACE HIDDEN · RESIDUAL CREDENTIAL") {
+            status = null
         }
     }
 

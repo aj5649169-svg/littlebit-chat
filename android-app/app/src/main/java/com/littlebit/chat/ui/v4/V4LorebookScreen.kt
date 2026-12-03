@@ -103,6 +103,7 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
     var editorBook by remember { mutableStateOf<Lorebook?>(null) }
     var loreSaveError by remember { mutableStateOf<String?>(null) }
     var loreImportNotice by remember { mutableStateOf<String?>(null) }
+    var loreImportCanRetry by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val haptics = rememberV4Haptics()
     // A149/A150: optional cover parallax. The policy gate is checked inside, so
@@ -120,6 +121,7 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
         if (uri != null) {
             scope.launch {
                 loreImportNotice = null
+                loreImportCanRetry = false
                 when (val document = readLorebookDocument(context, uri)) {
                     is LorebookDocument.Loaded -> {
                         val failure = vm.importLorebookAsync(document.bytes, document.name)
@@ -127,11 +129,17 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     }
                     LorebookDocument.TooLarge ->
                         loreImportNotice = "IMPORT FAILED · FILE LARGER THAN 8 MB"
-                    LorebookDocument.Unreadable ->
+                    LorebookDocument.Unreadable -> {
                         loreImportNotice = "IMPORT FAILED · FILE COULD NOT BE READ"
+                        loreImportCanRetry = true
+                    }
                 }
             }
         }
+    }
+
+    val pickLorebook = {
+        loreImport.launch(arrayOf("application/json", "text/json", "text/plain", "*/*"))
     }
 
     val openBook = books.firstOrNull { it.id == openBookId }
@@ -222,6 +230,9 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     color = palette.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
+                if (loreImportCanRetry) {
+                    V4Chip("RETRY", selected = false, onClick = pickLorebook)
+                }
                 V4Chip("DISMISS", selected = false, onClick = { loreImportNotice = null })
             }
             V4Divider()
@@ -233,7 +244,7 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 body = "Import a SillyTavern world-info JSON to add a volume.",
                 modifier = Modifier.weight(1f),
                 actionLabel = "IMPORT",
-                onAction = { loreImport.launch(arrayOf("application/json", "text/json", "text/plain", "*/*")) },
+                onAction = pickLorebook,
             )
             return@Column
         }

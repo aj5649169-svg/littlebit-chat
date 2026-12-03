@@ -50,14 +50,19 @@ class V4RedactionTest {
 
     @Test
     fun jsonCloudAndPrivateKeysAreMasked() {
+        val googleKey = "AIza" + "abcde01234".repeat(3) + "_-XYZ"
+        val awsKey = "AKIA" + "IOSFODNN7EXAMPLE"
         val out = redactSecrets(
             "{\"api_key\":\"json-secret-value\",\"x\":1} " +
-                "AKIAIOSFODNN7EXAMPLE AIzaSyD-abcdefghijklmnopqrstuvwxyz01234 " +
+                "$awsKey $googleKey " +
                 "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----",
         )
         assertFalse(out.contains("json-secret-value"))
-        assertFalse(out.contains("AKIAIOSFODNN7EXAMPLE"))
-        assertFalse(out.contains("AIzaSyD-abcdefghijklmnopqrstuvwxyz01234"))
+        assertFalse(out.contains(awsKey))
+        assertTrue(hasResidualSecrets(googleKey))
+        assertTrue(hasResidualSecrets(awsKey))
+        assertFalse(hasResidualSecrets(out))
+        assertFalse(out.contains(googleKey))
         assertFalse(out.contains("MIIEvQIBADANBg"))
         assertTrue(out.contains("\"x\":1"))
     }
@@ -77,5 +82,29 @@ class V4RedactionTest {
         assertFalse(redacted.contains("another-secret"))
         assertFalse(hasResidualSecrets(redacted))
         assertTrue(hasResidualSecrets("""api_key: "plain-secret-value""""))
+    }
+
+    @Test
+    fun quotedCredentialsWithEscapesAndSingleQuotesAreMaskedInFull() {
+        val input = """{"authToken":"first\"second","detail":"retained"} password='two words'"""
+        assertTrue(hasResidualSecrets(input))
+        val redacted = redactSecrets(input)
+        assertEquals("""{"authToken":"••••••••","detail":"retained"} password='••••••••'""", redacted)
+        assertFalse(hasResidualSecrets(redacted))
+        assertEquals(redacted, redactSecrets(redacted))
+    }
+
+    @Test
+    fun incompleteQuotedCredentialIsMaskedThroughEndOfTrace() {
+        val input = "password=\"unfinished\nsecret\\"
+        assertTrue(hasResidualSecrets(input))
+        val redacted = redactSecrets(input)
+        assertEquals("password=\"••••••••\"", redacted)
+        assertFalse(hasResidualSecrets(redacted))
+    }
+
+    @Test
+    fun credentialWithMaskPrefixIsStillResidual() {
+        assertTrue(hasResidualSecrets("token=••••••••suffix"))
     }
 }

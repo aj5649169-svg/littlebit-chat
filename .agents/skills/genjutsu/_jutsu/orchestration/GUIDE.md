@@ -133,7 +133,12 @@ halfway through writing, and every clone chases errors that are not its own.
 Each clone builds in a copy of its own, outside the project:
 
 ```bash
-D='<scratch>/build-<owner>'; rm -rf "$D"; mkdir -p "$D"
+PROJECT=$(realpath -e -- '<root>') || exit 1
+SCRATCH=$(realpath -m -- '<scratch>') || exit 1
+case "$SCRATCH/" in "$PROJECT/"*) exit 1;; esac
+mkdir -p -- "$SCRATCH" || exit 1
+D=$(mktemp -d -- "$SCRATCH/build-<owner>.XXXXXXXX") || exit 1
+printf 'Build copy: %s\n' "$D"
 rsync -a --exclude '/node_modules' --exclude '/dist' --exclude '/.git' --exclude '/.bunshin' \
   --exclude '/.claude' --exclude '/.agents' --exclude '/.impeccable' \
   --exclude '/.astro' --exclude '/.vercel' --exclude '/.next' --exclude '/.svelte-kit' '<root>/' "$D/"
@@ -142,7 +147,10 @@ mkdir -p "$D/node_modules" && find '<root>/node_modules' -mindepth 1 -maxdepth 1
 cd "$D" && ./node_modules/.bin/<framework> build > "$D/.bunshin-build.log" 2>&1; echo "build exit code: $?"; tail -30 "$D/.bunshin-build.log"
 ```
 
-`build.js` and `refine.js` generate exactly this, with every path quoted.
+Each attempt creates a fresh build copy and prints its location for captures.
+`refine.js` stops before launching dependent fixes when the shared owner's build fails.
+File ownership in the prompts relies on the agent host's permissions. Use a host with
+per-agent write isolation when file ownership must be enforced by the filesystem.
 
 - **The framework's own binary, never the package manager.** In a copy linked to the project's
   `node_modules`, `pnpm build` decides the install is foreign and reinstalls through the links

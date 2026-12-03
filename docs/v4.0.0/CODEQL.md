@@ -1,59 +1,40 @@
-# CodeQL: advanced setup with manual Kotlin build
+# CodeQL advanced setup
 
-## Why
+The repository has one workflow at `.github/workflows/codeql.yml`. It runs on
+pushes to `main`, pull requests targeting `main`, a weekly schedule and manual
+dispatch. Each job uploads its own SARIF category and waits for GitHub to process it.
 
-CodeQL default setup used autobuild for `java-kotlin`. Autobuild runs a Gradle
-build without the Android SDK/NDK, so the Android application module failed with:
+| Language | Mode | Extraction |
+| --- | --- | --- |
+| Java/Kotlin | Manual | Kotlin and Java compile tasks for Offline and Standard |
+| C/C++ | Manual | Native compilation through the Android Offline APK task, including both native libraries |
+| Python | None | Repository source extraction |
+| GitHub Actions | None | Repository workflow and action extraction |
 
-```
-NDK not configured. Download it with SDK manager.
-```
+The compiled jobs use JDK 17, Gradle 8.10, Android API 35, NDK 28.2.13676358,
+CMake 3.22.1 and the checksum-verified Vulkan SDK from the APK build. They use
+the existing inference-engine pins and patches. Compiled extraction forces Gradle
+tasks to run without its build cache. All four jobs use the security-and-quality
+queries without path or query exclusions.
 
-Job `141833248615` on `03bdfa7d` failed with that error. GitHub's follow-up
-"Adjust Configuration" job then removed `java-kotlin` from the configuration, so
-the remaining green CodeQL checks covered only C/C++, Python and Actions — not
-the language the app is written in.
+## Historical failures
 
-## What is in place
+- Default setup on `03bdfa7d` could not configure the Android NDK and GitHub
+  removed Java/Kotlin from that configuration.
+- PR #38 run #2 failed Android setup in both compiled jobs because the setup
+  action requested the obsolete `tools` package. Python and Actions reached
+  SARIF upload, where GitHub rejected advanced analyses while default setup was active.
+- Main run #3 on `cecd6e8` processed SARIF for Actions, C/C++ and Python.
+  Java/Kotlin autobuild selected the repository-root Gradle project, where
+  the `clean` task was unavailable. The Android project is in `android-app`.
 
-`.github/workflows/codeql.yml` — advanced setup, one matrix job per language:
+## Repository settings
 
-| language | build mode | build |
-|---|---|---|
-| `java-kotlin` | manual | `:app:compileOfflineDebugKotlin :app:compileStandardDebugKotlin` |
-| `c-cpp` | manual | `:app:assembleOfflineDebug -x lint` |
-| `python` | none | — |
-| `actions` | none | — |
+In **Settings → Code security and analysis → Code scanning**, use advanced
+setup for this repository. If CodeQL default setup is enabled, switch to
+advanced setup so GitHub accepts SARIF from all four jobs.
 
-The compiled-language jobs reuse the pinned toolchain from
-`build-android-apk.yml`: NDK `28.2.13676358`, platform `android-35`,
-build-tools `35.0.0`, CMake `3.22.1`, JDK 17, Gradle `8.10` with the same
-distribution checksum, Vulkan SDK `1.4.363.0` with checksum verification, the
-`llama.cpp`/`MNN` submodule pins and `scripts/apply-patches.sh`. Both editions
-are compiled, so Kotlin extraction is not limited to one flavour.
-
-No `paths-ignore`, no query filters: findings are not suppressed and Kotlin is
-not excluded. `queries: security-and-quality` is broader than the default
-`security-extended` pack.
-
-## Administrator action (required once)
-
-Default setup and advanced setup cannot both be active. A repository
-administrator must switch the repository over:
-
-1. Repository → **Settings** → **Security** → **Code security and analysis**.
-2. **Code scanning** → **CodeQL analysis** → **Default setup** → **Disable**
-   (or use **Switch to advanced**, which disables default setup).
-3. Confirm the new `CodeQL` workflow appears under **Actions** and that the
-   first run uploads four SARIF results (`/language:java-kotlin`, `c-cpp`,
-   `python`, `actions`) visible in **Security → Code scanning**.
-
-Without step 2 the workflow's analysis step is rejected because default setup
-owns the code-scanning configuration.
-
-## Verification
-
-Success is only claimed when the workflow run on the pushed head shows, for the
-`java-kotlin` job: "Build Kotlin for both editions" succeeded, "Perform CodeQL
-analysis" succeeded, and the Security tab lists extracted Kotlin results for
-`/language:java-kotlin`.
+Keep secret scanning and push protection enabled. Enable the dependency graph,
+Dependabot alerts and Dependabot security updates, then review the alerts on the
+default branch. Use a resolved Gradle dependency snapshot from authorized CI if
+the dependency graph does not cover transitive dependencies.

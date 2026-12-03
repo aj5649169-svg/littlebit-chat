@@ -51,11 +51,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -74,6 +77,7 @@ import com.littlebit.chat.ui.v4.motion.v4StaggerEnter
 import com.littlebit.chat.engine.ThermalGuard
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 
 /**
  * The v4 main chat workspace.
@@ -110,11 +114,14 @@ fun V4ChatScreen(
     val clipboard = LocalClipboardManager.current
     val motion = LocalV4Motion.current
     val state by vm.uiState.collectAsState()
-    val listState = rememberLazyListState()
+    val sessionId = state.activeSessionId
+    val listState = key(sessionId) { rememberLazyListState() }
+    var positionedAtLatest by rememberSaveable(sessionId) { mutableStateOf(false) }
+    val hasOlderMessages = vm.hasOlderMessages
     val scope = rememberCoroutineScope()
     // A53: the title stays, the subtitle goes once the transcript is scrolled, so
     // the reading column regains that line instead of pinning stale context.
-    val listScrolled by remember {
+    val listScrolled by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
     }
     var editingIndex by remember { mutableStateOf<Int?>(null) }
@@ -164,22 +171,22 @@ fun V4ChatScreen(
         }
     }
 
-    // Scrolling follows the motion policy: a reduced-motion session jumps to the
-    // tail instead of animating a long list under the compositor.
-    LaunchedEffect(state.messages.size, state.stream.length, state.busy) {
-        if (state.messages.isNotEmpty() || state.stream.isNotEmpty()) {
-            val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            val total = listState.layoutInfo.totalItemsCount
-            if (total == 0 || last >= total - 2) {
-                val target = (total - 1).coerceAtLeast(0)
+    // Start at the newest message once the list exists, then follow updates
+    // only while the reader remains near the tail.
+    LaunchedEffect(sessionId, state.messages.size, state.stream.length, state.busy) {
+        if (!positionedAtLatest && state.messages.isNotEmpty()) {
+            snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
+            val newestMessage = state.messages.lastIndex + if (hasOlderMessages) 1 else 0
+            listState.scrollToItem(newestMessage)
+            positionedAtLatest = true
+        } else if (positionedAtLatest) {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: return@LaunchedEffect
+            if (lastVisible >= layout.totalItemsCount - 2) {
+                val target = layout.totalItemsCount - 1
                 if (motion.reduced) listState.scrollToItem(target) else listState.animateScrollToItem(target)
             }
         }
-    }
-
-    LaunchedEffect(state.activeSessionId) {
-        val last = state.messages.lastIndex
-        if (last >= 0) listState.scrollToItem(last)
     }
 
     Column(Modifier.fillMaxSize().background(palette.background)) {
@@ -254,7 +261,7 @@ fun V4ChatScreen(
                         bottom = 16.dp,
                     ),
                 ) {
-                    if (vm.hasOlderMessages) {
+                    if (hasOlderMessages) {
                         item(key = "older") {
                             V4Button(
                                 "LOAD EARLIER",
@@ -403,7 +410,7 @@ fun V4ChatScreen(
             // A27: the jump-to-latest control is an overlay above the list, never a
             // LazyListScope child. Reading it through derivedStateOf means a scroll
             // re-evaluates one boolean instead of recomposing the conversation.
-            val atTail by remember {
+            val atTail by remember(listState) {
                 derivedStateOf {
                     val info = listState.layoutInfo
                     if (info.totalItemsCount == 0) {

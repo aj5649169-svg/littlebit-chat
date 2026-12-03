@@ -153,10 +153,44 @@ jobs:
             :app:testStandardDebugUnitTest \
             :app:compileOfflineDebugKotlin \
             :app:compileStandardDebugKotlin \
-            :app:assembleOfflineDebug 2>&1 | tee "$RUNNER_TEMP/gradle.log"
+            :app:assembleOfflineDebug \
+            :app:assembleStandardDebug 2>&1 | tee "$RUNNER_TEMP/gradle.log"
 
-      - name: Verify JNI exports match Kotlin declarations
-        run: python3 scripts/verify-jni-exports.py
+      - name: Verify permissions and JNI exports in both APKs
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
+        run: |
+          set -euo pipefail
+          build_type=debug
+          if [[ "$FULL_BUILD" == "true" ]]; then
+            build_type=release
+          fi
+          nm="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          aapt="$ANDROID_HOME/build-tools/35.0.0/aapt2"
+          for edition in offline standard; do
+            apk="android-app/app/build/outputs/apk/$edition/$build_type/app-$edition-$build_type.apk"
+            echo "::group::Verifying $edition $build_type APK"
+            unzip -t "$apk" >/dev/null
+            permissions="$RUNNER_TEMP/$edition-permissions.txt"
+            "$aapt" dump permissions "$apk" > "$permissions"
+            if [[ "$edition" == "offline" ]]; then
+              if grep -Eq "android\.permission\.(INTERNET|ACCESS_NETWORK_STATE)" "$permissions"; then
+                echo "::error::offline APK must not request INTERNET or ACCESS_NETWORK_STATE"
+                exit 1
+              fi
+            else
+              grep -Fq "android.permission.INTERNET" "$permissions"
+            fi
+            symbols="$RUNNER_TEMP/$edition-jni-symbols.txt"
+            : > "$symbols"
+            for engine in llama sd; do
+              library="$RUNNER_TEMP/$edition-lib${engine}_jni.so"
+              unzip -p "$apk" "lib/arm64-v8a/lib${engine}_jni.so" > "$library"
+              "$nm" -D --defined-only "$library" >> "$symbols"
+            done
+            python3 scripts/verify-jni-exports.py --symbols "$symbols"
+            echo "::endgroup::"
+          done
 
       - name: Show ccache statistics
         if: always()
@@ -301,7 +335,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: app-debug-apk
-          path: android-app/app/build/outputs/apk/offline/debug/app-offline-debug.apk
+          path: |
+            android-app/app/build/outputs/apk/offline/debug/app-offline-debug.apk
+            android-app/app/build/outputs/apk/standard/debug/app-standard-debug.apk
           if-no-files-found: error
 
   publish:

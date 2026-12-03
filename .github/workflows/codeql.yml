@@ -1,17 +1,7 @@
-name: CodeQL
+name: CodeQL Advanced
 
-# Advanced setup, manual Java/Kotlin build mode.
-#
-# Default setup could not analyse the application module: its autobuild runs a
-# Gradle build with no Android SDK/NDK, which fails with "NDK not configured",
-# and GitHub then drops java-kotlin from the configuration. This workflow builds
-# the app with the same pinned toolchain the Android CI workflows use, so the
-# Kotlin sources of both flavours are extracted, and keeps C/C++, Python and
-# Actions analysis in the same configuration.
-#
-# Requires repository Settings -> Code security and analysis -> Code scanning ->
-# CodeQL analysis: "Default setup" must be disabled and advanced setup used
-# (this workflow). See docs/v4.0.0/CODEQL.md.
+# One advanced workflow for main and pull requests targeting main.
+# The repository must use advanced CodeQL setup for SARIF processing.
 
 on:
   push:
@@ -29,7 +19,7 @@ permissions:
   security-events: write
 
 concurrency:
-  group: codeql-${{ github.workflow }}-${{ github.ref }}
+  group: codeql-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -59,7 +49,7 @@ jobs:
       VULKAN_SDK_SHA256: "197962f5cbf80baf2775a03336a01cee7c8745686c65aaa70d3f751ade4d7e43"
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           submodules: false
@@ -82,6 +72,8 @@ jobs:
       - name: Set up Android SDK
         if: matrix.build-mode == 'manual'
         uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: ''
 
       - name: Cache Android NDK ${{ env.NDK_VERSION }}
         if: matrix.build-mode == 'manual'
@@ -93,7 +85,6 @@ jobs:
       - name: Install SDK components (platform, build-tools, NDK, CMake)
         if: matrix.build-mode == 'manual'
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
           sdkmanager --install \
             "platforms;android-35" \
             "build-tools;35.0.0" \
@@ -103,6 +94,8 @@ jobs:
       - name: Install modern host Vulkan SDK (glslc + SPIRV-Headers)
         if: matrix.build-mode == 'manual'
         run: |
+          sudo apt-get update
+          sudo apt-get install -y xz-utils build-essential spirv-headers
           mkdir -p "$RUNNER_TEMP/vulkan-sdk"
           curl -fL "https://sdk.lunarg.com/sdk/download/${VULKAN_SDK_VERSION}/linux/vulkan_sdk.tar.xz" \
             -o "$RUNNER_TEMP/vulkan-sdk/vulkan_sdk.tar.xz"
@@ -125,10 +118,11 @@ jobs:
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
           validate-wrappers: false
+          cache-disabled: true
 
       # ------------------------------------------------------------- CodeQL init
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -146,9 +140,12 @@ jobs:
           set -o pipefail
           gradle wrapper --gradle-version "${GRADLE_VERSION}" --distribution-type bin \
             --gradle-distribution-sha256-sum "$GRADLE_SHA256"
-          ./gradlew --no-daemon --stacktrace \
+          ./gradlew --no-daemon --no-build-cache --rerun-tasks --stacktrace \
+            -Pkotlin.compiler.execution.strategy=in-process \
             :app:compileOfflineDebugKotlin \
-            :app:compileStandardDebugKotlin
+            :app:compileStandardDebugKotlin \
+            :app:compileOfflineDebugJavaWithJavac \
+            :app:compileStandardDebugJavaWithJavac
 
       - name: Build native sources
         if: matrix.language == 'c-cpp'
@@ -159,10 +156,11 @@ jobs:
           set -o pipefail
           gradle wrapper --gradle-version "${GRADLE_VERSION}" --distribution-type bin \
             --gradle-distribution-sha256-sum "$GRADLE_SHA256"
-          ./gradlew --no-daemon --stacktrace :app:assembleOfflineDebug -x lint
+          ./gradlew --no-daemon --no-build-cache --rerun-tasks --stacktrace :app:assembleOfflineDebug
 
       # ------------------------------------------------------------------ upload
       - name: Perform CodeQL analysis
-        uses: github/codeql-action/analyze@v3
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
+          wait-for-processing: true
           category: "/language:${{ matrix.language }}"

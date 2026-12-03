@@ -128,18 +128,15 @@ export async function shoot({ root, shots, origin = 'http://site.test', chrome }
   const base = resolve(root)
   if (!existsSync(base)) throw new Error(`no build folder at ${base}`)
 
+  if (typeof process.getuid === 'function' && process.getuid() === 0) {
+    throw new Error('run the capture as a non-root user with Chrome sandboxing enabled')
+  }
   const profile = mkdtempSync(join(tmpdir(), 'bunshin-shoot-'))
   const flags = [
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
     '--no-default-browser-check', '--hide-scrollbars', '--disable-gpu', '--disable-extensions',
   ]
-  // In a container, /dev/shm is small, and Chrome refuses to run as root with its sandbox.
   if (process.platform === 'linux') flags.push('--disable-dev-shm-usage')
-  // A CI runner (Ubuntu 24.04 restricts the user namespaces the sandbox needs) serves only the
-  // local fixture here, so the sandbox is dropped there too.
-  // Only an actual root user needs the sandbox off: Chrome refuses to start as
-  // uid 0. A non-root CI runner keeps the sandbox instead of silently losing it.
-  if (typeof process.getuid === 'function' && process.getuid() === 0) flags.push('--no-sandbox')
   flags.push('about:blank')
   const browser = spawn(bin, flags, { stdio: ['ignore', 'ignore', 'pipe'] })
 
