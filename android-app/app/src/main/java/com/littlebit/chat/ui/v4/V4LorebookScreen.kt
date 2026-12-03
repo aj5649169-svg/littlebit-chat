@@ -1,5 +1,7 @@
 package com.littlebit.chat.ui.v4
 
+import android.content.Context
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
@@ -61,7 +63,11 @@ import com.littlebit.chat.ui.theme.V4Type
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
 import com.littlebit.chat.ui.v4.motion.V4Ease
 import com.littlebit.chat.ui.v4.motion.rememberV4Haptics
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Immersive architectural codex.
@@ -89,6 +95,7 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
     var editorTarget by remember { mutableStateOf<LoreEntry?>(null) }
     var editorBook by remember { mutableStateOf<Lorebook?>(null) }
     var loreSaveError by remember { mutableStateOf<String?>(null) }
+    var loreImportNotice by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val haptics = rememberV4Haptics()
     // A149/A150: optional cover parallax. The policy gate is checked inside, so
@@ -96,24 +103,22 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
     val tilt = rememberV4SensorTilt(motion.allowSensorMotion)
     val coverOpen = remember { Animatable(0f) }
     val flap = remember { Animatable(0f) }
+    // The picker callback only starts the work: the stream is copied on an IO
+    // dispatcher with a hard size cap and cooperative cancellation, so a huge or
+    // hostile document can neither block the frame nor exhaust the heap.
     val loreImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val buffer = ByteArray(32 * 1024)
-                    val output = java.io.ByteArrayOutputStream()
-                    var remaining = 8 * 1024 * 1024
-                    while (remaining > 0) {
-                        val read = stream.read(buffer, 0, minOf(buffer.size, remaining))
-                        if (read < 0) break
-                        if (read == 0) continue
-                        output.write(buffer, 0, read)
-                        remaining -= read
+                loreImportNotice = null
+                when (val document = readLorebookDocument(context, uri)) {
+                    is LorebookDocument.Loaded -> {
+                        val failure = vm.importLorebookAsync(document.bytes, document.name)
+                        loreImportNotice = failure ?: "IMPORTED · ${document.name}"
                     }
-                    output.toByteArray()
-                }
-                if (bytes != null && bytes.isNotEmpty()) {
-                    vm.importLorebook(bytes, uri.lastPathSegment?.substringAfterLast('/') ?: "Lorebook.json")
+                    LorebookDocument.TooLarge ->
+                        loreImportNotice = "IMPORT FAILED · FILE LARGER THAN 8 MB"
+                    LorebookDocument.Unreadable ->
+                        loreImportNotice = "IMPORT FAILED · FILE COULD NOT BE READ"
                 }
             }
         }
@@ -187,6 +192,22 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 )
             },
         )
+
+        loreImportNotice?.let { notice ->
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    notice,
+                    style = V4Type.monoSm,
+                    color = palette.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                V4Chip("DISMISS", selected = false, onClick = { loreImportNotice = null })
+            }
+            V4Divider()
+        }
 
         if (books.isEmpty()) {
             V4EmptyState(
@@ -760,3 +781,50 @@ private fun LoreEntryEditor(
         }
     }
 }
+
+/** Upper bound for an imported world-info document. */
+private const val MAX_LOREBOOK_DOCUMENT_BYTES = 8 * 1024 * 1024
+
+/** Outcome of reading a picked document; no exception escapes to the caller. */
+private sealed interface LorebookDocument {
+    data class Loaded(val bytes: ByteArray, val name: String) : LorebookDocument
+    data object TooLarge : LorebookDocument
+    data object Unreadable : LorebookDocument
+}
+
+/**
+ * Copies a picked document into memory away from the main thread.
+ *
+ * The copy is chunked (64 KiB) and capped, so an oversized selection is rejected
+ * as soon as the cap is crossed instead of being buffered whole. Cancellation is
+ * propagated: closing the screen stops the read rather than finishing it in the
+ * background.
+ */
+private suspend fun readLorebookDocument(context: Context, uri: Uri): LorebookDocument =
+    withContext(Dispatchers.IO) {
+        val name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "Lorebook.json"
+        try {
+            val stream = context.contentResolver.openInputStream(uri)
+                ?: return@withContext LorebookDocument.Unreadable
+            stream.use { input ->
+                val output = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(64 * 1024)
+                var total = 0
+                while (true) {
+                    ensureActive()
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > MAX_LOREBOOK_DOCUMENT_BYTES) return@withContext LorebookDocument.TooLarge
+                    output.write(buffer, 0, read)
+                }
+                if (total == 0) LorebookDocument.Unreadable
+                else LorebookDocument.Loaded(output.toByteArray(), name)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            LorebookDocument.Unreadable
+        }
+    }

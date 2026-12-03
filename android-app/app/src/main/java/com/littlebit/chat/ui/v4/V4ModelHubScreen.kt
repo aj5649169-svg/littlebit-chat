@@ -690,7 +690,9 @@ private fun CatalogModelRow(
                 variant = if (entry.downloadable) V4ButtonVariant.PRIMARY else V4ButtonVariant.OUTLINE,
                 compact = true,
                 icon = if (entry.downloadable) LbIcons.Download else null,
-                enabled = entry.downloadable && !transferActive,
+                // A duplicate download is blocked while a transfer is live, but a
+                // conversion-only entry keeps its guide action available.
+                enabled = if (entry.downloadable) !transferActive else true,
             )
             if (BuildConfig.WEB_SEARCH && entry.downloadable) {
                 V4Button("OPEN LINK", { onOpenLink(entry.url) }, variant = V4ButtonVariant.GHOST, compact = true)

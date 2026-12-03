@@ -1,11 +1,16 @@
 package com.littlebit.chat.ui.v4
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.graphicsLayer
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
+import com.littlebit.chat.ui.v4.motion.V4Ease
 import com.littlebit.chat.ui.v4.motion.v4RuleDraw
 import kotlinx.coroutines.launch
 
@@ -106,6 +111,7 @@ fun V4ChatScreen(
     val palette = LocalV4Palette.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val motion = LocalV4Motion.current
     val state by vm.uiState.collectAsState()
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -146,12 +152,15 @@ fun V4ChatScreen(
         }
     }
 
+    // Scrolling follows the motion policy: a reduced-motion session jumps to the
+    // tail instead of animating a long list under the compositor.
     LaunchedEffect(state.messages.size, state.stream.length, state.busy) {
         if (state.messages.isNotEmpty() || state.stream.isNotEmpty()) {
             val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             val total = listState.layoutInfo.totalItemsCount
             if (total == 0 || last >= total - 2) {
-                listState.animateScrollToItem((total - 1).coerceAtLeast(0))
+                val target = (total - 1).coerceAtLeast(0)
+                if (motion.reduced) listState.scrollToItem(target) else listState.animateScrollToItem(target)
             }
         }
     }
@@ -316,29 +325,53 @@ fun V4ChatScreen(
                         }
                     }
 
-                    val canJumpToBottom =
-                        listState.firstVisibleItemIndex < (listState.layoutInfo.totalItemsCount - 2).coerceAtLeast(0)
-                    AnimatedVisibility(
-                        visible = canJumpToBottom,
-                        enter = slideInVertically { it / 2 } + fadeIn(),
-                        exit = slideOutVertically { it / 2 } + fadeOut(),
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 12.dp),
-                    ) {
-                        V4IconButton(
-                            LbIcons.ChevronRight,
-                            "Scroll to latest message",
-                            onClick = {
-                                val last = listState.layoutInfo.totalItemsCount - 1
-                                if (last >= 0) {
-                                    scope.launch {
-                                        listState.animateScrollToItem(last)
-                                    }
-                                }
-                            },
-                            iconSize = 16.dp,
-                        )
+                }
+            }
+
+            // A27: the jump-to-latest control is an overlay above the list, never a
+            // LazyListScope child. Reading it through derivedStateOf means a scroll
+            // re-evaluates one boolean instead of recomposing the conversation.
+            val atTail by remember {
+                derivedStateOf {
+                    val info = listState.layoutInfo
+                    if (info.totalItemsCount == 0) {
+                        true
+                    } else {
+                        val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                        lastVisible >= info.totalItemsCount - 1
                     }
                 }
+            }
+            AnimatedVisibility(
+                visible = !atTail,
+                enter = if (motion.reduced) {
+                    EnterTransition.None
+                } else {
+                    fadeIn(tween(motion.duration(140), easing = V4Ease.Struct)) +
+                        slideInVertically(tween(motion.duration(180), easing = V4Ease.Arch)) { it / 3 }
+                },
+                exit = if (motion.reduced) {
+                    ExitTransition.None
+                } else {
+                    fadeOut(tween(motion.duration(120))) +
+                        slideOutVertically(tween(motion.duration(140))) { it / 3 }
+                },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 12.dp),
+            ) {
+                V4IconButton(
+                    LbIcons.ChevronRight,
+                    "Scroll to latest message",
+                    onClick = {
+                        val last = listState.layoutInfo.totalItemsCount - 1
+                        if (last >= 0) {
+                            scope.launch {
+                                if (motion.reduced) listState.scrollToItem(last)
+                                else listState.animateScrollToItem(last)
+                            }
+                        }
+                    },
+                    iconSize = 16.dp,
+                )
             }
         }
 
@@ -460,20 +493,16 @@ private fun AssistantTurn(
     var copied by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var listening by remember { mutableStateOf(false) }
-    val ruleProgress = remember { androidx.compose.animation.core.Animatable(if (LocalV4Motion.current.reduced) 1f else 0f) }
+    // A35: the policy is captured during composition. A CompositionLocal may not
+    // be read from a remember factory or from the LaunchedEffect coroutine.
+    val motion = LocalV4Motion.current
+    val ruleProgress = remember(motion.reduced) { Animatable(if (motion.reduced) 1f else 0f) }
 
-    LaunchedEffect(isLast, LocalV4Motion.current.reduced) {
-        val motion = LocalV4Motion.current
+    LaunchedEffect(isLast, motion.reduced) {
         if (motion.reduced) {
             ruleProgress.snapTo(1f)
         } else {
-            ruleProgress.animateTo(
-                1f,
-                androidx.compose.animation.core.tween(
-                    motion.duration(200),
-                    easing = com.littlebit.chat.ui.v4.motion.V4Ease.Struct,
-                ),
-            )
+            ruleProgress.animateTo(1f, tween(motion.duration(200), easing = V4Ease.Struct))
         }
     }
 
@@ -755,10 +784,7 @@ private fun Composer(
                 Box(
                     Modifier
                         .weight(1f)
-                        .then(
-                            if (LocalV4Motion.current.reduced) Modifier
-                            else Modifier.animateContentSize()
-                        ),
+                        .then(if (motion.reduced) Modifier else Modifier.animateContentSize()),
                 ) {
                     V4Field(
                         value = state.input,

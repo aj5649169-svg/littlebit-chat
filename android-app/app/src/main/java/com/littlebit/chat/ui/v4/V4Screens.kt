@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -49,6 +50,8 @@ import com.littlebit.chat.net.CloudPreset
 import com.littlebit.chat.ui.ChatViewModel
 import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Type
+import com.littlebit.chat.ui.v4.motion.LocalV4Motion
+import com.littlebit.chat.ui.v4.motion.V4Ease
 import com.littlebit.chat.ui.v4.motion.v4StaggerEnter
 import java.io.File
 
@@ -73,6 +76,7 @@ fun V4WorkspaceScreen(
 ) {
     val palette = LocalV4Palette.current
     val context = LocalContext.current
+    val motion = LocalV4Motion.current
     var query by rememberSaveable { mutableStateOf("") }
     var contentMatches by remember { mutableStateOf(emptySet<String>()) }
     var renameTarget by remember { mutableStateOf<ChatSession?>(null) }
@@ -149,6 +153,9 @@ fun V4WorkspaceScreen(
                 ) { session ->
                     ArchiveRow(
                         session = session,
+                        // A16: filtering re-places the surviving rows instead of
+                        // swapping the list; reduced motion keeps it an instant cut.
+                        modifier = if (motion.reduced) Modifier else Modifier.animateItem(),
                         selected = session.id == vm.currentSession?.id,
                         onOpen = { vm.switchChat(session.id); onOpenChat() },
                         onPin = { vm.pin(session.id) },
@@ -269,23 +276,28 @@ private fun ShortcutRow(
 private fun ArchiveRow(
     session: ChatSession,
     selected: Boolean,
+    modifier: Modifier = Modifier,
     onOpen: () -> Unit,
     onPin: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val palette = LocalV4Palette.current
+    val motion = LocalV4Motion.current
     var menu by remember { mutableStateOf(false) }
+    // A15: the accent bar grows from the centre when a conversation becomes the
+    // active one. Under reduced motion the bar takes its final height directly.
     val accentProgress = animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = tween(
-            160,
-            easing = com.littlebit.chat.ui.v4.motion.V4Ease.Struct,
-        ),
+        animationSpec = if (motion.reduced) {
+            snap()
+        } else {
+            tween(motion.duration(160), easing = V4Ease.Struct)
+        },
         label = "archive-highlight",
     )
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .clickable(onClick = onOpen)
             .padding(vertical = 10.dp),

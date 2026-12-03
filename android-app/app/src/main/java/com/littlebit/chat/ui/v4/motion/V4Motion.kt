@@ -1,10 +1,18 @@
 package com.littlebit.chat.ui.v4.motion
 
+import android.app.ActivityManager
+import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.res.Configuration
 import android.os.Build
 import android.os.PowerManager
-import android.app.ActivityManager
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
@@ -76,33 +84,92 @@ object V4Spring {
  * Reads real device pressure so heavy execution can simplify decoration without
  * touching the saved preference.
  *
- * Only coarse, cheap signals are used: power-saver state and the platform
- * thermal status. Neither is a performance measurement.
+ * Event-driven on purpose: power-saver transitions, thermal status changes and
+ * low-memory callbacks update the value, so a calm device does no periodic work
+ * at all. Only while the platform reports low memory does a slow re-check run,
+ * and it stops by itself once memory recovers.
  */
 @Composable
 fun rememberDevicePressure(): DevicePressure {
     val context = LocalContext.current
     val pressure = remember(context) { mutableStateOf(DevicePressure()) }
-    LaunchedEffect(context) {
-        while (isActive) {
-            val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            val activity = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-            val memory = ActivityManager.MemoryInfo()
-            activity?.getMemoryInfo(memory)
-            val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && power != null) {
-                runCatching { power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE }.getOrDefault(false)
-            } else false
-            val lowMemory = memory.lowMemory ||
-                (memory.totalMem > 0L && memory.availMem.toFloat() / memory.totalMem < 0.12f)
-            pressure.value = DevicePressure(
-                powerSave = power?.isPowerSaveMode == true,
-                thermal = thermal,
-                memory = lowMemory,
+
+    DisposableEffect(context) {
+        fun sample() {
+            pressure.value = readDevicePressure(context)
+        }
+        sample()
+
+        val memoryCallbacks = object : ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) {
+                if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) sample()
+            }
+
+            override fun onLowMemory() = sample()
+
+            override fun onConfigurationChanged(newConfig: Configuration) = Unit
+        }
+        context.registerComponentCallbacks(memoryCallbacks)
+
+        val powerReceiver = object : BroadcastReceiver() {
+            override fun onReceive(receiverContext: Context?, intent: Intent?) = sample()
+        }
+        val registered = runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                powerReceiver,
+                IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
             )
-            kotlinx.coroutines.delay(2000)
+        }.isSuccess
+
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val thermalListener = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && powerManager != null) {
+            val listener = PowerManager.OnThermalStatusChangedListener { sample() }
+            runCatching { powerManager.addThermalStatusListener(listener) }
+            listener
+        } else {
+            null
+        }
+
+        onDispose {
+            context.unregisterComponentCallbacks(memoryCallbacks)
+            if (registered) runCatching { context.unregisterReceiver(powerReceiver) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && thermalListener != null) {
+                runCatching { powerManager?.removeThermalStatusListener(thermalListener) }
+            }
         }
     }
+
+    LaunchedEffect(pressure.value.memory) {
+        if (!pressure.value.memory) return@LaunchedEffect
+        while (isActive) {
+            delay(5_000)
+            pressure.value = readDevicePressure(context)
+        }
+    }
+
     return pressure.value
+}
+
+/** One coarse, allocation-light pressure read. Never a performance measurement. */
+private fun readDevicePressure(context: Context): DevicePressure {
+    val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    val activity = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    val memory = ActivityManager.MemoryInfo()
+    activity?.getMemoryInfo(memory)
+    val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && power != null) {
+        runCatching { power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE }.getOrDefault(false)
+    } else {
+        false
+    }
+    val lowMemory = memory.lowMemory ||
+        (memory.totalMem > 0L && memory.availMem.toFloat() / memory.totalMem < 0.12f)
+    return DevicePressure(
+        powerSave = power?.isPowerSaveMode == true,
+        thermal = thermal,
+        memory = lowMemory,
+    )
 }
 
 data class DevicePressure(
