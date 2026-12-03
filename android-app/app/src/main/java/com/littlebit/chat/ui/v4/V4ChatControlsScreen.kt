@@ -271,7 +271,7 @@ private fun ContextTab(vm: ChatViewModel, settings: com.littlebit.chat.data.Sett
             Text(
                 when {
                     vm.kvSaving -> "Writing…"
-                    vm.kvSaveStatus != null -> vm.kvSaveStatus!!
+                    vm.kvSaveStatus != null -> vm.kvSaveStatus.orEmpty()
                     vm.kvCacheBytes > 0 -> "%.1f MB".format(vm.kvCacheBytes / 1_000_000.0)
                     else -> "No saved cache for this session"
                 },

@@ -673,7 +673,7 @@ fun V4ProgressTrack(
                 Modifier
                     .fillMaxWidth(0.34f)
                     .height(height)
-                    .graphicsLayer { translationX = (sweep * 2.2f - 0.34f) * size.width }
+                    .graphicsLayer { translationX = (sweep.value * 2.2f - 0.34f) * size.width }
                     .background(p.primary),
             )
         }
@@ -691,19 +691,18 @@ fun V4ProcessingBars(active: Boolean, modifier: Modifier = Modifier) {
     ) {
         for (index in 0 until 3) {
             val phase = rememberV4Sweep(active = active, durationMs = 1100 + index * 60)
-            val wave = if (active) {
-                val shifted = (phase + index * 0.18f) % 1f
-                val triangle = 1f - kotlin.math.abs(shifted * 2f - 1f)
-                0.3f + triangle * 0.7f
-            } else {
-                0.3f
-            }
             Box(
                 Modifier
                     .width(3.dp)
                     .height(18.dp)
                     .graphicsLayer {
-                        scaleY = wave
+                        scaleY = if (active) {
+                            val shifted = (phase.value + index * 0.18f) % 1f
+                            val triangle = 1f - kotlin.math.abs(shifted * 2f - 1f)
+                            0.3f + triangle * 0.7f
+                        } else {
+                            0.3f
+                        }
                         transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
                     }
                     .background(p.primary),

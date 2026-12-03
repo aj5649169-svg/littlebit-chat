@@ -15,6 +15,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -187,7 +189,7 @@ fun Modifier.v4StaggerEnter(index: Int, staggerMs: Int = 30, travelDp: Float = 1
  * progress: the loop is acknowledgement, not measurement.
  */
 @Composable
-fun rememberV4Sweep(active: Boolean, durationMs: Int = 900): Float {
+fun rememberV4Sweep(active: Boolean, durationMs: Int = 900): State<Float> {
     val policy = LocalV4Motion.current
     val progress = remember { Animatable(0f) }
     val running = active && policy.allowContinuousLoops
@@ -201,7 +203,11 @@ fun rememberV4Sweep(active: Boolean, durationMs: Int = 900): Float {
             progress.animateTo(1f, tween(durationMs, easing = V4Ease.Linear))
         }
     }
-    return progress.value
+    // A State, not a Float: callers that read this during composition would
+    // recompose at frame rate. Reading it inside graphicsLayer/draw keeps the
+    // cost in the draw phase, where the value actually changes.
+    val sweep = remember { derivedStateOf { progress.value } }
+    return sweep
 }
 
 /**
