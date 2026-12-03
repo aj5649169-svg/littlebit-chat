@@ -78,6 +78,34 @@ None of the above is a device claim. The compiler verdict for this pass is the C
 recorded below; where the engine or provider does not supply a signal (TTS ranges,
 `Retry-After`), the UI stays empty rather than inventing one.
 
+## CI evidence — verification pass on 476319c
+
+- `7ea9c60` build (run 47091278500, job 144200582007) failed at 11:02:16Z with eight
+  annotations. The first Kotlin errors were `V4ModelHubScreen.kt:684/688 Unresolved
+  reference 'width'`, `:1119 Unresolved reference 'animateFloat'` and `:1129 Unresolved
+  reference 'Offset'`. The width import reported in the previous pass was not in the file;
+  that claim was wrong and is corrected here.
+- `476319c` adds the four missing imports and routes three new animations through the
+  reduced-motion branch. Its build (run 47092714759, job 144205568326) compiled
+  **both flavours** and ran **both unit-test tasks**:
+  `:app:testOfflineDebugUnitTest`, `:app:testStandardDebugUnitTest`,
+  `:app:compileOfflineDebugKotlin`, `:app:compileStandardDebugKotlin`,
+  `:app:assembleOfflineDebug` — step 14 **success** at 11:12:42Z, and the JNI export
+  verification (step 15) also **success**.
+- Detekt (job 144205570976) **success**; CodeQL **success** with no new alerts; the
+  Qodana python/actions/c-cpp analyses **success**. Android Lint for both flavours is the
+  remaining check of this push; its verdict is reported in the final message, not assumed.
+- **APK artifact.** `app-debug-apk` (artifact 15712078764, zip sha256
+  `9335468ec5528602244af94b161a4cc8a53739f02b439cde0ef8b95adfbc3b9e`) contains
+  `app-offline-debug.apk`, 99,663,144 bytes, sha256
+  `99c0cc1e76f7f2500a1db65b121538a8710d758e74ffa9c02a131b4abc5c3721`. The extracted
+  copy is `artifacts/littlebit-chat-v4.0.0-offline-debug-476319c.apk` (git-ignored).
+- **Artifact-level offline check.** The packaged `AndroidManifest.xml` (UTF-16 string
+  pool, confirmed by finding the package name and POST_NOTIFICATIONS in it) contains
+  neither `android.permission.INTERNET` nor `android.permission.ACCESS_NETWORK_STATE`.
+  This is evidence about the built artifact, not a device run.
+- No physical device exists here. Nothing above is runtime evidence.
+
 ## CI evidence (this session)
 
 - Compile failure at `80ca0b5`: run 47079873805, job 144166305806 lineage — read from the
