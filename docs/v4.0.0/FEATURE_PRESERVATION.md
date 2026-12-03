@@ -7,7 +7,8 @@
 | Send / stream / stop / cancellation ownership | `ChatViewModel` | untouched; `V4ChatScreen` dispatches only on gesture, shows `CANCELLING` while acknowledged |
 | Duplicate-send and transaction guards | `SendGuard`, `SendTransaction` | untouched |
 | Conversation store, paging, summaries | `ChatStore`, `ChatDao` | untouched; workspace archive reads `sortedSessions`, paging button preserved |
-| Rename / pin / delete / fork | `ChatViewModel` | **not exposed in v4 archive yet** (v3 drawer menu unreachable) — OPEN |
+| Rename / pin / delete | `ChatViewModel` | restored in the v4 archive row menu with confirmation; reads and writes the same store methods as v3 |
+| Fork from a message | `ChatViewModel.fork(index)` | API retained; v3 had no UI entry point for it either, so nothing was removed. Still unreachable — OPEN |
 | Draft and shared-text merge | `ChatViewModel` | preserved through the v4 shared-text sheet and `onInputChange` |
 | Attachments (text/PDF-limited) and vision images | `ChatViewModel` | preserved via SAF pickers in the v4 composer |
 | Dictation (Parakeet / platform ASR) | `OfflineAsrController` | preserved; partial transcript shown; no fabricated RMS |
