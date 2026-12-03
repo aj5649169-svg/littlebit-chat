@@ -190,3 +190,33 @@ An authenticated push from the worktree was sent to `main` instead of the featur
 - A150's edge-gesture pill is not implemented; tilt is.
 - C12 accent wave still has no routed trigger.
 - A71's native partial-file cleanup and concurrent cancel/complete paths remain unverified.
+
+## Pass 5 — Characters, legacy deletion, CI repairs
+
+| Area | Change | File |
+| :--- | :--- | :--- |
+| Characters | Assistants, SillyTavern card import/linking and pinned global/per-chat notes rebuilt as v4 hairline rows with inset editors; all view-model owners unchanged. | `ui/v4/V4AssistantsScreen.kt` |
+| Legacy removal | Deleted `ChatScreen.kt`, `ModelHubScreen.kt`, `studio/ImageStudio.kt`, `AssistantsScreen.kt`, `PromptInspectorScreen.kt`, `PluginsScreen.kt` (5,294 lines) after scripted route, import and declaration audits. | `docs/v4.0.0/LEGACY_REMOVAL.md` |
+| CI repair | Added the missing `ExperimentalLayoutApi` opt-ins on the two rows that call `FlowRow`; predictive back reads `BackEventCompat.progress` instead of the removed `value`. | `V4ModelHubScreen.kt`, `V4Shell.kt` |
+| Ledger | A81 no longer claims a retained v3 screen; removal table records real line counts. | `TRACEABILITY.md`, `LEGACY_REMOVAL.md` |
+
+### Verification for this pass
+
+- Detekt passed for `3d65c12` (run `47053643948`).
+- Android Lint for `3d65c12` was still running when this section was written; the
+  final state is in the completion report below.
+- Static audits: brace/paren balance, unused-import sweep, no remaining import of
+  a deleted screen, and a declaration-level dependency scan before each delete.
+- No device or emulator exists, so no runtime, sensor, animation-timing or APK
+  claim is made; no APK was produced or requested.
+
+### Still open after pass 5
+
+- `ui/SettingsScreen.kt` (advanced engine settings) is the last reachable v3
+  presentation; the phase-7 sweep is not finished until it is migrated.
+- A107 real RMS remains blocked (the ASR controller exposes no amplitude).
+- A150's edge-gesture pill is not implemented.
+- C12 accent wave still has no routed trigger.
+- A71 partial-file cleanup and concurrent cancel/complete paths remain unverified
+  without a device.
+- APK build workflows were ignored as instructed; no APK artifact exists.
