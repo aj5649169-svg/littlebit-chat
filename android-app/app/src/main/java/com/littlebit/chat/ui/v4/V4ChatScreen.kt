@@ -6,6 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.graphicsLayer
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
+import com.littlebit.chat.ui.v4.motion.v4RuleDraw
 import kotlinx.coroutines.launch
 
 import android.Manifest
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -549,7 +551,8 @@ private fun StreamingTurn(text: String, cancelling: Boolean, elapsedSeconds: Int
             .fillMaxWidth()
             .padding(top = 12.dp, bottom = 10.dp),
     ) {
-        Box(Modifier.fillMaxWidth().height(2.dp).background(palette.primary))
+        // A59: the first token replaces the processing block and ignites this rule.
+        Box(Modifier.fillMaxWidth().height(2.dp).v4RuleDraw().background(palette.primary))
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -1017,13 +1020,16 @@ private fun EditMessageSheet(initial: String, onDismiss: () -> Unit, onSave: (St
         V4SheetSurface {
             Text("EDIT PROMPT", style = V4Type.titleMd, color = palette.onSurface)
             Spacer(Modifier.height(8.dp))
-            V4Field(
-                value = draft,
-                onValueChange = { draft = it },
-                modifier = Modifier.fillMaxWidth(),
-                minHeight = 120.dp,
-                singleLine = false,
-            )
+            // A48: the edit surface locks to the accent for the whole edit session.
+            Box(Modifier.fillMaxWidth().border(2.dp, palette.primary)) {
+                V4Field(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    minHeight = 120.dp,
+                    singleLine = false,
+                )
+            }
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 V4Button("SAVE", { onSave(draft) }, compact = true, enabled = draft.isNotBlank())

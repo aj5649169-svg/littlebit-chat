@@ -6,7 +6,7 @@ No entry is `VERIFIED`: no physical-device run was possible in this environment 
 
 ## A01–A150 microinteractions
 
-Counts: B=1, I=78, N=46, P=25
+Counts: B=1, I=79, N=45, P=25
 
 | ID | Name | Status | Implementation / blocker |
 | :--- | :--- | :--- | :--- |
@@ -68,7 +68,7 @@ Counts: B=1, I=78, N=46, P=25
 | **A56** | Architectural Step Bars | `I` | V4ChatScreen.kt processing/stream modules |
 | **A57** | Model Loading Matrix | `P` | V4StepMatrix built, not wired to loadProgress (mmap granularity unverified) |
 | **A58** | Prompt Eval Sweep | `I` | V4ChatScreen.kt processing/stream modules |
-| **A59** | First-Token Ignition | `N` | processing block is replaced, not contracted |
+| **A59** | First-Token Ignition | `I` | StreamingTurn draws its rule in once when the processing block is replaced (V4ChatScreen) |
 | **A60** | Context Prep Pulse | `I` | V4ChatScreen.kt processing/stream modules |
 | **A61** | Generation Complete Stamp | `I` | V4ChatScreen.kt processing/stream modules |
 | **A62** | Cancellation Drain | `I` | V4ChatScreen.kt processing/stream modules |
