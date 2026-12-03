@@ -506,6 +506,7 @@ fun V4ModelHubScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LocalModelRow(
     vm: ChatViewModel,
@@ -572,6 +573,7 @@ private fun LocalModelRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LinkedModelRow(
     vm: ChatViewModel,

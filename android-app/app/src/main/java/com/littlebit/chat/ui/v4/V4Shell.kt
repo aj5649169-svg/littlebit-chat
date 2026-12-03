@@ -43,11 +43,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.littlebit.chat.data.ChatSession
-import com.littlebit.chat.ui.AssistantsScreen
 import com.littlebit.chat.ui.ChatViewModel
 import com.littlebit.chat.ui.ModelApproval
-import com.littlebit.chat.ui.PluginsScreen
-import com.littlebit.chat.ui.PromptInspectorScreen
 import com.littlebit.chat.ui.RamGuardDialog
 import com.littlebit.chat.ui.SettingsScreen
 import com.littlebit.chat.ui.theme.LocalV4Palette
@@ -235,7 +232,7 @@ fun V4App(vm: ChatViewModel) {
     PredictiveBackHandler(enabled = cinematicEvent == null && !drawerOpen && route != V4Route.CHAT) { progress ->
         var completed = false
         try {
-            progress.collect { backProgress = it.value }
+            progress.collect { backProgress = it.progress }
             completed = true
         } finally {
             backProgress = 0f
@@ -341,13 +338,13 @@ fun V4App(vm: ChatViewModel) {
                         onMenu = { drawerOpen = true },
                     )
                     V4Route.STUDIO -> V4StudioScreen(vm) { go(V4Route.CHAT) }
-                    V4Route.ASSISTANTS -> AssistantsScreen(
+                    V4Route.ASSISTANTS -> V4AssistantsScreen(
                         vm = vm,
                         onBack = { go(V4Route.TOOLS) },
                         onOpenLorebooks = { go(V4Route.LOREBOOKS) },
                     )
-                    V4Route.INSPECTOR -> PromptInspectorScreen(vm, onBack = { go(V4Route.CHAT) })
-                    V4Route.PLUGINS -> PluginsScreen(vm, onBack = { go(V4Route.TOOLS) })
+                    V4Route.INSPECTOR -> V4InspectorScreen(vm, onBack = { go(V4Route.CHAT) })
+                    V4Route.PLUGINS -> V4PluginsScreen(vm, onBack = { go(V4Route.TOOLS) })
                     V4Route.ENGINE_SETTINGS -> SettingsScreen(vm = vm, onBack = { go(V4Route.SETTINGS) })
                 }
             }

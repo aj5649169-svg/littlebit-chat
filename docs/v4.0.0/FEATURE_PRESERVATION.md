@@ -13,8 +13,8 @@
 | Attachments (text/PDF-limited) and vision images | `ChatViewModel` | preserved via SAF pickers in the v4 composer |
 | Dictation (Parakeet / platform ASR) | `OfflineAsrController` | preserved; partial transcript shown; no fabricated RMS |
 | TTS playback | `OfflineTtsController` | preserved via LISTEN/STOP; inline progress rule not migrated |
-| Model Hub (catalog, import, download, cancellation, mmproj pairing) | `ModelHubScreen` | **v3 screen retained**; mandated clean-cancel fix not re-verified in v4 |
-| Image Studio | `ImageStudio` | **v3 screen retained** |
+| Model Hub (catalog, import, download, cancellation, mmproj pairing) | `ChatViewModel` + catalog/downloader | v4 screen (`V4ModelHubScreen`) over the same view-model and downloader; cancellation renders from the real controller state, native partial-file cleanup remains unverified |
+| Image Studio | `ImageStudio` | v4 screen (`V4StudioScreen`) over the same staging and render entry points; engine untouched |
 | Cloud providers / credentials | `ChatViewModel` + `net/CloudModels` | v4 cloud screen with masked key, presets, real model listing |
 | Settings, samplers, engine options | `SettingsScreen` | reachable from v4 Appearance (“ENGINE →”); system prompt moved to the IME-safe v4 editor |
 | Diagnostics trace, redaction, export | `Diagnostics` | v4 screen; redaction runs before display and export; export reports write/share outcome |

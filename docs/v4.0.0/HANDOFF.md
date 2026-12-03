@@ -159,3 +159,34 @@ choose between the `plus` candidates, in both flavours. Replaced with
 - Model Hub, Image Studio, Assistants, Prompt Inspector and Plugins remain on
   the v3 presentation layer, routed through v4 tokens.
 - A-series coverage and the A13/A107/A149/A150 blockers are unchanged.
+
+## Pass 4 — Model Hub, Studio, Inspector, Plugins, sensors
+
+| Area | Change | File |
+| :--- | :--- | :--- |
+| Model Hub | Full v4 rebuild: RAM budget, loaded model, SAF/private-copy import, draft pairing, local/linked rows with validated mmproj association, catalogue sections, quantisation/parameter filters, disclosures, downloads. Cancel renders from the controller state and never claims partial-file deletion. | `ui/v4/V4ModelHubScreen.kt` |
+| Image Studio | Full v4 rebuild: ZIP/folder staging with measured progress, backend choice, photo/mask canvas, prompt/negative, aspect, presets, steps, denoise, seed, measured render progress, cancel, save and share. | `ui/v4/V4StudioScreen.kt` |
+| Prompt Inspector | Inspector and Prompt Lab rebuilt from the same `assemblePrompt`/`runPromptLab` owners; copy actions and token strata preserved. | `ui/v4/V4InspectorScreen.kt` |
+| Plugins | Offline tool toggles and standard-edition web-search settings rebuilt; offline states what it does not have. | `ui/v4/V4PluginsScreen.kt` |
+| C08 | `MODEL_INSTALL` added and triggered by the downloader's confirmed `COMPLETE`; wording makes no hash-verification claim. | `V4EventCinematics.kt`, `V4Shell.kt` |
+| A13 | Predictive back via `PredictiveBackHandler`, driving a bounded page offset and committing only on a completed gesture. | `V4Shell.kt` |
+| A104/A149/A150 | Lifecycle-aware rotation-vector/accelerometer tilt, filtered and clamped, gated by `allowSensorMotion`; wired to the lorebook cover and studio artwork. | `ui/v4/V4Sensors.kt`, `V4LorebookScreen.kt`, `V4StudioScreen.kt` |
+
+### Branch incident and recovery
+
+An authenticated push from the worktree was sent to `main` instead of the feature branch; GitHub fast-forwarded `main` and closed PR #37 as merged. `main` was restored to the authorized `f58bf24` tree with a forward revert (`a342dfc`) — no force-push and no history rewrite. The same commits were replayed on `v4-review` from the restored baseline and PR #38 was opened. The owner's approval is still required before any merge.
+
+### Verification for this pass
+
+- Detekt passed for `3acc52a` (v4-review).
+- Android Lint status is recorded in the final report; no local Gradle was used.
+- Static brace/paren and unused-import audits were run on each new file.
+- No device or emulator exists, so no runtime, sensor or frame-timing claim is made.
+
+### Still open after pass 4
+
+- Assistants (Characters) and the advanced engine Settings screen still render v3 composables; the phase 7 removal audit therefore remains open.
+- A107 real RMS remains blocked (the ASR controller exposes no amplitude).
+- A150's edge-gesture pill is not implemented; tilt is.
+- C12 accent wave still has no routed trigger.
+- A71's native partial-file cleanup and concurrent cancel/complete paths remain unverified.

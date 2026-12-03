@@ -6,7 +6,7 @@ No entry is `VERIFIED`: no physical-device run was possible in this environment 
 
 ## A01–A150 microinteractions
 
-Counts: B=2, I=40, N=91, P=17
+Counts: B=1, I=60, N=58, P=31
 
 | ID | Name | Status | Implementation / blocker |
 | :--- | :--- | :--- | :--- |
@@ -22,7 +22,7 @@ Counts: B=2, I=40, N=91, P=17
 | **A10** | Workspace Gate Transition | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
 | **A11** | Navigation Grid Reveal | `P` | v4StaggerEnter exists and is used in prompts/empty state, not on the nav grid |
 | **A12** | Rail Drawer Fling Physics | `I` | drawer slide in v4/V4Shell.kt (offset read in draw phase) |
-| **A13** | Predictive Back Peel | `N` | no choreography in v4 shell; routes swap instantly or use v3 screen |
+| **A13** | Predictive Back Peel | `I` | V4Shell PredictiveBackHandler drives backProgress and commits only on completion |
 | **A14** | Active Tile Inversion | `I` | DestinationTile polarity inversion, V4Screens.kt |
 | **A15** | Archive Row Highlight | `P` | accent bar drawn but not scaleY-animated |
 | **A16** | Search Filter Collapse | `P` | search filters rows; no animateItem() placement animation |
@@ -73,48 +73,48 @@ Counts: B=2, I=40, N=91, P=17
 | **A61** | Generation Complete Stamp | `I` | V4ChatScreen.kt processing/stream modules |
 | **A62** | Cancellation Drain | `I` | V4ChatScreen.kt processing/stream modules |
 | **A63** | Slow Processing Notice | `I` | V4ChatScreen.kt processing/stream modules |
-| **A64** | Memory Pressure Alert | `N` | v3 ModelHubScreen retained for this phase |
+| **A64** | Memory Pressure Alert | `P` | V4ModelHubScreen budget row shows the real fit tier; no dedicated pressure alert |
 | **A65** | GPU Fallback Transition | `P` | backend label is real and swaps by state; no warning flash |
 | **A66** | Cloud Handshake Pulse | `N` | cloud verify shows real returned models; no chevrons/countdown |
 | **A67** | Rate Limit Countdown | `N` | cloud verify shows real returned models; no chevrons/countdown |
 | **A68** | Auth Failure Shake | `N` | v3 ModelHubScreen retained for this phase |
 | **A69** | Background Pre-Warm | `N` | v3 ModelHubScreen retained for this phase |
-| **A70** | Unload Sweep | `N` | v3 ModelHubScreen retained for this phase |
-| **A71** | Clean Download Cancel | `N` | mandated cancellation fix still lives only in the v3 hub; not re-verified in v4 |
-| **A72** | Category Tab Slide | `N` | v3 ModelHubScreen retained for this phase |
-| **A73** | Quantization Filter Snap | `N` | v3 ModelHubScreen retained for this phase |
+| **A70** | Unload Sweep | `P` | V4ModelHubScreen unload action; no sweep choreography |
+| **A71** | Clean Download Cancel | `P` | V4ModelHubScreen renders pause/cancel/restart from the downloader state; native partial-file cleanup still unverified |
+| **A72** | Category Tab Slide | `I` | V4ModelHubScreen catalogue segmented control |
+| **A73** | Quantization Filter Snap | `I` | V4ModelHubScreen quantisation/parameter filter chips |
 | **A74** | Card Spec Expand | `N` | v3 ModelHubScreen retained for this phase |
-| **A75** | Download Start Engage | `N` | v3 ModelHubScreen retained for this phase |
-| **A76** | Active Transfer Bar | `N` | v3 ModelHubScreen retained for this phase |
-| **A77** | Pause State Freeze | `N` | v3 ModelHubScreen retained for this phase |
+| **A75** | Download Start Engage | `I` | V4ModelHubScreen DOWNLOAD starts the real controller |
+| **A76** | Active Transfer Bar | `I` | V4ModelHubScreen V4ProgressTrack on measured bytes |
+| **A77** | Pause State Freeze | `I` | V4ModelHubScreen pause state renders from controller |
 | **A78** | Theme Polarity Invert | `N` | not implemented |
-| **A79** | Import Verification | `N` | v3 ModelHubScreen retained for this phase |
-| **A80** | Model Ready Stamp | `N` | v3 ModelHubScreen retained for this phase |
+| **A79** | Import Verification | `P` | import path validates GGUF/arch; no verification choreography |
+| **A80** | Model Ready Stamp | `P` | active model row shows READY state; no stamp animation |
 | **A81** | Partial File Purge | `N` | v3 ModelHubScreen retained for this phase |
-| **A82** | Download Error Banner | `N` | v3 ModelHubScreen retained for this phase |
+| **A82** | Download Error Banner | `I` | V4ModelHubScreen download error/message block |
 | **A83** | Model Compare Split | `N` | v3 ModelHubScreen retained for this phase |
-| **A84** | Compatibility Meter | `N` | v3 ModelHubScreen retained for this phase |
+| **A84** | Compatibility Meter | `P` | fit string is real; no meter animation |
 | **A85** | Unsuitable Dimming | `N` | v3 ModelHubScreen retained for this phase |
-| **A86** | MMProj Link Snap | `N` | v3 ModelHubScreen retained for this phase |
-| **A87** | Storage Bar Reclaim | `N` | v3 ModelHubScreen retained for this phase |
+| **A86** | MMProj Link Snap | `P` | vision chip imports a validated mmproj; no link snap |
+| **A87** | Storage Bar Reclaim | `P` | budget track shows measured headroom; no reclaim animation |
 | **A88** | Search Query Clear | `N` | v3 ModelHubScreen retained for this phase |
-| **A89** | External Link Launch | `N` | v3 ModelHubScreen retained for this phase |
-| **A90** | Active Model Switch | `N` | v3 ModelHubScreen retained for this phase |
-| **A91** | Aspect Ratio Frame | `N` | v3 ImageStudio retained |
-| **A92** | Creative/Advanced Flip | `N` | v3 ImageStudio retained |
-| **A93** | Image Gen Stepper | `N` | v3 ImageStudio retained |
-| **A94** | Artwork Reveal Wipe | `N` | v3 ImageStudio retained |
-| **A95** | Studio Cancel Reset | `N` | v3 ImageStudio retained |
-| **A96** | Img2Img Photo Dock | `N` | v3 ImageStudio retained |
-| **A97** | Seed Lock Toggle | `N` | v3 ImageStudio retained |
-| **A98** | Save Artwork Stamp | `N` | v3 ImageStudio retained |
-| **A99** | Vision Image Attach | `N` | v3 ImageStudio retained |
-| **A100** | Visual Encoding Sweep | `N` | v3 ImageStudio retained |
-| **A101** | Missing Projector Warn | `N` | v3 ImageStudio retained |
-| **A102** | Bundle Import Unpack | `N` | v3 ImageStudio retained |
-| **A103** | Preset Chip Select | `N` | v3 ImageStudio retained |
-| **A104** | Tilt-Responsive Artwork Parallax | `N` | v3 ImageStudio retained |
-| **A105** | Negative Prompt Fold | `N` | v3 ImageStudio retained |
+| **A89** | External Link Launch | `I` | V4ModelHubScreen openInChrome checks https and host |
+| **A90** | Active Model Switch | `P` | active model row and unload; no switch choreography |
+| **A91** | Aspect Ratio Frame | `I` | V4StudioScreen aspect chips |
+| **A92** | Creative/Advanced Flip | `P` | V4StudioScreen standard/turbo segmented; no Advanced flip |
+| **A93** | Image Gen Stepper | `I` | V4StudioScreen measured StudioProgress |
+| **A94** | Artwork Reveal Wipe | `I` | V4StudioScreen reveal via graphicsLayer scaleX |
+| **A95** | Studio Cancel Reset | `I` | V4StudioScreen cancel with Cancelling state |
+| **A96** | Img2Img Photo Dock | `I` | V4StudioScreen photo picker and mask canvas |
+| **A97** | Seed Lock Toggle | `I` | V4StudioScreen seed field locks the value |
+| **A98** | Save Artwork Stamp | `I` | V4StudioScreen SAVE uses saveStudioImage/CreateDocument |
+| **A99** | Vision Image Attach | `P` | photo attachment validated in Chat; studio does not own vision attach |
+| **A100** | Visual Encoding Sweep | `P` | real progress fraction shown; separate encoding sweep not distinct |
+| **A101** | Missing Projector Warn | `P` | error modules cover mask/projector preconditions |
+| **A102** | Bundle Import Unpack | `I` | V4StudioScreen ZIP/folder staging with real progress |
+| **A103** | Preset Chip Select | `I` | V4StudioScreen preset chips |
+| **A104** | Tilt-Responsive Artwork Parallax | `I` | V4StudioScreen result tilt via rememberV4SensorTilt |
+| **A105** | Negative Prompt Fold | `I` | V4StudioScreen negative prompt field |
 | **A106** | Mic Activation Lock | `I` | V4ChatScreen composer voice row + real partial transcript |
 | **A107** | Truthful Amplitude Bars | `B` | ASR controller exposes no RMS/amplitude; idle rule shown instead of fabricated bars |
 | **A108** | Decorative Listening Idle | `I` | V4ChatScreen composer voice row + real partial transcript |
@@ -158,8 +158,8 @@ Counts: B=2, I=40, N=91, P=17
 | **A146** | Screen Reader Focus Ring | `N` | no tooltip, focus frame, reflow or haptic border flash |
 | **A147** | Font Scale Reflow | `N` | no tooltip, focus frame, reflow or haptic border flash |
 | **A148** | Synchronized Haptic Echo | `N` | no tooltip, focus frame, reflow or haptic border flash |
-| **A149** | Gyroscope Grid Parallax | `B` | policy gate implemented; no SensorManager registration yet |
-| **A150** | Accelerometer Tilt & Gesture | `N` | edge gesture pill not implemented |
+| **A149** | Gyroscope Grid Parallax | `I` | rememberV4SensorTilt rotation-vector cover/art parallax, policy gated |
+| **A150** | Accelerometer Tilt & Gesture | `P` | accelerometer tilt wired; edge gesture pill not implemented |
 
 ## C01–C20 signature cinematics
 
@@ -172,15 +172,15 @@ Counts: B=2, I=40, N=91, P=17
 | **C05** | Onboarding Completion | 2400 | `I` | V4EventCinematics ONBOARDING; trigger: first launch completion |
 | **C06** | First Local Model Activation | 2600 | `I` | V4EventCinematics MODEL_ACTIVATION; trigger: modelLoadSuccessVersion + isLoaded |
 | **C07** | First AI Response Ignition | 2200 | `I` | V4EventCinematics FIRST_RESPONSE; trigger: first completed assistant turn |
-| **C08** | Model Installation Completion | 2400 | `N` | overlay exists; no honest trigger (no stable download-complete event exposed) |
-| **C09** | Image Studio Artwork Reveal | 2800 | `P` | V4EventCinematics STUDIO_REVEAL; trigger: studioResult; studio screen remains v3 |
+| **C08** | Model Installation Completion | 2400 | `I` | MODEL_INSTALL on ResumableModelDownloader.State.COMPLETE; no hash claim |
+| **C09** | Image Studio Artwork Reveal | 2800 | `I` | STUDIO_REVEAL; trigger vm.studioResult, studio is v4 |
 | **C10** | First Cloud Connection | 2200 | `I` | V4EventCinematics CLOUD_CONNECT; trigger: cloud mode + provider model list |
 | **C11** | Voice Interface Activation | 2000 | `I` | V4EventCinematics VOICE_ACTIVATION; trigger: first dictation |
 | **C12** | Accent Colour Wave | 2400 | `N` | overlay exists; accent changes are not routed through the cinematic owner |
 | **C13** | AMOLED Mode Activation | 2600 | `I` | V4EventCinematics AMOLED_LOCK; trigger: theme becomes AMOLED Pure Black |
 | **C14** | Architectural Workspace Intro | 2800 | `I` | V4EventCinematics WORKSPACE_INTRO; trigger: first workspace visit |
 | **C15** | Prompt Inspector X-Ray Unfold | 2200 | `I` | V4EventCinematics INSPECTOR_UNFOLD; trigger: first prompt-inspector visit |
-| **C16** | Vision Projector Pairing | 2000 | `P` | V4EventCinematics VISION_PAIR; trigger: image + linked projector; hub remains v3 |
+| **C16** | Vision Projector Pairing | 2000 | `I` | VISION_PAIR; trigger image attachment + linked projector, hub is v4 |
 | **C17** | Vulkan-to-CPU Graceful Fallback | 2200 | `I` | V4EventCinematics FALLBACK; trigger: loaded backend GPU -> CPU transition |
 | **C18** | Lorebook & Character World-Lock | 2000 | `I` | V4EventCinematics LORE_LOCK; trigger: an active lorebook is set |
 | **C19** | Diagnostics Trace Redact & Seal | 2200 | `I` | V4EventCinematics DIAGNOSTICS_SEAL; trigger: successful redacted export |

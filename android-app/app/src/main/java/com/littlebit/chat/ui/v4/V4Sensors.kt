@@ -12,9 +12,9 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 
 /**
  * A bounded, normalised device tilt in `-1f..1f`.
@@ -43,14 +43,16 @@ data class V4SensorTilt(val x: Float = 0f, val y: Float = 0f) {
 @Composable
 fun rememberV4SensorTilt(enabled: Boolean): State<V4SensorTilt> {
     val context = LocalContext.current
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // The hosting activity is the lifecycle owner; no extra lifecycle-compose
+    // artifact is needed for one sensor registration.
+    val lifecycle = (context as? LifecycleOwner)?.lifecycle
     val state = remember { mutableStateOf(V4SensorTilt.Zero) }
 
     DisposableEffect(enabled, lifecycle) {
         val manager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val sensor = manager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
             ?: manager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        if (manager == null || sensor == null) {
+        if (manager == null || sensor == null || lifecycle == null) {
             onDispose { }
         } else {
             var listening = false
