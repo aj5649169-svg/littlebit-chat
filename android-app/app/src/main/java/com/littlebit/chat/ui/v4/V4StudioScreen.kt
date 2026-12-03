@@ -627,7 +627,7 @@ fun V4StudioScreen(vm: ChatViewModel, onBack: () -> Unit) {
                                 error = ""
                                 // The engine error is view-model state; clearing only
                                 // the local copy leaves the module on screen forever.
-                                vm.studioError = null
+                                vm.clearStudioError()
                             },
                             variant = V4ButtonVariant.GHOST,
                             compact = true,

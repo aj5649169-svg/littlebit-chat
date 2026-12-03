@@ -439,6 +439,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var studioError by mutableStateOf<String?>(null)
         private set
+
+    /** Clears the Image Studio error module from the owning screen. */
+    fun clearStudioError() {
+        studioError = null
+    }
     /** Brief status line shown by Image Studio (RAM freed, cancelling, done). */
     var studioNote by mutableStateOf<String?>(null)
         private set
