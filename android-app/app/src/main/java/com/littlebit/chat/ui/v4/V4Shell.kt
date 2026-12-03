@@ -587,7 +587,7 @@ private fun DrawerRow(label: String, icon: ImageVector, active: Boolean, onClick
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 46.dp)
+            .heightIn(min = 48.dp)
             .background(if (active) palette.primary else Color.Transparent, androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 9.dp),

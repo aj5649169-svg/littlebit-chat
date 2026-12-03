@@ -4,7 +4,6 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -95,24 +93,13 @@ fun V4WorkspaceScreen(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item(key = "grid") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DestinationTile("CHAT", "ACTIVE STREAM", LbIcons.Chat, active = true, Modifier.weight(1f), onOpenChat)
-                        DestinationTile("MODEL HUB", "GGUF & MMPROJ", LbIcons.ModelHub, false, Modifier.weight(1f), onOpenModelHub)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DestinationTile("IMAGE STUDIO", "SD DIFFUSION", LbIcons.ImageStudio, false, Modifier.weight(1f), onOpenStudio)
-                        DestinationTile("CLOUD API", "PROVIDERS", LbIcons.Cloud, false, Modifier.weight(1f), onOpenCloud)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DestinationTile("SETTINGS", "ENGINE & MOTION", LbIcons.Settings, false, Modifier.weight(1f), onOpenSettings)
-                        DestinationTile("DIAGNOSTICS", "TRACES", LbIcons.Diagnostics, false, Modifier.weight(1f), onOpenDiagnostics)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DestinationTile("ADV TOOLS", "INSPECTOR & LORE", LbIcons.Inspector, false, Modifier.weight(1f), onOpenTools)
-                        DestinationTile("ICON LIBRARY", "26 VECTORS", LbIcons.Bolt, false, Modifier.weight(1f), onOpenIcons)
-                    }
+            item(key = "shortcuts") {
+                Column {
+                    V4SectionRule("Destinations")
+                    ShortcutRow("MODEL HUB", "Load and link GGUF weights", LbIcons.ModelHub, onOpenModelHub)
+                    ShortcutRow("IMAGE STUDIO", "Diffusion and vision projector", LbIcons.ImageStudio, onOpenStudio)
+                    ShortcutRow("CLOUD API", "Provider, endpoint, masked credential", LbIcons.Cloud, onOpenCloud)
+                    ShortcutRow("TOOLS", "Lore, characters, plugins, traces", LbIcons.Bolt, onOpenTools)
                 }
             }
             item(key = "archive-header") {
@@ -240,44 +227,31 @@ private fun deviceRamGb(context: Context): Double {
     return info.totalMem / 1_000_000_000.0
 }
 
+/** A destination is a line of type and an arrow, not a box. */
 @Composable
-private fun DestinationTile(
+private fun ShortcutRow(
     title: String,
     subtitle: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
-    active: Boolean,
-    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val palette = LocalV4Palette.current
-    Column(
-        modifier
-            .background(if (active) palette.primary else palette.surfaceLow, RoundedCornerShape(3.dp))
+    Row(
+        Modifier
+            .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(12.dp),
+            .padding(vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = if (active) palette.onPrimary else palette.primary,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            title,
-            style = V4Type.titleSm,
-            color = if (active) palette.onPrimary else palette.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            subtitle,
-            style = V4Type.monoSm.copy(fontSize = 9.sp),
-            color = if (active) palette.onPrimary.copy(alpha = 0.8f) else palette.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Icon(icon, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = V4Type.control.copy(fontSize = 10.sp), color = palette.onSurface)
+            Text(subtitle, style = V4Type.bodySm, color = palette.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(LbIcons.ChevronRight, contentDescription = null, tint = palette.onSurfaceVariant, modifier = Modifier.size(16.dp))
     }
+    V4Divider()
 }
 
 @Composable
@@ -630,18 +604,17 @@ fun V4IconsScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(LbIcons.catalogue) { (name, vector) ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(palette.surfaceLowest, RoundedCornerShape(4.dp))
-                        .border(1.dp, palette.outlineVariant, RoundedCornerShape(4.dp))
-                        .padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(vector, contentDescription = name, tint = palette.primary, modifier = Modifier.size(24.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text(name, style = V4Type.monoMd, color = palette.onSurface, modifier = Modifier.weight(1f))
-                    Text("24 × 24", style = V4Type.monoSm.copy(fontSize = 9.sp), color = palette.onSurfaceVariant)
+                Column {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(vector, contentDescription = name, tint = palette.primary, modifier = Modifier.size(24.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Text(name, style = V4Type.monoMd, color = palette.onSurface, modifier = Modifier.weight(1f))
+                        Text("24 × 24", style = V4Type.monoSm.copy(fontSize = 9.sp), color = palette.onSurfaceVariant)
+                    }
+                    V4Divider()
                 }
             }
         }

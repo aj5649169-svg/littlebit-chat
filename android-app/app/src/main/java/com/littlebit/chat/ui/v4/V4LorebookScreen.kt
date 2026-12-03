@@ -610,9 +610,7 @@ private fun LoreListEditor(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .background(palette.surfaceLowest, RoundedCornerShape(4.dp))
-                        .border(1.dp, palette.outlineVariant, RoundedCornerShape(4.dp))
-                        .padding(10.dp),
+                        .padding(vertical = 10.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
