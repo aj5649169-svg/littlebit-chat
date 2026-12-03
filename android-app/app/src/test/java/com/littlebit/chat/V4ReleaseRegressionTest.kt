@@ -1,5 +1,8 @@
 package com.littlebit.chat
 
+import com.littlebit.chat.net.CloudHttpException
+import com.littlebit.chat.ui.BackgroundUnloadPolicy
+import com.littlebit.chat.ui.ChatUiState
 import com.littlebit.chat.ui.v4.MdBlock
 import com.littlebit.chat.ui.v4.MdParser
 import com.littlebit.chat.ui.v4.clampLorePage
@@ -8,6 +11,7 @@ import com.littlebit.chat.ui.v4.redactSecrets
 import com.littlebit.chat.ui.v4.stageExport
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Rule
@@ -45,6 +49,14 @@ class V4ReleaseRegressionTest {
         val blocks = MdParser.parse("2024. was a year\n")
         assertTrue(blocks.none { it is MdBlock.Bullet })
         assertTrue(blocks.single() is MdBlock.Paragraph)
+    }
+
+    @Test
+    fun bareOrderedMarkerWithNoItemTextStaysLiteral() {
+        // A marker with no item text after it is literal text, not an empty item.
+        val blocks = MdParser.parse("1.\n")
+        assertTrue(blocks.none { it is MdBlock.Bullet })
+        assertEquals("1.", (blocks.single() as MdBlock.Paragraph).text)
     }
 
     @Test
@@ -133,6 +145,47 @@ class V4ReleaseRegressionTest {
         assertFalse(first.name == second.name)
         assertEquals("first", first.readText())
         assertEquals("second", second.readText())
+    }
+
+    // ------------------------------------------------------- composer admission
+
+    @Test
+    fun rememberedModelKeepsSendAvailableAfterAnIdleUnload() {
+        val state = ChatUiState(input = "next question", modelLoaded = false, canReloadModel = true)
+        assertTrue(state.canDispatch)
+    }
+
+    @Test
+    fun attachmentOnlyDraftCanDispatch() {
+        val state = ChatUiState(input = "", modelLoaded = true, attachments = 1)
+        assertTrue(state.canDispatch)
+    }
+
+    @Test
+    fun emptyOrBusyDraftsCannotDispatch() {
+        assertFalse(ChatUiState(modelLoaded = true).canDispatch)
+        assertFalse(ChatUiState(input = "q", modelLoaded = true, busy = true).canDispatch)
+        assertFalse(ChatUiState(input = "q", modelLoaded = false, canReloadModel = false).canDispatch)
+    }
+
+    // ----------------------------------------------------- background unload
+
+    @Test
+    fun everyStoredUnloadPolicyMapsToItsRealDelay() {
+        assertNull(BackgroundUnloadPolicy.delayMillisFor("Off"))
+        assertNull(BackgroundUnloadPolicy.delayMillisFor("Never"))
+        assertEquals(0L, BackgroundUnloadPolicy.delayMillisFor("Immediately"))
+        assertEquals(60_000L, BackgroundUnloadPolicy.delayMillisFor("After 1 min"))
+        assertEquals(300_000L, BackgroundUnloadPolicy.delayMillisFor("After 5 min"))
+    }
+
+    // ------------------------------------------------------------ cloud retry
+
+    @Test
+    fun retryAfterTravelsWithTheFailureThatReceivedIt() {
+        val failure = CloudHttpException("HTTP 429: slow down", retryAfterSeconds = 42)
+        assertEquals(42, failure.retryAfterSeconds)
+        assertNull(CloudHttpException("HTTP 500: no header").retryAfterSeconds)
     }
 
     @Test

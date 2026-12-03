@@ -33,12 +33,6 @@ class OpenAiCloudClient(context: Context) : CloudClient {
 
     override fun clearApiKey() = keys.clear()
 
-    /** A67: last `Retry-After` header seen on a 429, cleared per request. */
-    @Volatile
-    private var retryAfter: Int? = null
-
-    override fun retryAfterSeconds(): Int? = retryAfter
-
     override suspend fun stream(request: CloudRequest, onDelta: (CloudChunk) -> Unit) = withContext(Dispatchers.IO) {
         val url = CloudEndpointValidator.chatCompletions(request.endpoint)
             ?: throw IOException(INVALID_ENDPOINT)
@@ -77,11 +71,13 @@ class OpenAiCloudClient(context: Context) : CloudClient {
             val code = connection.responseCode
             if (code !in 200..299) {
                 val body = readError(connection)
-                retryAfter = connection.getHeaderField("Retry-After")?.trim()?.toIntOrNull()
+                val retryAfter = connection.getHeaderField("Retry-After")?.trim()?.toIntOrNull()
                 val detail = JsonScan.stringField(body, "message") ?: body.take(400).ifBlank { "no response body" }
-                throw IOException(
+                // A67: Retry-After belongs to this response and travels with it.
+                throw CloudHttpException(
                     if (code == 401 || code == 403) "HTTP $code — check the API key in Settings → Cloud API. $detail"
                     else "HTTP $code: $detail",
+                    retryAfterSeconds = retryAfter,
                 )
             }
 
@@ -127,9 +123,12 @@ class OpenAiCloudClient(context: Context) : CloudClient {
             val code = connection.responseCode
             if (code !in 200..299) {
                 val body = readError(connection)
-                retryAfter = connection.getHeaderField("Retry-After")?.trim()?.toIntOrNull()
+                val retryAfter = connection.getHeaderField("Retry-After")?.trim()?.toIntOrNull()
                 val detail = JsonScan.stringField(body, "message") ?: body.take(400)
-                throw IOException("HTTP $code: ${detail.ifBlank { "no response body" }}")
+                throw CloudHttpException(
+                    "HTTP $code: ${detail.ifBlank { "no response body" }}",
+                    retryAfterSeconds = retryAfter,
+                )
             }
             val body = connection.inputStream.bufferedReader().use { reader ->
                 val text = StringBuilder()

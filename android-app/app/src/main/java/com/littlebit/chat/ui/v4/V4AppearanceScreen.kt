@@ -81,6 +81,43 @@ fun V4AppearanceScreen(
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
     var promptOpen by remember { mutableStateOf(false) }
     val tab = SettingsTab.entries[tabIndex.coerceIn(0, SettingsTab.entries.lastIndex)]
+    // A125: the backup export belongs to the screen, not to the DATA tab. A tab
+    // switch disposes the tab's coroutine scope, which used to strand a running
+    // export without its result. The launcher and its status now survive it.
+    val context = LocalContext.current
+    val exportScope = rememberCoroutineScope()
+    var exportStage by remember { mutableStateOf(BackupStage.IDLE) }
+    var exportDetail by remember { mutableStateOf("") }
+    val createBackup = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        exportStage = BackupStage.WRITING
+        exportDetail = ""
+        exportScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val payload = onExportChats()
+                    val stream = context.contentResolver.openOutputStream(uri)
+                        ?: error("The destination stream could not be opened.")
+                    stream.use { out ->
+                        out.write(payload.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                    payload.length
+                }
+            }
+            outcome
+                .onSuccess { chars ->
+                    exportStage = BackupStage.DONE
+                    exportDetail = "$chars characters written"
+                }
+                .onFailure {
+                    exportStage = BackupStage.FAILED
+                    exportDetail = it.message ?: "The backup could not be written."
+                }
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(palette.background).statusBarsPadding()) {
         V4ScreenHeader(
@@ -118,7 +155,9 @@ fun V4AppearanceScreen(
                     onOpenEngineSettings = onOpenEngineSettings,
                     onOpenDiagnostics = onOpenDiagnostics,
                     onEditPrompt = { promptOpen = true },
-                    onExportChats = onExportChats,
+                    exportStage = exportStage,
+                    exportDetail = exportDetail,
+                    onExport = { createBackup.launch("littlebit-chat-backup.json") },
                 )
             }
             Spacer(Modifier.height(36.dp))
@@ -130,6 +169,11 @@ fun V4AppearanceScreen(
             initial = settings.systemPrompt,
             onDismiss = { promptOpen = false },
             onSave = { text ->
+                // Same contract as the Engine Settings editor: the edited prompt is
+                // the Custom persona. Writing only systemPrompt left the old
+                // customPrompt to overwrite this edit on the next persona switch.
+                settings.customPrompt = text
+                settings.persona = "Custom"
                 settings.systemPrompt = text
                 promptOpen = false
             },
@@ -397,7 +441,7 @@ private fun ReadingTab(settings: SettingsStore) {
         "Background unload",
         settings.unloadPolicy,
         onClick = {
-            val options = listOf("Immediately", "After 1 min", "After 5 min", "Never")
+            val options = com.littlebit.chat.ui.BackgroundUnloadPolicy.APPEARANCE_OPTIONS
             val next = options[(options.indexOf(settings.unloadPolicy) + 1).mod(options.size)]
             settings.unloadPolicy = next
         },
@@ -414,46 +458,13 @@ private fun DataTab(
     onOpenEngineSettings: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onEditPrompt: () -> Unit,
-    onExportChats: () -> String,
+    exportStage: BackupStage,
+    exportDetail: String,
+    onExport: () -> Unit,
 ) {
     val palette = LocalV4Palette.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    // A126: the backup is produced on IO and streamed straight to the chosen
-    // document, and the row reports the real stage and payload size instead of a
-    // synthetic percentage.
-    var exportStage by remember { mutableStateOf(BackupStage.IDLE) }
-    var exportDetail by remember { mutableStateOf("") }
-    val createBackup = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json"),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        exportStage = BackupStage.WRITING
-        exportDetail = ""
-        scope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                runCatching {
-                    val payload = onExportChats()
-                    val stream = context.contentResolver.openOutputStream(uri)
-                        ?: error("The destination stream could not be opened.")
-                    stream.use { out ->
-                        out.write(payload.toByteArray(Charsets.UTF_8))
-                        out.flush()
-                    }
-                    payload.length
-                }
-            }
-            outcome
-                .onSuccess { chars ->
-                    exportStage = BackupStage.DONE
-                    exportDetail = "$chars characters written"
-                }
-                .onFailure {
-                    exportStage = BackupStage.FAILED
-                    exportDetail = it.message ?: "The backup could not be written."
-                }
-        }
-    }
+    // A126: the backup row reports the owner's real stage and payload size
+    // instead of a synthetic percentage.
     V4SectionRule("Prompt")
     V4SettingRow(
         "System prompt",
@@ -493,7 +504,7 @@ private fun DataTab(
             BackupStage.DONE -> "EXPORTED · $exportDetail"
             BackupStage.FAILED -> "FAILED · $exportDetail"
         },
-        onClick = if (exportStage == BackupStage.WRITING) null else ({ createBackup.launch("littlebit-chat-backup.json") }),
+        onClick = if (exportStage == BackupStage.WRITING) null else onExport,
         control = {
             Text(
                 when (exportStage) {

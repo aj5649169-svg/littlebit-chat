@@ -208,6 +208,11 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
             },
             onBack = { if (openBook != null) close() else onBack() },
             actions = {
+                // Import stays reachable once the shelf is populated; the empty
+                // state's shortcut disappears with the empty state.
+                if (books.isNotEmpty()) {
+                    V4Chip("IMPORT", selected = false, onClick = pickLorebook)
+                }
                 V4Chip(
                     if (listMode) "LIST EDIT" else "BOOK VIEW",
                     selected = listMode,
@@ -813,23 +818,33 @@ private fun LoreEntryEditor(
                 Text(it, style = V4Type.monoSm, color = v4StatusInk(V4Tone.ERROR))
                 Spacer(Modifier.height(8.dp))
             }
-            V4Field(title, { title = it }, label = "Page title", singleLine = true)
-            Spacer(Modifier.height(8.dp))
-            V4Field(keys, { keys = it }, label = "Keyword triggers (comma separated)", mono = true, singleLine = true)
-            Spacer(Modifier.height(8.dp))
-            V4Field(content, { content = it }, label = "Page content", minHeight = 120.dp)
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                V4Field(
-                    order,
-                    { order = it.filter { ch -> ch.isDigit() } },
-                    label = "Insertion order",
-                    mono = true,
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(10.dp))
-                V4Toggle(checked = enabled, onCheckedChange = { enabled = it }, label = "Active")
+            // A long imported page can exceed the dialog height. The fields scroll
+            // inside a bounded region and the action row stays outside it, so SAVE
+            // and CANCEL remain reachable at any entry size.
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                V4Field(title, { title = it }, label = "Page title", singleLine = true)
+                Spacer(Modifier.height(8.dp))
+                V4Field(keys, { keys = it }, label = "Keyword triggers (comma separated)", mono = true, singleLine = true)
+                Spacer(Modifier.height(8.dp))
+                V4Field(content, { content = it }, label = "Page content", minHeight = 120.dp)
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    V4Field(
+                        order,
+                        { order = it.filter { ch -> ch.isDigit() } },
+                        label = "Insertion order",
+                        mono = true,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    V4Toggle(checked = enabled, onCheckedChange = { enabled = it }, label = "Active")
+                }
             }
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -57,6 +57,8 @@ import com.littlebit.chat.studio.ImageProgress
 import com.littlebit.chat.studio.ImageStallWatchdog
 import com.littlebit.chat.studio.StudioState
 import com.littlebit.chat.net.CloudClient
+import com.littlebit.chat.net.CloudEndpointValidator
+import com.littlebit.chat.net.CloudHttpException
 import com.littlebit.chat.net.CloudPreset
 import com.littlebit.chat.net.CloudRequest
 import com.littlebit.chat.web.Search
@@ -152,8 +154,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         inputFlow(),
         busyFlow(),
         sessionFlow(),
-        snapshotFlow { Triple(unloadBannerReason, settings.activeLorebookId, lorebookStore.books.size) }
-            .distinctUntilChanged(),
+        liveFlow(),
     ) { messages, input, busy, session, _ -> snapshotOf(messages, input, busy, session) }
         .stateIn(
             scope = viewModelScope,
@@ -250,6 +251,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         persona = settings.persona,
         attachments = (if (attachment != null) 1 else 0) + (if (imageAttachment != null) 1 else 0),
         unloadBannerVisible = unloadBannerReason != null,
+        // A remembered model can be reloaded and the draft replayed, so Send must
+        // stay available after an idle unload instead of requiring isLoaded.
+        canReloadModel = settings.lastModelPath != null,
     )
 
     private fun currentMessagesFlow(): Flow<List<ChatMessage>> =
@@ -269,6 +273,48 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun sessionFlow(): Flow<ChatSession?> =
         snapshotFlow { currentSession }.distinctUntilChanged()
+
+    /**
+     * Every independently changing field [snapshotOf] reads from Compose state.
+     *
+     * The stream text, prefill progress, attachments and errors had no observed
+     * upstream flow: once `busyFlow()` emitted `true`, a chunk, a prefill update
+     * or an attachment could not trigger another emission, so the streaming row
+     * stayed on its waiting state until the reply committed. Reading all of them
+     * in one `snapshotFlow` makes each change produce a new snapshot.
+     */
+    private fun liveFlow(): Flow<List<Any?>> = snapshotFlow {
+        listOf<Any?>(
+            rawStream,
+            streamActive,
+            isPrefilling,
+            promptProgress,
+            promptDecoded,
+            chatError,
+            isLoaded,
+            modelInfo,
+            used,
+            capacity,
+            lastTps,
+            lastTokens,
+            fastMode,
+            settings.cloudMode,
+            searchQuery,
+            notes,
+            attachment,
+            imageAttachment,
+            unloadBannerReason,
+            settings.activeLorebookId,
+            lorebookStore.books.size,
+            assistants,
+            activeAssistantId,
+            characters,
+            lorebooks,
+            settings.systemPrompt,
+            settings.persona,
+            settings.lastModelPath,
+        )
+    }.distinctUntilChanged()
 
     // ------------------------------------------------ assistants & context notes
     private val assistantStore = AssistantStore(app)
@@ -371,6 +417,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var cloudModels by mutableStateOf<List<String>>(emptyList())
         private set
+
+    /** Outcome of the current model-list request; null until that request fails. */
+    var cloudFetchError by mutableStateOf<String?>(null)
+        private set
     var cloudBusy by mutableStateOf(false)
         private set
     private var cloudJob: Job? = null
@@ -389,7 +439,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return "The base endpoint is empty."
         val parsed = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return "The endpoint is not a URI."
-        if (!parsed.scheme.equals("https", true)) return "Use an https endpoint."
+        // The transport validator already allows cleartext only for loopback and
+        // private LAN hosts, so a LAN Ollama endpoint accepted by Engine Settings
+        // must not be rejected here.
+        val tls = parsed.scheme.equals("https", true)
+        val lanHttp = parsed.scheme.equals("http", true) &&
+            CloudEndpointValidator.isPrivateHost(parsed.host.orEmpty())
+        if (!tls && !lanHttp) {
+            return "Use an https endpoint, or http for a private LAN or loopback host."
+        }
         if (parsed.host.isNullOrBlank()) return "The endpoint has no host."
         return null
     }
@@ -1175,9 +1233,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (canCancelLoad) cancelModelLoad()
         if (!isGenerating && !benchmarking) cancelPrewarm()
         backgroundJob?.cancel()
-        if (settings.unloadPolicy == "Off") return
+        // Both option sets are honoured through one mapping: Never and Off keep
+        // the model resident, After 1 min and After 5 min wait, Immediately does not.
+        val delayMillis = BackgroundUnloadPolicy.delayMillisFor(settings.unloadPolicy) ?: return
         backgroundJob = viewModelScope.launch {
-            if (settings.unloadPolicy == "After 1 min") delay(60000.milliseconds)
+            if (delayMillis > 0L) delay(delayMillis.milliseconds)
             while (busy) delay(500.milliseconds)
             if (isLoaded) unloadModel(reason = "Model unloaded while in background to save RAM")
         }
@@ -1296,7 +1356,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // a crash: name it once here, and refuse further model loads below.
         engine.initError?.let { chatError = it }
         viewModelScope.launch {
-            engine.loadedFlow.collect { isLoaded = it }
+            engine.loadedFlow.collect { loaded ->
+                isLoaded = loaded
+                // A133: a successful replacement load proves the dispatcher is
+                // healthy again. Drop only the failure text this lock owns, so a
+                // newer unrelated chat error survives.
+                if (loaded) {
+                    val stale = engineFailure
+                    if (stale != null) {
+                        engineFailure = null
+                        if (chatError == stale) chatError = null
+                    }
+                }
+            }
         }
         // `Dispatchers.Main` (not immediate) runs after construction, so the
         // collector cannot touch `rawStream` before its property initializer.
@@ -3097,6 +3169,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         invalidateDraft()
         syncActiveToStore()
         return true
+    }
+
+    /**
+     * Rewrites one message identified by id, not by the index the sheet captured.
+     *
+     * A committed reply can trim the leading loaded rows, which shifts every turn
+     * after it down one index. Resolving the id at Save time keeps the edit on the
+     * turn the user opened, and refuses when that turn is no longer loaded.
+     */
+    fun editMessageById(id: String, content: String): Boolean {
+        val index = currentMessages.indexOfFirst { it.id == id }
+        if (index < 0) return false
+        return editMessage(index, content)
     }
 
     /**
@@ -5101,21 +5186,29 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (!cloudSupported || cloudBusy) return
         cloudBusy = true
         cloudAuthFailed = false
+        // A fresh handshake owns its own result: the previous provider's model
+        // list must not be reported as this request's success.
+        cloudModels = emptyList()
+        cloudFetchError = null
         stopCloudRetryCountdown()
         viewModelScope.launch {
             try {
                 val models = withContext(Dispatchers.IO) { cloudClient.listModels(settings.cloudEndpoint) }
                 cloudModels = models.take(200)
                 cloudAuthFailed = false
-                if (models.isEmpty()) chatError = "The provider returned no models."
+                if (models.isEmpty()) {
+                    cloudFetchError = "The provider returned no models."
+                    chatError = "The provider returned no models."
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 val message = e.message ?: e.javaClass.simpleName
+                cloudFetchError = message
                 // A68: only the provider's own status can mark the credential wrong.
                 cloudAuthFailed = message.contains("HTTP 401") || message.contains("HTTP 403")
-                // A67: the countdown exists only when the provider sent Retry-After.
-                startCloudRetryCountdown(cloudClient.retryAfterSeconds())
+                // A67: the countdown exists only when this request carried Retry-After.
+                startCloudRetryCountdown((e as? CloudHttpException)?.retryAfterSeconds)
                 chatError = "Fetch models: $message"
             } finally {
                 cloudBusy = false

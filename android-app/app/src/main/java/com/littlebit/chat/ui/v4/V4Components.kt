@@ -592,6 +592,8 @@ fun V4Field(
     imeAction: ImeAction = ImeAction.Default,
     minLines: Int = 1,
     maxLines: Int = Int.MAX_VALUE,
+    /** Accessibility name for the editable control itself, not a sibling label. */
+    semanticsLabel: String? = null,
 ) {
     val p = LocalV4Palette.current
     var focused by remember { mutableStateOf(false) }
@@ -617,7 +619,14 @@ fun V4Field(
             visualTransformation = if (masked) PasswordVisualTransformation('•') else VisualTransformation.None,
             modifier = Modifier
                 .fillMaxWidth()
-                .onFocusChanged { focused = it.isFocused },
+                .onFocusChanged { focused = it.isFocused }
+                .then(
+                    if (semanticsLabel != null) {
+                        Modifier.semantics { contentDescription = semanticsLabel }
+                    } else {
+                        Modifier
+                    },
+                ),
             decorationBox = { innerTextField ->
                 Column(Modifier.fillMaxWidth()) {
                     Box(

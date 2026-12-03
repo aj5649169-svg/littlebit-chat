@@ -213,7 +213,7 @@ DURATION_VALUE = re.compile(r"(?<![\w.-])(\d+(?:\.\d+)?)(ms|s)(?![\w-])|duration
 INVENTORY = {
     "durations": (
         STYLE | JSX | SFC | SCRIPT,
-        lambda line: collect_durations(line),  # the shorthand needs context
+        collect_durations,  # every matching group is a duration; the shorthand needs context
         "Durations in use. A designed system has three to five. Fifteen is an accident.",
     ),
     "easings": (
@@ -245,7 +245,7 @@ INVENTORY = {
     ),
     "fonts": (
         STYLE | JSX | SFC | SCRIPT | HTML,
-        lambda line: collect_fonts(line),
+        collect_fonts,
         "Font families named in the code. No verdict: each one should be a family the thesis "
         "names, for the reason it gives.",
     ),

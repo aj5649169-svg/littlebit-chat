@@ -265,7 +265,11 @@ fun V4Markdown(
     modifier: Modifier = Modifier,
     bodyColor: Color = LocalV4Palette.current.onSurface,
     compact: Boolean = false,
+    /** A160: the saved Reading size; null keeps the design-system body size. */
+    bodySize: androidx.compose.ui.unit.TextUnit? = null,
 ) {
+    val bodyStyle = if (bodySize != null) V4Type.bodyLg.copy(fontSize = bodySize) else V4Type.bodyLg
+    val bulletStyle = if (bodySize != null) V4Type.bodyMd.copy(fontSize = bodySize) else V4Type.bodyMd
     val p = LocalV4Palette.current
     val blocks = remember(content) { MdParser.parse(content) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)) {
@@ -273,7 +277,7 @@ fun V4Markdown(
             when (block) {
                 is MdBlock.Paragraph -> Text(
                     text = inlineSpans(block.text, p.primary),
-                    style = V4Type.bodyLg,
+                    style = bodyStyle,
                     color = bodyColor,
                 )
                 is MdBlock.Heading -> Text(
@@ -294,7 +298,7 @@ fun V4Markdown(
                     )
                     Text(
                         text = inlineSpans(block.text, p.primary),
-                        style = V4Type.bodyMd,
+                        style = bulletStyle,
                         color = bodyColor,
                         modifier = Modifier.weight(1f),
                     )

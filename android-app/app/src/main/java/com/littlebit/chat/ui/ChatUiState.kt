@@ -65,11 +65,25 @@ data class ChatUiState(
     val attachments: Int = 0,
     val unloadBannerVisible: Boolean = false,
     val editingMessageIndex: Int? = null,
+    /** A model path is remembered, so Send can reload it before dispatching. */
+    val canReloadModel: Boolean = false,
 ) {
     val hasStream: Boolean get() = stream.isNotEmpty()
     val contextFraction: Float
         get() = if (contextCapacity > 0) (usedTokens.toFloat() / contextCapacity).coerceIn(0f, 1f) else 0f
     val canSend: Boolean get() = input.isNotBlank() && !busy && (modelLoaded || cloudMode)
+
+    /**
+     * The composer's dispatch gate.
+     *
+     * Matches what the view model actually accepts: a draft or an attachment, an
+     * idle engine, and either a loaded model, a cloud route or a remembered model
+     * that can be reloaded first. `canSend` stays the stricter text-only check.
+     */
+    val canDispatch: Boolean
+        get() = !busy &&
+            (modelLoaded || cloudMode || canReloadModel) &&
+            (input.isNotBlank() || attachments > 0)
 
     /** True when the newest reply carries swipes, so a switcher is worth drawing. */
     val swipesVisible: Boolean get() = messages.lastOrNull()?.hasSwipes == true

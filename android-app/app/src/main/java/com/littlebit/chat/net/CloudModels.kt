@@ -1,5 +1,19 @@
 package com.littlebit.chat.net
 
+import java.io.IOException
+
+/**
+ * A provider HTTP failure that carried this request's own `Retry-After`.
+ *
+ * The delay travels with the failure instead of a field shared by the model-list
+ * and stream requests, so a later failure that never reached an HTTP response
+ * cannot reuse an earlier provider's countdown.
+ */
+class CloudHttpException(
+    message: String,
+    val retryAfterSeconds: Int? = null,
+) : IOException(message)
+
 /** A single OpenAI-compatible chat completion request. */
 data class CloudRequest(
     val endpoint: String,

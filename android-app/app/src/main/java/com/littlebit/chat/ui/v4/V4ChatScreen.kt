@@ -124,8 +124,13 @@ fun V4ChatScreen(
     val listScrolled by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
     }
-    var editingIndex by remember { mutableStateOf<Int?>(null) }
+    // The edit target is the message id, not its position: a committed reply can
+    // trim the loaded list and shift every later index.
+    var editingId by remember { mutableStateOf<String?>(null) }
     var editDraft by remember { mutableStateOf("") }
+    // A160: the Reading tab's saved size applies to message bodies; the system
+    // font scale still stacks on top of it.
+    val bodySize = vm.settings.font.sp
     var elapsedSeconds by remember { mutableIntStateOf(0) }
     var busySince by remember { mutableLongStateOf(0L) }
     var micDenied by remember { mutableStateOf(false) }
@@ -244,7 +249,9 @@ fun V4ChatScreen(
                     clearSweep.animateTo(1f, tween(motion.duration(360), easing = V4Ease.Struct))
                 }
             }
-            if (state.messages.isEmpty() && state.stream.isEmpty() && !state.busy) {
+            // An error on an otherwise empty conversation must still be visible:
+            // it is rendered as an item of the list branch below.
+            if (state.messages.isEmpty() && state.stream.isEmpty() && !state.busy && state.chatError == null) {
                 EmptyConversation(
                     modelLoaded = state.modelLoaded,
                     onPrompt = { prompt -> vm.onInputChange(prompt) },
@@ -281,10 +288,11 @@ fun V4ChatScreen(
                             UserTurn(
                                 message = message,
                                 index = index,
-                                editing = editingIndex == index,
+                                bodySize = bodySize,
+                                editing = editingId == message.id,
                                 onCopy = { clipboard.setText(AnnotatedString(message.visibleContent)) },
                                 onEdit = {
-                                    editingIndex = index
+                                    editingId = message.id
                                     editDraft = message.visibleContent
                                 },
                                 onDelete = { vm.removeMessage(index) },
@@ -293,6 +301,7 @@ fun V4ChatScreen(
                             AssistantTurn(
                                 message = message,
                                 index = index,
+                                bodySize = bodySize,
                                 isLast = index == state.messages.lastIndex,
                                 thinkingSeconds = vm.lastThinkingSeconds,
                                 onCopy = { clipboard.setText(AnnotatedString(message.visibleContent)) },
@@ -300,7 +309,7 @@ fun V4ChatScreen(
                                 onContinue = { vm.continueReply(index) },
                                 onDelete = { vm.removeMessage(index) },
                                 onEdit = {
-                                    editingIndex = index
+                                    editingId = message.id
                                     editDraft = message.visibleContent
                                 },
                                 onListen = { vm.speak(message.id, message.visibleContent) },
@@ -314,6 +323,7 @@ fun V4ChatScreen(
                         item(key = "live-stream") {
                             StreamingTurn(
                                 text = state.stream,
+                                bodySize = bodySize,
                                 cancelling = vm.isStopping,
                                 elapsedSeconds = elapsedSeconds,
                                 onStop = { vm.stopGeneration() },
@@ -500,14 +510,14 @@ fun V4ChatScreen(
         }
     }
 
-    editingIndex?.let { index ->
+    editingId?.let { id ->
         EditMessageSheet(
             initial = editDraft,
-            onDismiss = { editingIndex = null },
+            onDismiss = { editingId = null },
             onSave = { text ->
                 // Keep the sheet open on a refused edit so the draft is not lost.
-                val saved = vm.editMessage(index, text)
-                if (saved) editingIndex = null
+                val saved = vm.editMessageById(id, text)
+                if (saved) editingId = null
                 saved
             },
         )
@@ -532,6 +542,7 @@ private fun modelLabel(raw: String): String {
 private fun UserTurn(
     message: ChatMessage,
     index: Int,
+    bodySize: androidx.compose.ui.unit.TextUnit,
     editing: Boolean,
     onCopy: () -> Unit,
     onEdit: () -> Unit,
@@ -577,7 +588,7 @@ private fun UserTurn(
         ) {
             Text(
                 text = message.visibleContent,
-                style = V4Type.bodyLg,
+                style = V4Type.bodyLg.copy(fontSize = bodySize),
                 color = palette.onSurface,
             )
         }
@@ -597,6 +608,7 @@ private fun UserTurn(
 private fun AssistantTurn(
     message: ChatMessage,
     index: Int,
+    bodySize: androidx.compose.ui.unit.TextUnit,
     isLast: Boolean,
     thinkingSeconds: Double?,
     onCopy: () -> Unit,
@@ -770,7 +782,7 @@ private fun AssistantTurn(
                 },
         )
         Spacer(Modifier.height(8.dp))
-        V4Markdown(message.visibleContent)
+        V4Markdown(message.visibleContent, bodySize = bodySize)
         if (message.cutOff) {
             Spacer(Modifier.height(4.dp))
             Text("REPLY CUT OFF", style = V4Type.monoSm, color = v4StatusInk(V4Tone.WARNING))
@@ -798,7 +810,13 @@ private fun AssistantTurn(
 }
 
 @Composable
-private fun StreamingTurn(text: String, cancelling: Boolean, elapsedSeconds: Int, onStop: () -> Unit) {
+private fun StreamingTurn(
+    text: String,
+    bodySize: androidx.compose.ui.unit.TextUnit,
+    cancelling: Boolean,
+    elapsedSeconds: Int,
+    onStop: () -> Unit,
+) {
     val palette = LocalV4Palette.current
     val motion = LocalV4Motion.current
     // A36: every appended chunk steps the body in from 0.82 alpha. The value is
@@ -833,7 +851,7 @@ private fun StreamingTurn(text: String, cancelling: Boolean, elapsedSeconds: Int
         }
         Spacer(Modifier.height(8.dp))
         Box(Modifier.graphicsLayer { alpha = reveal.value }) {
-            V4Markdown(text)
+            V4Markdown(text, bodySize = bodySize)
         }
         Spacer(Modifier.height(12.dp))
         V4ProgressTrack(fraction = null, active = !cancelling)
@@ -995,9 +1013,7 @@ private fun Composer(
 
             // A send is valid with text, with an attachment, or with a draft carried
             // across a model reload; the view model makes the final call.
-            val canDispatch = !state.busy &&
-                (state.modelLoaded || state.cloudMode) &&
-                (state.input.isNotBlank() || state.attachments > 0)
+            val canDispatch = state.canDispatch
             Row(verticalAlignment = Alignment.Bottom) {
                 V4IconButton(LbIcons.Attach, "Composer tools", onClick = { toolsOpen = true })
                 // A42: the composer grows with its content instead of jumping.

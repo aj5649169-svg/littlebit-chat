@@ -566,6 +566,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                             modifier = Modifier.fillMaxWidth(),
                             minLines = 3,
                             label = { Text("{{system}}, {{history}}, {{prompt}} placeholders") },
+                            fieldName = "Custom template",
                         )
                     }
                 }
@@ -678,6 +679,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         value = stopText,
                         onValueChange = { stopText = it; settings.stopStrings = it },
                         label = { Text("One hard stop per line (max 8 · 64 chars each; enforced in the generation loop)") },
+                        fieldName = "Stop strings",
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 3,
                     )
@@ -706,6 +708,7 @@ private fun SettingsHub(onOpen: (String) -> Unit) {
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             label = { Text("Search settings") },
+            fieldName = "Search settings",
         )
         Spacer(Modifier.height(8.dp))
         if (shown.isEmpty()) {
@@ -896,6 +899,7 @@ private fun SamplerSuite(settings: SettingsStore) {
                 }
             },
             label = { Text("Seed lock (−1 = random)") },
+            fieldName = "Seed lock",
             supportingText = {
                 if (!seedValid) Text("Enter −1 or an integer from 0 to ${SamplerConfig.MAX_SEED}.")
             },
@@ -1147,6 +1151,7 @@ private fun CloudSettings(vm: ChatViewModel) {
             value = endpoint,
             onValueChange = { endpoint = it; settings.cloudEndpoint = it },
             label = { Text("Base URL") },
+            fieldName = "Base URL",
             singleLine = true,
             isError = !valid,
             modifier = Modifier.fillMaxWidth(),
@@ -1162,6 +1167,7 @@ private fun CloudSettings(vm: ChatViewModel) {
             value = model,
             onValueChange = { model = it; settings.cloudModel = it },
             label = { Text("Model ID") },
+            fieldName = "Model ID",
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -1187,6 +1193,7 @@ private fun CloudSettings(vm: ChatViewModel) {
             value = key,
             onValueChange = { key = it },
             label = { Text(if (hasKey) "Replace API key" else "API key") },
+            fieldName = "API key",
             singleLine = true,
             visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
@@ -1553,6 +1560,8 @@ private fun SettingsField(
     supportingText: @Composable (() -> Unit)? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     visualTransformation: VisualTransformation = VisualTransformation.None,
+    /** Name exposed by the editable control; the label above is only visual. */
+    fieldName: String? = null,
 ) {
     Column(modifier.fillMaxWidth()) {
         label?.invoke()
@@ -1565,6 +1574,7 @@ private fun SettingsField(
             minHeight = if (singleLine) 48.dp else 72.dp,
             masked = visualTransformation is PasswordVisualTransformation,
             keyboardType = keyboardOptions.keyboardType,
+            semanticsLabel = fieldName,
         )
         supportingText?.invoke()
         if (isError) {

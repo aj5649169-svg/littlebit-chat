@@ -146,7 +146,9 @@ fun V4AssistantsScreen(
                     )
                 }
             } else {
-                items(vm.characters, key = { it.id }) { card ->
+                // Namespaced keys: a card whose stored id is "cards-head" must not
+                // collide with the static section header in the same list.
+                items(vm.characters, key = { "card-${it.id}" }) { card ->
                     CharacterRow(
                         card = card,
                         linkedTo = vm.assistants.firstOrNull { it.linkedCharacterId == card.id }?.name,

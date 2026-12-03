@@ -594,10 +594,13 @@ fun V4CloudScreen(vm: ChatViewModel, onBack: () -> Unit) {
         if (!verifySawBusy) return@LaunchedEffect
         verifying = false
         verifySawBusy = false
-        status = if (vm.cloudModels.isEmpty()) {
-            "HANDSHAKE FAILED · no models returned"
-        } else {
-            "${vm.cloudModels.size} MODELS RETURNED"
+        // The models and the error both belong to the request that just finished;
+        // a failed verification can no longer report a previous provider's list.
+        val failure = vm.cloudFetchError
+        status = when {
+            failure != null -> "HANDSHAKE FAILED · $failure"
+            vm.cloudModels.isEmpty() -> "HANDSHAKE FAILED · no models returned"
+            else -> "${vm.cloudModels.size} MODELS RETURNED"
         }
     }
 

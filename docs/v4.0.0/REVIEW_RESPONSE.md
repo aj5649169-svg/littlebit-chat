@@ -84,3 +84,71 @@ are not device-verified.
 - Missing disclosure: **-0**.
 
 Net: **100 + 20 + 10 + 10 - 10 = 130**, with the Bunshin item carried as the single disclosed deduction. It is not device evidence.
+
+---
+
+# Second remediation pass — head `e919431`
+
+Full CodeRabbit review `6170660999` (34975-character summary + five overflow comments,
+parts 1/5–5/5) and the Advanced CodeQL annotations were retrieved from the GitHub API and
+re-checked against this head. Findings already fixed at `e919431` are listed under
+"Outdated" with the code that fixes them; only still-valid findings were edited.
+
+## Still-valid findings fixed in this pass
+
+| Finding | Root cause in the reviewed code | Fix | Regression check |
+| :--- | :--- | :--- | :--- |
+| `V4ChatScreen`: stream/prefill/attachment updates never republish | `uiState` combined `currentMessagesFlow`, `inputFlow`, `busyFlow`, `sessionFlow` and only `Triple(unloadBanner, activeLorebook, books.size)`. `stream`, `promptProgress`, `chatError`, attachments and `isLoaded` were read inside the transform, not observed, so after `busyFlow()` emitted `true` no chunk or prefill update could emit again | One `liveFlow()` `snapshotFlow` over every independently changing field `snapshotOf` reads; each chunk, prefill update, attachment and error now produces a snapshot | source review of the combine; no device run |
+| `V4ChatScreen`: Send disabled after an idle unload | The button required `modelLoaded || cloudMode`, so `vm.send()` never reached its existing `RELOAD` (reload-and-replay) branch | `ChatUiState.canDispatch` matches the view model's admission: draft or attachment, idle, with a loaded, cloud or remembered model. The composer uses it; `canSend` stays the strict text-only check | `V4ReleaseRegressionTest.rememberedModelKeepsSendAvailableAfterAnIdleUnload`, `attachmentOnlyDraftCanDispatch`, `emptyOrBusyDraftsCannotDispatch` |
+| `V4ChatScreen`: edits could land on the wrong turn | The sheet captured a transcript index; a committed reply that trims leading rows shifts every later index | The sheet holds the message **id**; `ChatViewModel.editMessageById` resolves the current index at Save time and refuses when the turn is no longer loaded | source review; the refusal path is the existing `editMessage` guard |
+| `V4ChatScreen`: engine errors hidden on an empty conversation | The error was only an item of the non-empty branch | An empty conversation with a non-null `chatError` now renders the list branch, which shows the error module with its RETRY/DIAGNOSTICS actions | source review |
+| `V4ChatScreen`: saved Reading size ignored | Message bodies used fixed `V4Type.bodyLg` / Markdown styles | `V4Markdown` takes a `bodySize`; user, assistant and streaming turns derive it from `settings.font`, system font scale still stacks | source review |
+| `V4AppearanceScreen`: unload options the ViewModel did not implement | `backgrounded()` only understood `Off` and `After 1 min`; `Never` and `After 5 min` unloaded immediately | `BackgroundUnloadPolicy.delayMillisFor` maps `Off`/`Never` → resident, 1 min, 5 min, `Immediately` → 0; both screens read the same table | `V4ReleaseRegressionTest.everyStoredUnloadPolicyMapsToItsRealDelay` |
+| `V4AppearanceScreen`: prompt save kept the old `customPrompt` | The dialog wrote only `systemPrompt`, so selecting Custom later restored the previous custom prompt | The save sets `customPrompt`, `persona = "Custom"` and `systemPrompt` together, matching the Engine Settings editor | source review |
+| `V4AppearanceScreen`: accepted backup lost on tab switch | The export coroutine and its status lived in `DataTab`, which is disposed by a tab change | Launcher, coroutine scope and status are hoisted to `V4AppearanceScreen`; success is reported only after the stream closes | source review |
+| `ChatViewModel`: stale engine failure survived a good reload | A successful Model Hub load cleared the lock visually (`isLoaded`) but kept `engineFailure`, which replaced the composer again after the next unload | The `loadedFlow` collector clears `engineFailure`, and only the matching stale `chatError`, on a successful load | source review |
+| `ChatViewModel`: Cloud screen rejected private-LAN http | `cloudEndpointProblem()` required https for every host, while the transport validator allows http for loopback/LAN | The screen validator uses `CloudEndpointValidator.isPrivateHost` for the scheme rule and keeps the host check | source review |
+| `OpenAiCloudClient`: Retry-After leaked between requests | A single `@Volatile retryAfter` field was shared by the model-list and stream calls | `CloudHttpException` carries this response's `retryAfterSeconds`; the field and its shared read are gone and `fetchCloudModels` reads the exception | `V4ReleaseRegressionTest.retryAfterTravelsWithTheFailureThatReceivedIt` |
+| `V4Screens`: verification reported a previous provider's models | The completion effect read `vm.cloudModels`, which kept provider A's list when provider B failed | A fetch clears `cloudModels` and `cloudFetchError` at start; the effect reports this request's error (or empty result) | source review |
+| `V4LorebookScreen`: page editor actions unreachable | Long fields pushed SAVE/CANCEL out of the dialog | Fields scroll inside a bounded region; the action row is outside it | source review |
+| `V4LorebookScreen`: no import after the first volume | Import existed only in the empty state | `IMPORT` is in the shelf header whenever books are present | source review |
+| `V4AssistantsScreen`: card key collision | `items(key = { it.id })` can equal the static `cards-head` key | Card keys are namespaced `card-<id>`; the raw id is still used for linking and deletion | source review |
+| `SettingsScreen`: settings fields had no accessible name | `SettingsField` rendered the label as a sibling; `V4Field` never named the editable control | `V4Field` accepts `semanticsLabel` and applies it to the `BasicTextField`; `SettingsField` forwards `fieldName` from all seven labelled call sites | source review; not device-verified with TalkBack |
+| Genjutsu `audit.py`: CodeQL unnecessary lambda | Two inventory extractors wrapped a function in `lambda line: f(line)` | Direct function references | CodeQL (Python) on CI |
+
+## Outdated at this head (no change)
+
+| Finding | Evidence |
+| :--- | :--- |
+| `V4ChatScreen`: jump control inside `LazyColumn`; `LocalV4Motion` in `remember`/effect | The control is an overlay sibling of the list (lines 365–405) and `AssistantTurn` captures `LocalV4Motion.current` in the composable body before `remember`/`LaunchedEffect` |
+| `V4ChatScreen`: composer size / jump transitions ignore reduced motion | `animateContentSize` is only applied when `!motion.reduced`; the jump alpha/label already use `snap()` under reduced motion |
+| `V4V4Components`: chip/toggle/segment expose no state | `V4Chip` uses `selectable(role = Checkbox)`, `V4Toggle` uses `toggleable(value, role = Switch)`, `V4Segmented` uses `selectable(role = Tab)` |
+| `V4Field`: line limits dropped | `SettingsField` forwards `minLines`/`maxLines`; `V4Field` passes both to `BasicTextField` |
+| `V4Motion`: pressure read only during composition | `rememberDevicePressure` stores pressure in `mutableStateOf` and updates from power-save, thermal and memory callbacks with disposal |
+| `V4Screens`: cloud form not scrollable | The form column carries `verticalScroll(rememberScrollState())` |
+| `V4Shell`: Cloud entry points in the Offline flavor | `CLOUD` is gated by `vm.cloudSupported` at route resolution and in the drawer and Tools rows |
+| `V4Shell`: route lost on recreation | `routeName` and `routeBack` are `rememberSaveable` |
+| `V4Screens`: diagnostics written outside the provider directory | `stageExport(cacheDir/exports)` matches `@xml/export_paths`; display already runs the residual-secret gate |
+| `V4LorebookScreen`: document read on the UI dispatcher / unhandled read failure | `readLorebookDocument` is `suspend`, runs `withContext(Dispatchers.IO)`, catches `Exception` (rethrowing cancellation) and returns `Unreadable` |
+| `.agents/skills` guide findings (gesture, accessibility, slider, Swift bridge, frontmatter, body length) | Vendored third-party reference prose, not application code. Changing it would misrepresent the upstream skill; no app behaviour depends on it. Left unchanged deliberately |
+
+## Verification level
+
+- GitHub Actions is the only compiler in this workspace (AGENTS.md §3): no local Gradle/JDK/NDK
+  was installed or invoked, so compilation and the new JVM tests are **CI-gated, not run here**.
+- All source changes were reviewed against the current head for imports, call sites and Compose
+  scoping; `git diff --check` is clean.
+- Not device-verified: accessibility naming with TalkBack, reduced-motion branches, the export
+  flow, and the streaming UI under a real engine.
+
+## Task ledger (second pass)
+
+| Task | Status | Evidence |
+| :--- | :--- | :--- |
+| Fetch the remote branch rather than a local checkpoint | done | `git ls-remote` → `e919431`; worktree reset to it |
+| Retrieve the complete review (summary, inline, overflow, security) | done | GitHub API review `6170660999` + overflow comments `7379791141`–`7379796180` + 24 inline comments + CodeQL annotations |
+| Fix every still-valid app finding | done | 16 rows above, each with file and mechanism |
+| Regression tests for new pure logic | done | six new JVM cases in `V4ReleaseRegressionTest` |
+| Skip vendored skill-doc findings with reason | done | row above |
+| Compile and run tests | **CI** | pushed; the `static-analysis`/`qodana`/CodeQL and APK workflows run on GitHub |
+| Device verification | **not done** | no device on this host |
