@@ -88,6 +88,7 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
     var listMode by remember { mutableStateOf(settings.v4LoreView == "List") }
     var editorTarget by remember { mutableStateOf<LoreEntry?>(null) }
     var editorBook by remember { mutableStateOf<Lorebook?>(null) }
+    var loreSaveError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val haptics = rememberV4Haptics()
     // A149/A150: optional cover parallax. The policy gate is checked inside, so
@@ -242,6 +243,7 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 onEditEntry = { entry ->
                     editorBook = openBook
                     editorTarget = entry
+                    loreSaveError = null
                 },
                 onDeleteEntry = { entry ->
                     vm.saveLorebook(openBook.copy(entries = openBook.entries.filterNot { it.id == entry.id }))
@@ -255,6 +257,7 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         content = "",
                         keys = emptyList(),
                     )
+                    loreSaveError = null
                 },
                 onActivate = {
                     vm.selectLorebook(if (settings.activeLorebookId == openBook.id) "" else openBook.id)
@@ -376,6 +379,7 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
             entry = target,
             isNew = editorBook?.entries?.none { it.id == target.id } ?: true,
             onDismiss = { editorTarget = null; editorBook = null },
+            saveError = loreSaveError,
             onSave = { entry ->
                 val book = editorBook
                 if (book != null) {
@@ -388,6 +392,9 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     if (vm.saveLorebook(updated)) {
                         editorTarget = null
                         editorBook = null
+                        loreSaveError = null
+                    } else {
+                        loreSaveError = "SAVE FAILED · THE DRAFT IS RETAINED"
                     }
                 }
             },
@@ -691,6 +698,7 @@ private fun LoreEntryEditor(
     entry: LoreEntry,
     isNew: Boolean,
     onDismiss: () -> Unit,
+    saveError: String?,
     onSave: (LoreEntry) -> Unit,
 ) {
     val palette = LocalV4Palette.current
@@ -708,6 +716,10 @@ private fun LoreEntryEditor(
                 color = palette.onSurface,
             )
             Spacer(Modifier.height(8.dp))
+            saveError?.let {
+                Text(it, style = V4Type.monoSm, color = v4StatusInk(V4Tone.ERROR))
+                Spacer(Modifier.height(8.dp))
+            }
             V4Field(title, { title = it }, label = "Page title", singleLine = true)
             Spacer(Modifier.height(8.dp))
             V4Field(keys, { keys = it }, label = "Keyword triggers (comma separated)", mono = true, singleLine = true)
