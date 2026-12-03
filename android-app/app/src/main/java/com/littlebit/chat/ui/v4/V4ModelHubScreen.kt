@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -736,13 +737,15 @@ private fun CatalogModelRow(
 ) {
     val palette = LocalV4Palette.current
     val motion = LocalV4Motion.current
+    // A74: the card keeps one short paragraph until its spec sheet is unfolded.
+    var specsOpen by rememberSaveable { mutableStateOf(false) }
     // A85: an entry the estimator rules out is dimmed, never hidden.
     val ink by animateFloatAsState(
         targetValue = if (dimmed) 0.55f else 1f,
         animationSpec = if (motion.reduced) snap() else tween(motion.duration(180), easing = V4Ease.Struct),
         label = "v4-hub-dim",
     )
-    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp).graphicsLayer { alpha = ink }) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp).graphicsLayer { alpha = ink }.animateContentSize()) {
         Text(entry.name, style = V4Type.titleSm, color = palette.onSurface)
         Text(
             "${entry.quant} · ${if (entry.downloadable) catalogueFileSize(entry.fileBytes) + " download" else "conversion only"} · ${entry.publisher}",
@@ -782,11 +785,23 @@ private fun CatalogModelRow(
                 V4Button("OPEN LINK", { onOpenLink(entry.url) }, variant = V4ButtonVariant.GHOST, compact = true)
             }
             V4Chip(if (comparing) "COMPARING" else "COMPARE", comparing, onCompare)
+            V4Chip(if (specsOpen) "HIDE SPECS" else "SPECS", specsOpen, { specsOpen = !specsOpen })
             entry.licenseUrl?.let { url ->
                 if (entry.license != null) {
                     V4Button(entry.license, { onOpenLink(url) }, variant = V4ButtonVariant.GHOST, compact = true)
                 }
             }
+        }
+        if (specsOpen) {
+            Spacer(Modifier.height(6.dp))
+            HubSpecRow("Compatibility", entry.compatibility)
+            HubSpecRow("Intended use", entry.intendedUse)
+            HubSpecRow("Publisher", entry.publisher)
+            HubSpecRow("Parameters", catalogueParameters(entry.parametersB))
+            HubSpecRow("File", catalogueFileSize(entry.fileBytes))
+            HubSpecRow("Minimum RAM", "${entry.minRamGb} GB")
+            HubSpecRow("Recommended RAM", "${entry.recommendedRamGb} GB")
+            HubSpecRow("License", entry.license ?: "not published")
         }
         download?.let { state -> DownloadBlock(state, onPause, onResume, onCancel, onRestart) }
         entry.ramWarning?.let { warning ->
@@ -912,6 +927,21 @@ private fun ImageRow(entry: ImageCatalogEntry, openLink: (String) -> Unit) {
         }
     }
     V4Divider()
+}
+
+/** A74: one labelled spec line; both halves come from the catalogue entry. */
+@Composable
+private fun HubSpecRow(label: String, value: String) {
+    val palette = LocalV4Palette.current
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Text(
+            label,
+            style = V4Type.control.copy(fontSize = 9.sp),
+            color = palette.onSurfaceVariant,
+            modifier = Modifier.weight(0.42f),
+        )
+        Text(value, style = V4Type.bodySm, color = palette.onSurface, modifier = Modifier.weight(1f))
+    }
 }
 
 /** A80: the stamp appears only once the engine reports a loaded model. */

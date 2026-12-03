@@ -6,7 +6,7 @@ No entry is `VERIFIED`: no physical-device run was possible in this environment 
 
 ## A01–A150 microinteractions
 
-Counts: B=0, I=109, N=27, P=14, R=0
+Counts: B=0, I=110, N=26, P=14, R=0
 
 | ID | Name | Status | Implementation / blocker |
 | :--- | :--- | :--- | :--- |
@@ -83,7 +83,7 @@ Counts: B=0, I=109, N=27, P=14, R=0
 | **A71** | Clean Download Cancel | `P` | V4ModelHubScreen renders pause/cancel/restart from the downloader state; native partial-file cleanup still unverified |
 | **A72** | Category Tab Slide | `I` | V4ModelHubScreen catalogue segmented control |
 | **A73** | Quantization Filter Snap | `I` | V4ModelHubScreen quantisation/parameter filter chips |
-| **A74** | Card Spec Expand | `N` | v3 ModelHubScreen retained for this phase |
+| **A74** | Card Spec Expand | `I` | V4ModelHubScreen.kt: SPECS toggles the entry's real compatibility, RAM, licence and publisher fields with animateContentSize |
 | **A75** | Download Start Engage | `I` | V4ModelHubScreen DOWNLOAD starts the real controller |
 | **A76** | Active Transfer Bar | `I` | V4ModelHubScreen V4ProgressTrack on measured bytes |
 | **A77** | Pause State Freeze | `I` | V4ModelHubScreen pause state renders from controller |

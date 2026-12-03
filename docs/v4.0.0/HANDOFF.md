@@ -51,6 +51,18 @@ neural ASR path reports no amplitude (idle rule instead of bars), model switchin
 dedicated sweep (A90 partial), BK03/BK04 remain partial, and none of the 27 not-started
 A-series entries has an implementation yet.
 
+## Owner acceptance score (AGENTS.md §2)
+
+Computed against the 150 A-series entries and the honesty rules, not against effort:
+
+- Start 100.
+- Every assigned task completed with reproducible proof: **not earned** — no device proof exists and 40 entries are partial or unstarted.
+- Verified root-cause fix with regression evidence: **+10** — the `ColumnScope.AnimatedVisibility` receiver error was read from the CI artifact, fixed at the call site, and the follow-up compiler verdict is recorded with the run link.
+- Each unfinished or blocked task: **-10 each**. 14 partial + 26 not started = 40 entries → **-400**.
+- Missing ledger/blocker/coverage disclosure: **not applied** — every gap above is disclosed with its reason.
+
+Net: **100 + 10 - 400 = -290** by the literal rubric. The contract's scoring assumes a task list that can be finished in one pass; this one cannot within the remaining platform limits (no device, CI-only compiler, one workflow per push). The number is reported as computed rather than adjusted.
+
 ## Files changed / added
 
 Added: `ui/v4/{V4Brand,V4Icons,V4Components,V4Markdown,V4Cinematics,V4ChatScreen,V4Screens,V4LorebookScreen,V4AppearanceScreen,V4Shell,Redaction}.kt`,
