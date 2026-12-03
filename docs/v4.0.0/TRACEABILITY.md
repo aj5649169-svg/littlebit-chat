@@ -169,22 +169,22 @@ Counts: B=2, I=40, N=91, P=17
 | **C02** | Monolith Volt -> Constructivist | 5000 | `I` | v4/V4Cinematics.kt drawVoltToConstructivist; commits at 45% |
 | **C03** | First Application Launch | 3200 | `I` | LaunchAssemblyOverlay horizon sweep + 00..100 calibration + zone lock |
 | **C04** | Cinematic Cantilever Slice Assembly | 2800 | `I` | CantileverSlice(assembly) inside LaunchAssemblyOverlay |
-| **C05** | Onboarding Completion | 2400 | `N` | no onboarding flow in v4 yet |
-| **C06** | First Local Model Activation | 2600 | `N` | v3 load path retained, no cinematic |
-| **C07** | First AI Response Ignition | 2200 | `N` | no sequencer-to-rule compression |
-| **C08** | Model Installation Completion | 2400 | `N` | v3 hub |
-| **C09** | Image Studio Artwork Reveal | 2800 | `N` | v3 studio |
-| **C10** | First Cloud Connection | 2200 | `N` | no handshake cinematic |
-| **C11** | Voice Interface Activation | 2000 | `N` | composer row only |
-| **C12** | Accent Colour Wave | 2400 | `N` | accent swatches not exposed in v4 UI |
-| **C13** | AMOLED Mode Activation | 2600 | `N` | AMOLED toggle steps instantly |
-| **C14** | Architectural Workspace Intro | 2800 | `N` | no depth tour |
-| **C15** | Prompt Inspector X-Ray Unfold | 2200 | `N` | v3 inspector |
-| **C16** | Vision Projector Pairing | 2000 | `N` | v3 hub |
-| **C17** | Vulkan-to-CPU Graceful Fallback | 2200 | `N` | banner + real CPU load path only |
-| **C18** | Lorebook & Character World-Lock | 2000 | `N` | book open exists without the card fan |
-| **C19** | Diagnostics Trace Redact & Seal | 2200 | `P` | real redaction on display/export, no choreography |
-| **C20** | Safe-Mode Crash Recovery | 1800 | `P` | banner with real CPU escape hatch, no perimeter scan |
+| **C05** | Onboarding Completion | 2400 | `I` | V4EventCinematics ONBOARDING; trigger: first launch completion |
+| **C06** | First Local Model Activation | 2600 | `I` | V4EventCinematics MODEL_ACTIVATION; trigger: modelLoadSuccessVersion + isLoaded |
+| **C07** | First AI Response Ignition | 2200 | `I` | V4EventCinematics FIRST_RESPONSE; trigger: first completed assistant turn |
+| **C08** | Model Installation Completion | 2400 | `N` | overlay exists; no honest trigger (no stable download-complete event exposed) |
+| **C09** | Image Studio Artwork Reveal | 2800 | `P` | V4EventCinematics STUDIO_REVEAL; trigger: studioResult; studio screen remains v3 |
+| **C10** | First Cloud Connection | 2200 | `I` | V4EventCinematics CLOUD_CONNECT; trigger: cloud mode + provider model list |
+| **C11** | Voice Interface Activation | 2000 | `I` | V4EventCinematics VOICE_ACTIVATION; trigger: first dictation |
+| **C12** | Accent Colour Wave | 2400 | `N` | overlay exists; accent changes are not routed through the cinematic owner |
+| **C13** | AMOLED Mode Activation | 2600 | `I` | V4EventCinematics AMOLED_LOCK; trigger: theme becomes AMOLED Pure Black |
+| **C14** | Architectural Workspace Intro | 2800 | `I` | V4EventCinematics WORKSPACE_INTRO; trigger: first workspace visit |
+| **C15** | Prompt Inspector X-Ray Unfold | 2200 | `I` | V4EventCinematics INSPECTOR_UNFOLD; trigger: first prompt-inspector visit |
+| **C16** | Vision Projector Pairing | 2000 | `P` | V4EventCinematics VISION_PAIR; trigger: image + linked projector; hub remains v3 |
+| **C17** | Vulkan-to-CPU Graceful Fallback | 2200 | `I` | V4EventCinematics FALLBACK; trigger: loaded backend GPU -> CPU transition |
+| **C18** | Lorebook & Character World-Lock | 2000 | `I` | V4EventCinematics LORE_LOCK; trigger: an active lorebook is set |
+| **C19** | Diagnostics Trace Redact & Seal | 2200 | `I` | V4EventCinematics DIAGNOSTICS_SEAL; trigger: successful redacted export |
+| **C20** | Safe-Mode Crash Recovery | 1800 | `I` | V4EventCinematics SAFE_MODE; trigger: Vulkan crash notice |
 
 ## BK01–BK05 immersive lorebook
 

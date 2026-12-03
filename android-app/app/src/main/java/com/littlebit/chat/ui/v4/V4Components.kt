@@ -329,7 +329,7 @@ fun V4Chip(
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .v4PressOffset(interaction, distance = 1.dp)
             .clickable(
                 interactionSource = interaction,
@@ -464,7 +464,7 @@ fun V4Segmented(
                 Column(
                     Modifier
                         .weight(1f)
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .clickable(role = Role.Tab) { onSelect(index) }
                         .padding(horizontal = 4.dp, vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -845,7 +845,7 @@ fun V4SettingRow(
     control: @Composable (() -> Unit)? = null,
 ) {
     val p = LocalV4Palette.current
-    var base = modifier.fillMaxWidth()
+    var base = modifier.fillMaxWidth().heightIn(min = 48.dp)
     if (onClick != null) base = base.clickable(onClick = onClick)
     Row(
         modifier = base.padding(vertical = 8.dp),

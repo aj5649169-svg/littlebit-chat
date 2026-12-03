@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,7 +65,6 @@ fun V4ChatControlsScreen(
     val settings = vm.settings
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
     val tab = ControlsTab.entries[tabIndex.coerceIn(0, ControlsTab.entries.lastIndex)]
-    val speaking by vm.tts.speakingId.collectAsState()
     val partialTranscript by vm.asr.partial.collectAsState()
 
     Column(Modifier.fillMaxSize().background(palette.background).statusBarsPadding()) {
@@ -92,7 +92,7 @@ fun V4ChatControlsScreen(
             when (tab) {
                 ControlsTab.GENERATION -> GenerationTab(vm, settings)
                 ControlsTab.CONTEXT -> ContextTab(vm, settings)
-                ControlsTab.VOICE -> VoiceTab(vm, speaking, partialTranscript)
+                ControlsTab.VOICE -> VoiceTab(vm, partialTranscript)
                 ControlsTab.SESSION -> SessionTab(vm, settings, onOpenDiagnostics, onOpenInspector, onOpenModelHub)
             }
             Spacer(Modifier.height(32.dp))
@@ -192,6 +192,11 @@ private fun GenerationTab(vm: ChatViewModel, settings: com.littlebit.chat.data.S
 @Composable
 private fun ContextTab(vm: ChatViewModel, settings: com.littlebit.chat.data.SettingsStore) {
     val palette = LocalV4Palette.current
+    // `threads` and `contextSize` are plain SharedPreferences reads (they are
+    // consumed by the loader, not by any Compose surface), so the local drafts
+    // are what make this tab redraw when they change.
+    var contextDraft by remember { mutableIntStateOf(settings.contextSize) }
+    var threadsDraft by remember { mutableIntStateOf(settings.threads) }
     V4SectionRule("Loaded context")
     Text(
         if (vm.isLoaded) "A model is loaded. Context and thread changes apply on the next load." else "No model loaded. These values are used for the next load.",
@@ -203,8 +208,11 @@ private fun ContextTab(vm: ChatViewModel, settings: com.littlebit.chat.data.Sett
         for (size in listOf(2048, 4096, 8192, 16384, 32768)) {
             V4Chip(
                 "$size",
-                selected = settings.contextSize == size,
-                onClick = { settings.contextSize = size },
+                selected = contextDraft == size,
+                onClick = {
+                    contextDraft = size
+                    settings.contextSize = size
+                },
                 modifier = Modifier.weight(1f),
                 enabled = !vm.isLoaded,
             )
@@ -213,10 +221,13 @@ private fun ContextTab(vm: ChatViewModel, settings: com.littlebit.chat.data.Sett
     Spacer(Modifier.height(10.dp))
     V4SliderRow(
         label = "Threads",
-        value = settings.threads.toFloat(),
-        display = settings.threads.toString(),
-        onValueChange = { settings.threads = it.toInt().coerceAtLeast(1) },
-        valueRange = 1f..16f,
+        value = threadsDraft.toFloat(),
+        display = threadsDraft.toString(),
+        onValueChange = {
+            threadsDraft = it.toInt().coerceIn(2, 8)
+            settings.threads = threadsDraft
+        },
+        valueRange = 2f..8f,
         detail = "CPU worker threads for prompt evaluation",
         enabled = !vm.isLoaded,
     )
@@ -300,7 +311,7 @@ private fun ContextTab(vm: ChatViewModel, settings: com.littlebit.chat.data.Sett
 }
 
 @Composable
-private fun VoiceTab(vm: ChatViewModel, speaking: String?, partialTranscript: String) {
+private fun VoiceTab(vm: ChatViewModel, partialTranscript: String) {
     val palette = LocalV4Palette.current
     V4SectionRule("Dictation")
     V4SettingRow(
@@ -337,14 +348,13 @@ private fun VoiceTab(vm: ChatViewModel, speaking: String?, partialTranscript: St
     V4SectionRule("Reading aloud")
     V4SettingRow(
         "Speech output",
-        if (speaking != null) "Reading message $speaking" else "System / neural voice, never a network service",
+        "On-device voice, started from a reply's menu; never a network service",
         control = {
             V4Button(
                 "STOP",
                 onClick = { vm.stopSpeaking() },
                 variant = V4ButtonVariant.GHOST,
                 compact = true,
-                enabled = speaking != null,
             )
         },
     )

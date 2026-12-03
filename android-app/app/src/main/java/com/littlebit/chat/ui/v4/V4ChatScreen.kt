@@ -148,7 +148,6 @@ fun V4ChatScreen(
                     append(if (vm.cloudMode && !vm.isLoaded) "STANDARD · CLOUD" else "OFFLINE · LOCAL GGUF")
                     val model = state.modelName ?: vm.modelName
                     if (model != null) append(" · ").append(modelLabel(model))
-                    if (vm.lastTps > 0) append(" · ").append(String.format("%.1f tok/s", vm.lastTps))
                 },
                 onMenu = onMenu,
                 actions = {
@@ -355,7 +354,7 @@ private fun UserTurn(
                 color = palette.onSurfaceVariant,
             )
             Box {
-                V4IconButton(LbIcons.More, "Prompt actions", onClick = { menu = true }, iconSize = 14.dp, target = 32.dp)
+                V4IconButton(LbIcons.More, "Prompt actions", onClick = { menu = true }, iconSize = 14.dp)
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Copy", style = V4Type.bodyMd) }, onClick = { menu = false; onCopy() })
                     DropdownMenuItem(text = { Text("Edit", style = V4Type.bodyMd) }, onClick = { menu = false; onEdit() })
@@ -441,16 +440,16 @@ private fun AssistantTurn(
             }
             Spacer(Modifier.weight(1f))
             if (message.hasSwipes) {
-                V4IconButton(LbIcons.Back, "Previous reply", onClick = { onVariant(-1) }, iconSize = 13.dp, target = 32.dp)
+                V4IconButton(LbIcons.Back, "Previous reply", onClick = { onVariant(-1) }, iconSize = 13.dp)
                 Text(
                     "${message.activeVariant + 1}/${message.variantCount}",
                     style = V4Type.monoSm.copy(fontSize = 9.sp),
                     color = palette.onSurfaceVariant,
                 )
-                V4IconButton(LbIcons.ChevronRight, "Next reply", onClick = { onVariant(1) }, iconSize = 13.dp, target = 32.dp)
+                V4IconButton(LbIcons.ChevronRight, "Next reply", onClick = { onVariant(1) }, iconSize = 13.dp)
             }
             Box {
-                V4IconButton(LbIcons.More, "Reply actions", onClick = { menu = true }, iconSize = 14.dp, target = 36.dp)
+                V4IconButton(LbIcons.More, "Reply actions", onClick = { menu = true }, iconSize = 14.dp)
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(
                         text = { Text("Copy", style = V4Type.bodyMd) },
