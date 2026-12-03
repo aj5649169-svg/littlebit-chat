@@ -104,6 +104,15 @@ class V4RedactionTest {
     }
 
     @Test
+    fun providerQualifiedKeysAndAuthorizationAreMasked() {
+        val input = "openai_api_key=synthetic-value\nhttp.authorization: Basic synthetic-value"
+        assertTrue(hasResidualSecrets(input))
+        val redacted = redactSecrets(input)
+        assertEquals("openai_api_key=••••••••\nhttp.authorization: ••••••••", redacted)
+        assertFalse(hasResidualSecrets(redacted))
+    }
+
+    @Test
     fun credentialWithMaskPrefixIsStillResidual() {
         assertTrue(hasResidualSecrets("token=••••••••suffix"))
     }

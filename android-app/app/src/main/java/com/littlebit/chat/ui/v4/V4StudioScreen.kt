@@ -75,6 +75,7 @@ import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -681,24 +682,34 @@ fun V4StudioScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         onClick = {
                             scope.launch {
                                 catchingCancellation {
-                                    val uri = withContext(Dispatchers.IO) {
-                                        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-                                        pruneStagedExports(dir, keep = 4)
-                                        val file = File(
-                                            dir,
-                                            timestampedExportName("littlebit-image", "png", System.currentTimeMillis()),
+                                    var stagedFile: File? = null
+                                    var shared = false
+                                    try {
+                                        val uri = withContext(Dispatchers.IO) {
+                                            val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                                            pruneStagedExports(dir, keep = 4)
+                                            val file = stageExport(dir, "littlebit-image", "png") { staged ->
+                                                staged.outputStream().use {
+                                                    check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+                                                }
+                                            }
+                                            stagedFile = file
+                                            androidx.core.content.FileProvider.getUriForFile(
+                                                context, context.packageName + ".exports", file,
+                                            )
+                                        }
+                                        context.startActivity(
+                                            Intent.createChooser(
+                                                Intent(Intent.ACTION_SEND).setType("image/png")
+                                                    .putExtra(Intent.EXTRA_STREAM, uri)
+                                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                                                "Share image",
+                                            ),
                                         )
-                                        file.outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-                                        androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".exports", file)
+                                        shared = true
+                                    } finally {
+                                        if (!shared) withContext(NonCancellable + Dispatchers.IO) { stagedFile?.delete() }
                                     }
-                                    context.startActivity(
-                                        Intent.createChooser(
-                                            Intent(Intent.ACTION_SEND).setType("image/png")
-                                                .putExtra(Intent.EXTRA_STREAM, uri)
-                                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
-                                            "Share image",
-                                        ),
-                                    )
                                 }.onFailure { error = it.message.orEmpty() }
                             }
                         },

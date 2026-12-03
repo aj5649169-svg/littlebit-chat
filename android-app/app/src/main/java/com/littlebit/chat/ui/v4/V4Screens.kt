@@ -353,12 +353,17 @@ private fun ArchiveRow(
  * trace. Export status is only `EXPORTED` when the file write and the share
  * intent both succeeded.
  */
-/**
- * Unique staged-file name for one export. Pinned to the millisecond so a failed
- * handoff, a retried share and two exports in the same minute never collide.
- */
-internal fun timestampedExportName(prefix: String, extension: String, epochMillis: Long): String =
-    "$prefix-$epochMillis.$extension"
+/** Creates a fresh attachment so a previous URI can never see a later export. */
+internal fun stageExport(dir: File, prefix: String, extension: String, write: (File) -> Unit): File {
+    val file = File.createTempFile("$prefix-", ".$extension", dir)
+    try {
+        write(file)
+        return file
+    } catch (failure: Exception) {
+        file.delete()
+        throw failure
+    }
+}
 
 /** Keeps the newest [keep] staged files and deletes the rest; [keep] = 0 clears all. */
 internal fun pruneStagedExports(dir: File, keep: Int) {
@@ -384,12 +389,8 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () ->
         // Display is gated exactly like export: a pattern the redactor missed must
         // not reach a screenshot or a screen recording either.
         report = if (residual) "" else redacted
-        if (residual) {
-            exported = false
-            status = "TRACE HIDDEN · RESIDUAL CREDENTIAL"
-        } else if (status == "TRACE HIDDEN · RESIDUAL CREDENTIAL") {
-            status = null
-        }
+        if (residual) exported = false
+        status = if (residual) "TRACE HIDDEN · RESIDUAL CREDENTIAL" else null
     }
 
     /**
@@ -405,16 +406,11 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () ->
         }
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         pruneStagedExports(exportDir, keep = 4)
-        // A fresh name per export: reusing one file lets a recipient holding a
-        // still-valid read grant open a later trace than the one it was given.
-        val file = File(exportDir, timestampedExportName("littlebit-diagnostics", "txt", System.currentTimeMillis()))
-        val wrote = runCatching {
-            file.writeText(redacted)
-            true
-        }.getOrDefault(false)
-        if (!wrote) {
+        val file = runCatching {
+            stageExport(exportDir, "littlebit-diagnostics", "txt") { it.writeText(redacted) }
+        }.getOrElse {
             exported = false
-            status = "EXPORT FAILED · nothing written"
+            status = "EXPORT FAILED · COULD NOT WRITE TRACE"
             return
         }
         val shared = runCatching {
@@ -457,7 +453,7 @@ fun V4DiagnosticsScreen(vm: ChatViewModel, onBack: () -> Unit, onExported: () ->
             subtitle = "redacted · local only",
             onBack = onBack,
             actions = {
-                V4Chip("RELOAD", selected = false, onClick = { refresh(); status = null })
+                V4Chip("RELOAD", selected = false, onClick = ::refresh)
             },
         )
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

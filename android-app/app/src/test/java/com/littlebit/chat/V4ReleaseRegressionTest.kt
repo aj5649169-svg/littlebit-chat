@@ -5,10 +5,14 @@ import com.littlebit.chat.ui.v4.MdParser
 import com.littlebit.chat.ui.v4.clampLorePage
 import com.littlebit.chat.ui.v4.hasResidualSecrets
 import com.littlebit.chat.ui.v4.redactSecrets
-import com.littlebit.chat.ui.v4.timestampedExportName
+import com.littlebit.chat.ui.v4.stageExport
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import java.io.IOException
 import org.junit.Test
 
 /**
@@ -20,6 +24,9 @@ import org.junit.Test
  * index left past the last entry after a delete.
  */
 class V4ReleaseRegressionTest {
+
+    @get:Rule
+    val temporaryFolder = TemporaryFolder()
 
     // ------------------------------------------------------------- markdown
 
@@ -121,9 +128,21 @@ class V4ReleaseRegressionTest {
 
     @Test
     fun everyExportGetsItsOwnFileName() {
-        val first = timestampedExportName("littlebit-diagnostics", "txt", 1_700_000_000_000L)
-        val second = timestampedExportName("littlebit-diagnostics", "txt", 1_700_000_000_001L)
-        assertEquals("littlebit-diagnostics-1700000000000.txt", first)
-        assertFalse(first == second)
+        val first = stageExport(temporaryFolder.root, "littlebit-diagnostics", "txt") { it.writeText("first") }
+        val second = stageExport(temporaryFolder.root, "littlebit-diagnostics", "txt") { it.writeText("second") }
+        assertFalse(first.name == second.name)
+        assertEquals("first", first.readText())
+        assertEquals("second", second.readText())
+    }
+
+    @Test
+    fun partialExportIsDeletedWhenWritingFails() {
+        assertThrows(IOException::class.java) {
+            stageExport(temporaryFolder.root, "littlebit-diagnostics", "txt") {
+                it.writeText("partial")
+                throw IOException("write failed")
+            }
+        }
+        assertTrue(temporaryFolder.root.listFiles().orEmpty().isEmpty())
     }
 }

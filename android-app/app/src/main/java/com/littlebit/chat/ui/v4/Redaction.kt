@@ -25,13 +25,17 @@ private const val SECRET_KEY =
         "(?:api[-_]?key|token|secret|password|authorization|credential)"
 
 private const val MASK = "••••••••"
-private const val CREDENTIAL_FIELD = """(?<![\w.-])(?:"$SECRET_KEY"|'$SECRET_KEY'|$SECRET_KEY)\s*[=:]\s*+"""
+private const val KEY_QUALIFIER = """(?:[A-Za-z0-9]+[-_.])*"""
+private const val QUALIFIED_KEY = "$KEY_QUALIFIER$SECRET_KEY"
+private const val CREDENTIAL_FIELD = """(?<![\w.-])(?:"$QUALIFIED_KEY"|'$QUALIFIED_KEY'|$QUALIFIED_KEY)\s*[=:]\s*+"""
 
 private val QUOTED_VALUE = Regex(
     """($CREDENTIAL_FIELD)(["'])((?:\\[\s\S]|(?!\2)[^\\])*+)(\2|\\?\z)""",
     RegexOption.IGNORE_CASE,
 )
-private val AUTH_HEADER = Regex("""(?i)((?<![\w.-])authorization\s*[=:][ \t]*+)([^"'\s][^\r\n]*)""")
+private val AUTH_HEADER = Regex(
+    """(?i)((?<![\w.-])${KEY_QUALIFIER}authorization\s*[=:][ \t]*+)([^"'\s][^\r\n]*)""",
+)
 private val UNQUOTED_VALUE = Regex("""(?i)($CREDENTIAL_FIELD)([^\s,;&"']+)""")
 private val BEARER = Regex("""(?i)(bearer\s+)[A-Za-z0-9._-]{8,}""")
 private val SK_KEY = Regex("""(?i)\bsk-[A-Za-z0-9._-]{6,}""")
