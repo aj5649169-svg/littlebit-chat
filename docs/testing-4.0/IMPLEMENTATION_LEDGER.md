@@ -431,8 +431,9 @@ CI success here means the Rust and static-analysis workflows compiled and passed
   idle work (prewarm/benchmark, `extraBytes = 0`) needs a 6% free floor; new mappings must fit in
   reclaimable headroom and keep the projected process footprint under 92% of RAM. A released chat
   model is credited once, not twice, via `currentlyLoadedBytes`.
-- **Live reader (`engine/MemoryPressure.kt`):** reads `ActivityManager.MemoryInfo` and delegates to the
-  pure policy, so TTS/ASR do not duplicate thresholds.
+- **Live reader (`engine/MemoryPressure.kt`):** reads `ActivityManager.MemoryInfo` plus the process PSS
+  (`Debug.getMemoryInfo`) and delegates to the pure policy, so TTS/ASR do not duplicate thresholds and
+  the projected footprint includes what the app already holds.
 - **Wiring:** prewarm (`ChatViewModel.schedulePrewarm`), benchmark (before `claimEngine`, with the
   backend-touch guard so a denial does not trigger a restore reload), vision projector
   (`attachProjector`/`registerProjector`), image render (decided before releasing the chat model, so a

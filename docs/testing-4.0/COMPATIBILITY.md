@@ -57,6 +57,7 @@ bounded prefix without loading the model:
 | Metadata value types and string lengths | Yes | unknown types are refused, strings capped at 1 MiB |
 | Duplicate metadata keys and tensor names | Yes | `-8` |
 | Tensor dimensions (0, > 8 dims, > 2^40) | Yes | `-9` |
+| Tensor type ordinal | Yes | `-12` above the stable range; unknown-but-plausible types are a warning |
 | Tensor table offsets vs `general.alignment` | Yes | `-10` |
 | Tensor payload inside the real file | Yes for known GGML types | custom types (Q1_0, TQ, MXFP4/NVFP4) report `tensor_bounds_checked=false` instead of guessing |
 | Checked size arithmetic | Yes | `-11` on overflow |
