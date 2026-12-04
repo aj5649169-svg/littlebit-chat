@@ -340,3 +340,14 @@ Deferred recovery: `claimEngine` (~2532), `releaseEngine` (~2562) and the image 
 - Kotlin compile and JVM tests (`EngineCoordinatorTest`, `PromptBudgetTest`, `PresetRecommenderTest`, `MultimodalBudgetTest`): CI only.
 - Qodana SARIF per-problem list (CI run 47317134728, 1124 problems) and full CodeQL `main` alert export: not in repository; reconciled by category only (`QODANA_TRIAGE.md`, `SECURITY_TRIAGE.md`).
 - CodeQL `.cxx` exclusion needs `codeql.yml` edit (protected; owner approval).
+
+## CI on fc35dd6 (feat/testing-4.0)
+
+| Workflow | Run | Result |
+|---|---|---|
+| Rust policy core | 47331953228 | **success** |
+| Qodana | 47331953224 | **success** |
+| CodeQL Advanced (java-kotlin, python, actions, c-cpp) | 47331953227 | **success** on all four jobs; run completed 12:26:45Z |
+| Build Android APK | 47331953212 | not polled, not dispatched (APK workflows excluded unless `full-build`) |
+
+CI success here means the Rust and static-analysis workflows compiled and passed. It does not prove that the Kotlin unit tests ran on this exact commit or that any behaviour works on a device.

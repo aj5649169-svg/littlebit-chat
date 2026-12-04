@@ -99,3 +99,7 @@ cannot be matched line by line. The table reconciles them by category only; no r
 Blocker to close this: export the run's Qodana results (`qodana.sarif.json` or the Qodana Cloud report)
 and attach them under `docs/testing-4.0/evidence/`. Each row can then be assigned a `FIXED`, `INTENTIONAL`
 or `NOT DONE` disposition with file:line evidence.
+
+## CI on fc35dd6 — result
+
+Qodana run 47331953224 completed `success` on commit `fc35dd6`. CodeQL Advanced run 47331953227 completed `success` on all four jobs. These runs confirm the build and scan completed. They do not change the disposition of any row above: no row was re-verified against the new run's findings, since the per-problem SARIF is still not in the repository.

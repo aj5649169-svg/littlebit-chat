@@ -37,10 +37,16 @@ speedup percentage is asserted anywhere in this branch.
 | Qwen3-class reasoning model | ` thinking` parsing and Fast mode | CPU/Vulkan |
 | Vision model + matching `mmproj` | projector path | CPU/Vulkan |
 
-## T48 wiring plan (not done)
+## T48 status: candidate preset selection and profile persistence wired (CI-unverified on device)
 
-`rust/littlebit-core/src/bench.rs` already implements median, nearest-rank p95, a
-decode-dominated score and `best()`. The follow-up is to feed `BenchmarkPreset` results into
-`Sample`, persist the winning profile keyed by
-`(device model, driver/OS, engine build, model sha256, quantization, context)` and invalidate a
-stored profile when any of those change. Opt-in only; never run heavy benchmarking automatically.
+* Selection: `PresetRecommender.recommend` (`android-app/app/src/main/java/com/littlebit/chat/engine/PresetRecommender.kt`)
+  chooses a candidate preset from the device facts and the fit tier. It runs at model load in
+  `ChatViewModel.kt` (~2266–2280), with no benchmark run.
+* Persistence: `PresetProfileStore` (`PresetProfile.kt`) keeps one profile per model. A stored profile is
+  loaded only when its hardware key matches. Otherwise it is invalidated and recomputed.
+* Invalidation keys: hardware key (RAM class, big/little core counts, thermal, Vulkan availability) and
+  model key (file name and size). Covered by `PresetRecommenderTest.kt` (JVM, CI only; not run locally).
+* NOT DONE: `rust/littlebit-core/src/bench.rs` (median, nearest-rank p95, decode-dominated score, `best()`)
+  is not connected to these profiles. Feeding measured `BenchmarkPreset` results into the store is still
+  open. Benchmarks remain opt-in and are never run automatically.
+* NOT RUN: no measured tokens/s, TTFT or memory from any device. The selected presets are not performance evidence.

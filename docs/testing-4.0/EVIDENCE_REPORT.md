@@ -49,6 +49,7 @@ Limit: Kotlin cannot be compiled locally. All JVM tests above run in CI only and
 
 ## 4. Security and Qodana
 - Qodana: 88 SARIF results reconciled by category (`QODANA_TRIAGE.md`). CI run 47317134728 (1124 problems) reconciled by category only; per-problem list not in the repository → NOT DONE for per-item closure.
+- CI for `fc35dd6`: Rust policy core run 47331953228 success; Qodana run 47331953224 success; CodeQL Advanced run 47331953227: Analyze (java-kotlin), (python), (actions) and (c-cpp) all success (c-cpp job 145037562617 completed 12:26:44Z). This is CI on the feature branch only; no alert closure is claimed from it.
 - CodeQL: `main` 7 open c-cpp alerts itemised (63–69); alert 1 closed (fixed). Remaining 59 open alerts are not in the readable export → PARTIAL (`SECURITY_TRIAGE.md`).
 - `.cxx` exclusion needs a protected `codeql.yml` edit → BLOCKED on owner approval.
 
