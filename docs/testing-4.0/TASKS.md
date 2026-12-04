@@ -53,6 +53,15 @@ Status vocabulary (kept distinct on purpose, per contract §7):
 | T47 | Intelligent multimodal processing | `NOT DONE` | Only the EXIF/KTX correctness fixes landed (QD-034…QD-038). |
 | T48 | Automated performance optimization | `NOT DONE` | Rust `bench.rs` (median/p95/scoring, 5 unit tests) written, not wired. |
 | T49 | Production-grade stability | `NOT DONE` | Depends on T41…T48 wiring. |
+| T42 | Incremental stream splitting | `WIRED`, `CI-VERIFIED (compiles)` | `lb_stream_*` → `RustCore.stream*` → `StreamSegmenter` → generate loop; Kotlin fallback is the previous scanner. |
+| T43 | Window arithmetic | `WIRED`, `CI-VERIFIED (compiles)` | `PromptBudget.allocation` → `RustCore.windowPlan`, reported in the trim notice. |
+| T44 | GGUF pre-flight | `WIRED`, `CI-VERIFIED (compiles)` | `ModelApproval.HeaderSummary` reads a 4 MiB prefix; window-ended codes are inconclusive, not errors. |
+| T45 | Memory / arbitration | `PARTIAL`, disclosed | KV size from GGUF geometry in `GgufHeader.kvBytes`; scheduler arbiter not wired (dual-authority risk, documented). |
+| T46 | Tool-call budget | `WIRED`, `CI-VERIFIED (compiles)` | `ToolCallBudget` gates `/calc`: per-turn cap, input cap, result clamp. |
+| T47 | Vision budget | `WIRED`, `CI-VERIFIED (compiles)` | `MultimodalBudget.describe` recorded per vision turn. |
+| T48 | Benchmark ranking | `WIRED`, `CI-VERIFIED (compiles)` | `BenchmarkScore` logged as `TURN_PROFILE` per measured turn. |
+| T49 | Stability regression | `TESTS WRITTEN`, `NOT EXECUTED locally` | `PromptAllocationTest` covers T43/T46/T48; CI runs the release/debug unit tests. |
+| T40 | Baseline measurement | `BLOCKED` | Needs a successful release APK artifact for tokens/s + memory; no device here. |
 | RUST-CORE | Rust crate, C ABI, JNI shim, CMake hook, CI workflow | `IMPLEMENTED`, `HOST-VERIFIED` | `rust/littlebit-core/**`, `app/src/main/cpp/rust_bridge.cpp`, `CMakeLists.txt`, `.github/workflows/rust-core.yml`. Verified locally with Rust 1.83.0: `cargo test --release` → **54 passed, 0 failed**; `cargo clippy --all-targets --release -- -D warnings` → clean; `cargo build --release --target aarch64-linux-android` → archive exports all six `lb_*` symbols; `rust_bridge.cpp` compiles with `g++ -fsyntax-only` both with and without `LITTLEBIT_RUST_CORE`. |
 
 ## Skills read and applied
