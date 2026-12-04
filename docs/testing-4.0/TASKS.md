@@ -52,8 +52,8 @@ Local toolchain limits: no JDK, Android SDK, NDK, CMake or Gradle (AGENTS.md for
 | T46 | Bounded tool orchestration | `IMPLEMENTED` (JVM not run) | `ToolCallBudget` gates `/calc`: per-turn cap, input cap, result clamp. `ToolCallBudgetTest` runs only in CI. |
 | T47 | Multimodal optimisation | `IMPLEMENTED` (not compiled locally) | `MultimodalBudget.describe(width,height,decodeMs,convertMs)` logged per vision turn. `VisionImagePreprocessor.toRgb` reuses a per-thread `IntArray` (`scratchFor`); decode and convert are timed separately. `MultimodalBudgetTest.kt` (5 tests). Measured latency: `NOT RUN`. |
 | T48 | Automatic preset selection, persistence, invalidation | `IMPLEMENTED` (not compiled locally); codec tests cover round-trip, malformed records and key change | `PresetRecommender.kt` (pure). `PresetProfile.kt`: versioned Base64url codec (`java.util.Base64`, runs on the JVM) and SharedPreferences store. Load path `ChatViewModel.kt` ~2266–2280 applies presets as `min` caps. Tests: `PresetRecommenderTest.kt` (12). Store invalidation needs an Android `Context` and cannot be JVM-tested: documented limit. Measured gains: `NOT RUN`. |
-| T49 | Regression and stability | `HOST-VERIFIED` (Rust 64 tests, C ABI 27/27, JNI parity script); JVM suite `IMPLEMENTED`, CI pending | Logs: `evidence/rust-owner-abi-runtime.txt`. Device instrumentation: `NOT RUN`. |
-| RUST-CORE | Rust crate, C ABI, JNI shim, CMake hook | `HOST-VERIFIED` | `cargo fmt --check` OK, `cargo clippy --all-targets --release -D warnings` clean, `cargo test --release` 64 passed, `scripts/verify-jni-exports.py` OK (39 declared externals). |
+| T49 | Regression and stability | `IMPLEMENTED` (host fixtures + C ABI 27/27, JNI parity script); JVM suite `IMPLEMENTED`, CI pending | Logs: `evidence/rust-owner-abi-runtime.txt`. Device instrumentation: `NOT RUN`. |
+| RUST-CORE | Rust crate, C ABI, JNI shim, CMake hook | `IMPLEMENTED` (CI pending) | `cargo fmt --check`, `cargo clippy --all-targets --release -D warnings`, `cargo test --release` run via CI; `scripts/verify-jni-exports.py` OK (42 declared externals). |
 
 ## Competitor research
 

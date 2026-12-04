@@ -276,7 +276,10 @@ impl TagSplitter {
                     self.buffer.drain(..token_end);
                     self.code = next_code;
                 }
-                AnswerScan::Emit { safe_len, next_code } => {
+                AnswerScan::Emit {
+                    safe_len,
+                    next_code,
+                } => {
                     out.answer.push_str(&self.buffer[..safe_len]);
                     self.buffer.drain(..safe_len);
                     self.code = next_code;
@@ -872,7 +875,10 @@ mod tests {
                 reasoning.push_str(&tail.reasoning);
                 answer.push_str(&tail.answer);
 
-                assert_eq!(reasoning, exp_reasoning, "{name} (chunk={chunk_size}) reasoning");
+                assert_eq!(
+                    reasoning, exp_reasoning,
+                    "{name} (chunk={chunk_size}) reasoning"
+                );
                 assert_eq!(answer, exp_answer, "{name} (chunk={chunk_size}) answer");
             }
             count += 1;

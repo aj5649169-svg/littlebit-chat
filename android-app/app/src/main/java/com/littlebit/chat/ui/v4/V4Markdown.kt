@@ -881,7 +881,7 @@ private fun V4ChartBlock(title: String, bars: List<ChartBar>) {
                         .padding(horizontal = 6.dp),
                 ) {
                     drawRoundRect(
-                        color = p.surfaceHighest,
+                        color = p.surfaceHigh,
                         cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
                         size = size,
                     )

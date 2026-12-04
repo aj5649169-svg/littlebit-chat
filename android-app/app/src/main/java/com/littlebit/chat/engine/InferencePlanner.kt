@@ -76,6 +76,7 @@ object InferencePlanner {
     const val MAX_BATCH = 1024
     const val MAX_MICRO_BATCH = 128
     const val LOW_RAM_MIB = 3_072L
+    const val LOW_AVAIL_RAM_MIB = 1_536L
     const val DEFAULT_BATCH = 512
 
     /**

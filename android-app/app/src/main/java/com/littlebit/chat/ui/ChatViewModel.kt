@@ -5072,10 +5072,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         invalidateDraft()
     }
 
-    /** Scans the active lorebook using the same thought-stripped history normalization as generation. */
-    fun previewLoreMatches(
-        book: Lorebook,
-        prior: List<ChatMessage>,
     private fun measureContextTokens(text: String, useEngineTokenizer: Boolean): Int {
         if (text.isEmpty()) return 0
         if (useEngineTokenizer && engine.isLoaded && !nativeCallActive) {
@@ -5092,6 +5088,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         return if (f.isFile) "${f.name}:${f.length()}:${engine.supportsVision()}" else "missing"
     }
 
+    /** Scans the active lorebook using the same thought-stripped history normalization as generation. */
     fun previewLoreMatches(
         book: Lorebook,
         prior: List<ChatMessage>,

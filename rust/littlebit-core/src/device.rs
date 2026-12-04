@@ -38,8 +38,7 @@ impl DeviceFacts {
     /// True when either physical RAM is small or runtime available RAM dropped
     /// into memory pressure.
     pub fn memory_pressured(&self) -> bool {
-        self.low_ram()
-            || (self.available_ram_mib > 0 && self.available_ram_mib < LOW_AVAIL_RAM_MIB)
+        self.low_ram() || (self.available_ram_mib > 0 && self.available_ram_mib < LOW_AVAIL_RAM_MIB)
     }
 
     /// True when the platform reports throttling that warrants backing off.
@@ -165,7 +164,11 @@ pub fn plan(facts: DeviceFacts, requested: Requested, model_mib: u64) -> Inferen
         batch = (batch / 2).max(MIN_BATCH);
     }
 
-    let mut micro_batch = batch.min(if memory_pressured { 64 } else { MAX_MICRO_BATCH });
+    let mut micro_batch = batch.min(if memory_pressured {
+        64
+    } else {
+        MAX_MICRO_BATCH
+    });
     let mut prefill_threads = if facts.thermal == 0 && !memory_pressured {
         ceiling.max(threads)
     } else {
@@ -478,7 +481,11 @@ mod tests {
             };
             let model_mib: u64 = cols[12].parse().unwrap();
             let got = plan(facts, req, model_mib);
-            assert_eq!(got.threads, cols[13].parse::<u32>().unwrap(), "{name} threads");
+            assert_eq!(
+                got.threads,
+                cols[13].parse::<u32>().unwrap(),
+                "{name} threads"
+            );
             assert_eq!(
                 got.prefill_threads,
                 cols[14].parse::<u32>().unwrap(),
@@ -495,7 +502,11 @@ mod tests {
                 cols[17].parse::<i32>().unwrap(),
                 "{name} gpu_layers"
             );
-            assert_eq!(got.flash_attention, cols[18] == "1", "{name} flash_attention");
+            assert_eq!(
+                got.flash_attention,
+                cols[18] == "1",
+                "{name} flash_attention"
+            );
             assert_eq!(got.use_mmap, cols[19] == "1", "{name} use_mmap");
             assert_eq!(got.kv_q8, cols[20] == "1", "{name} kv_q8");
             assert_eq!(

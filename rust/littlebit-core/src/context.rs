@@ -130,9 +130,17 @@ mod tests {
             let got = plan(window, prompt, notes, reserve, history);
             assert_eq!(got.prompt, cols[5].parse::<u32>().unwrap(), "{name} prompt");
             assert_eq!(got.notes, cols[6].parse::<u32>().unwrap(), "{name} notes");
-            assert_eq!(got.history, cols[7].parse::<u32>().unwrap(), "{name} history");
+            assert_eq!(
+                got.history,
+                cols[7].parse::<u32>().unwrap(),
+                "{name} history"
+            );
             assert_eq!(got.output, cols[8].parse::<u32>().unwrap(), "{name} output");
-            assert_eq!(got.overflow, cols[9].parse::<u32>().unwrap(), "{name} overflow");
+            assert_eq!(
+                got.overflow,
+                cols[9].parse::<u32>().unwrap(),
+                "{name} overflow"
+            );
             assert_eq!(got.used, cols[10].parse::<u32>().unwrap(), "{name} used");
             checked += 1;
         }
