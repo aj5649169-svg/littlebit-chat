@@ -145,7 +145,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val engine: LlamaEngine = LlamaEngine(diagnosticFile.path).also { engine ->
         // T41: measured once per process. Never read from disk or a marketing
         // database, and never inside a hot path.
-        engine.deviceFacts = HardwareFacts.read(application, vulkanAvailable = false)
+        engine.deviceFacts = HardwareFacts.read(app, vulkanAvailable = false)
     }
     val settings = SettingsStore(app)
     private val store = ChatStore(app, File(app.filesDir, "chats/chats.json"))
