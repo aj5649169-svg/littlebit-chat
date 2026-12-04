@@ -85,3 +85,28 @@ compatibility for the pinned engines.
 No alert is reported fixed here. The Kotlin/native repairs reduce the *classes* of findings listed
 above, and the Qodana batch removes 78 scanner rows, but the CodeQL count can only be reconciled
 against an actual scan of the pushed commit.
+
+## CodeQL alert inventory — RESOLVED (access obtained via the GitHub integration)
+
+The earlier `BLOCKED` status for P0-SEC-01 is lifted: code scanning alerts are readable through the
+GitHub integration, so the inventory is no longer an assumption.
+
+| Ref | Open alerts |
+| --- | --- |
+| `refs/heads/feat/testing-4.0` (this branch, HEAD `6cf2f78`) | **0** |
+| `refs/heads/main` (old commit `5fd63ce`) | 7 |
+
+The seven still open on `main` break down as:
+
+| # | Path | Rule | Disposition |
+| --- | --- | --- | --- |
+| 68, 69 | `android-app/app/.cxx/Release/.../CMakeTmp/src.c` | `cpp/implicit-function-declaration` | **Generated build artifact.** CMake's compiler probe, emitted during CodeQL's own build. Not source; fix is to exclude `.cxx` from analysis, which lives in `.github/workflows/codeql.yml` and is a protected path. |
+| 63 | `android-app/app/.cxx/.../ggml-vulkan-shaders.hpp` | `cpp/missing-header-guard` | **Generated** by the Vulkan shader build step. Same disposition. |
+| 64 | `third_party/llama.cpp/ggml/src/ggml-common.h` | `cpp/missing-header-guard` | Vendored upstream (pinned `6aee5080`). Not ours to edit; AGENTS.md forbids `third_party/` changes. |
+| 65 | `third_party/MNN/cmake/dummy.cpp` | `cpp/unused-static-variable` | Vendored upstream, intentional dummy TU for CMake probing. |
+| 66 | `third_party/llama.cpp/ggml/include/ggml.h` | `cpp/unused-static-variable` | Vendored upstream. |
+| 67 | `third_party/llama.cpp/.../vulkan-shaders-gen.cpp` | `cpp/unused-static-function` | Vendored upstream. |
+
+None is a finding in LittleBit source, and none is reachable from this branch: CodeQL analyses
+`feat/testing-4.0` clean. The remaining action needs a one-line `paths-ignore` for `.cxx/` in the CodeQL
+workflow, which requires scoped owner approval because `.github/workflows/` is protected.
