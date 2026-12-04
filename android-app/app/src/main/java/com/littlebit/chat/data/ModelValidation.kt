@@ -111,22 +111,22 @@ internal object ModelValidation {
     private fun compatibilityError(report: GgufReport, role: Int): String? {
         val compat = report.compat
         if (role == ROLE_PROJECTOR) {
-            if (compat and COMPAT_ERR_TEXT_AS_PROJECTOR != 0) {
+            if ((compat and COMPAT_ERR_TEXT_AS_PROJECTOR) != 0) {
                 return "This file is a language model, not a CLIP vision projector (mmproj)."
             }
             return null
         }
         return when {
-            compat and COMPAT_ERR_PROJECTOR_AS_TEXT != 0 ->
+            (compat and COMPAT_ERR_PROJECTOR_AS_TEXT) != 0 ->
                 "This GGUF is a CLIP vision projector (mmproj), not a language model. " +
                     "Attach it to its model from Model Hub → model actions → Import vision projector."
-            compat and COMPAT_ERR_DIFFUSION_AS_TEXT != 0 ->
+            (compat and COMPAT_ERR_DIFFUSION_AS_TEXT) != 0 ->
                 "This GGUF is a diffusion image model, not a text model. Open it in Image Studio instead."
-            compat and COMPAT_ERR_MISSING_ARCHITECTURE != 0 ->
+            (compat and COMPAT_ERR_MISSING_ARCHITECTURE) != 0 ->
                 "The GGUF does not declare a model architecture, so the text engine cannot load it."
-            compat and COMPAT_ERR_UNSUPPORTED_QUANTIZATION != 0 ->
+            (compat and COMPAT_ERR_UNSUPPORTED_QUANTIZATION) != 0 ->
                 "This GGUF uses a quantization this build does not support."
-            compat and COMPAT_ERR_UNKNOWN_TENSOR_TYPE != 0 ->
+            (compat and COMPAT_ERR_UNKNOWN_TENSOR_TYPE) != 0 ->
                 "The GGUF uses a tensor type this build does not know."
             else -> null
         }
@@ -134,20 +134,20 @@ internal object ModelValidation {
 
     private fun warnings(report: GgufReport, role: Int): List<String> = buildList {
         if (role != ROLE_PROJECTOR) {
-            if (report.compat and COMPAT_WARN_MISSING_TOKENIZER != 0) {
+            if ((report.compat and COMPAT_WARN_MISSING_TOKENIZER) != 0) {
                 add("No tokenizer metadata was found; the engine may refuse this file.")
             }
-            if (report.compat and COMPAT_WARN_NO_CHAT_TEMPLATE != 0) {
+            if ((report.compat and COMPAT_WARN_NO_CHAT_TEMPLATE) != 0) {
                 add("No chat template was found; a default template will be used.")
             }
         }
-        if (report.compat and COMPAT_WARN_UNKNOWN_ARCHITECTURE != 0) {
+        if ((report.compat and COMPAT_WARN_UNKNOWN_ARCHITECTURE) != 0) {
             add("Unknown architecture; the engine may refuse this file.")
         }
-        if (report.compat and COMPAT_WARN_UNKNOWN_QUANTIZATION != 0) {
+        if ((report.compat and COMPAT_WARN_UNKNOWN_QUANTIZATION) != 0) {
             add("Unknown quantization; the engine may refuse this file.")
         }
-        if (report.compat and COMPAT_WARN_TENSOR_BOUNDS_UNCHECKED != 0) {
+        if ((report.compat and COMPAT_WARN_TENSOR_BOUNDS_UNCHECKED) != 0) {
             add("Custom quantization: tensor bounds were not fully checked.")
         }
     }

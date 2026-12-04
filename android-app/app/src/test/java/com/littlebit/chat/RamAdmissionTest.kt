@@ -73,6 +73,21 @@ class RamAdmissionTest {
     }
 
     @Test
+    fun `benchmark needs actual free headroom even with a model loaded`() {
+        val available = 100L * 1024 * 1024
+        val admission = RamBudgetEstimator.admit(
+            role = Role.BENCHMARK,
+            extraBytes = 0L,
+            totalRamBytes = gb8,
+            availRamBytes = available,
+            lowMemory = false,
+            currentlyLoadedBytes = 4L * gb,
+        )
+        assertFalse(admission.allowed)
+        assertEquals(available, admission.headroomBytes)
+    }
+
+    @Test
     fun `image is refused when the staged bundle cannot fit`() {
         val admission = RamBudgetEstimator.admit(
             role = Role.IMAGE,

@@ -453,3 +453,37 @@ CI success here means the Rust and static-analysis workflows compiled and passed
   JDK, Gradle or Android SDK; CI is the only executor. Physical-device/Vulkan/Mali behaviour remains
   `NOT RUN`, and the exact pinned Q1_0 ordinal is unconfirmed locally because submodules are not
   checked out.
+
+## T44–T45 CI repair from `d66038b`
+
+- T44, `rust/littlebit-core/src/model.rs:781`: the fixture has zero tensors. Flags `67` combine
+  architecture and file type (`3`) with `FLAG_TENSOR_BOUNDS_CHECKED` (`64`). An empty table has no
+  unchecked payloads. The tests cover the flag for empty, known-layout and unknown-layout tables.
+- T44, `rust/littlebit-core/src/model.rs:313` and `:842`: arithmetic overflow in a known tensor
+  layout returns `Overflow` (`-11` over the C ABI). The regression fixture has a representable
+  element count whose F32 byte size overflows. Unknown layouts still produce the bounds warning.
+  The pinned llama.cpp revision `6aee508` defines Q1_0 file type `40` in `include/llama.h` and
+  tensor type `41` in `ggml/include/ggml.h`. The fixture at `model.rs:958` uses the tensor ordinal.
+- T45, `RamBudgetEstimator.kt:327`, `ChatViewModel.kt:4726` and `RamAdmissionTest.kt:76`: the idle
+  admission floor uses measured available RAM. The benchmark can retain its model or unload and
+  reload it, so its model file size cannot be credited as free RAM. Image replacement still
+  credits the outgoing model under the allocation policy.
+- Static-analysis follow-up: the Qodana constant-condition annotation at `ChatViewModel.kt:4414`
+  exposed a real cleanup-order bug. Generation now leaves the Rust splitter open through the final
+  flush and closes it on cancellation or after the flush (`:4343`, `:4406`, `:4417`, `:4437`).
+  Parenthesized the 11 T44 bitmask comparisons in `ModelValidation.kt:114`–`:150` flagged by CodeQL.
+  The 24 Qodana vector-drawable attribute warnings concern valid Android vector XML that builds
+  and passes Android Lint. The other annotations concern existing non-blocking findings.
+- **HOST-VERIFIED:** Rust 1.83.0 formatting, Clippy with warnings denied, all 87 release tests, the
+  ownership C ABI harness, arm64 Rust archive symbols, and JNI export parity (42 externals).
+  Reviewed the 15-field Rust C ABI,
+  JNI and Kotlin GGUF report, T44 file and SAF load entry points, T45 admission and ownership call
+  sites, flavor manifests, dependency and protected-path diffs, and `git diff --check`.
+- **CI on `d66038b`:** Build Android APK `47403543755` passed both debug flavors' JVM tests,
+  assembly, packaged Rust linkage, JNI exports and permission checks. Static analysis
+  `47403543768` passed Detekt and both flavors' Android Lint. Qodana `47403544115` passed.
+  Rust `47403544248` failed the flag assertion above. CodeQL `47403543861` initially failed only
+  for C/C++ because Maven Central returned HTTP 429 during Gradle classpath resolution. Retried
+  that job once on the same commit. Attempt 2 passed all four CodeQL jobs, confirming the failure
+  was transient. Follow-up CI for the repair is tracked by its pushed SHA.
+- **NOT RUN:** release APKs, real model smoke tests, and physical-device memory, SAF and GPU tests.

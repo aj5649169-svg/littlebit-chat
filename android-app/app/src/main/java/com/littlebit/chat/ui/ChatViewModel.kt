@@ -4340,7 +4340,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             "tx=$transactionId warm=$warm draft=${draft != null} limit=$limit " +
                 "backend=$activeBackendLabel owner=$activeOwner",
         )
-        var nativeFinishedCleanly = false
+        var flushPending = false
         val result = try { when {
             visionImage != null -> {
                 ui { visionTurn = true }
@@ -4403,15 +4403,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 } else continued.copy(tokens = continued.tokens + draft.tokens,
                     timing = draft.result?.timing?.followedBy(continued.timing) ?: continued.timing)
             }
-        } } catch (t: CancellationException) {
+        }.also { flushPending = true }
+        } catch (t: CancellationException) {
             throw t
         } catch (t: Throwable) {
             Diagnostics.record("chat", "NATIVE_FAILED", "tx=$transactionId ${Diagnostics.describeFailure(t)}")
             GenerateResult(-1, pieces, 0.0, output.toString(), EngineInitState.readable(t))
+                .also { flushPending = true }
         } finally {
             if (guardArmed) VulkanCrashGuard.clear(getApplication<Application>().filesDir)
             nativeCallActive = false
-            if (!nativeFinishedCleanly) {
+            if (!flushPending) {
                 // Ensure handle is always closed if an exception or CancellationException escapes.
                 runCatching { segmenter.close() }
             }
@@ -4432,7 +4434,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 blockMeaningful = false
             }
         } finally {
-            nativeFinishedCleanly = true
             segmenter.close()
         }
         nativeReturnedAtMs = nativeReturnedAt
@@ -4729,8 +4730,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     totalRamBytes = benchTotalRam,
                     availRamBytes = benchAvailRam,
                     lowMemory = benchLowMemory,
-                    residentBytes = residentBytes(),
-                    currentlyLoadedBytes = modelInfo?.sizeBytes ?: 0L,
                 )
                 if (!admission.allowed) {
                     ui { chatError = "Benchmark skipped: ${admission.reason}" }

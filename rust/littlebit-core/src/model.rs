@@ -119,7 +119,7 @@ pub struct GgufInfo {
     pub tensor_types: Vec<u32>,
     /// Sum of the tensor payloads whose size could be computed.
     pub tensor_bytes: u64,
-    /// False when at least one tensor type has no known block size.
+    /// True when no tensor payload bounds were skipped, including an empty table.
     pub tensor_bounds_checked: bool,
     /// A CLIP/mmproj projector, not a language model.
     pub is_projector: bool,
@@ -134,6 +134,7 @@ pub const FLAG_HAS_TOKENIZER: u32 = 1 << 2;
 pub const FLAG_HAS_CHAT_TEMPLATE: u32 = 1 << 3;
 pub const FLAG_IS_PROJECTOR: u32 = 1 << 4;
 pub const FLAG_IS_DIFFUSION: u32 = 1 << 5;
+/// No tensor payload bounds were skipped.
 pub const FLAG_TENSOR_BOUNDS_CHECKED: u32 = 1 << 6;
 pub const FLAG_INCOMPLETE: u32 = 1 << 7;
 
@@ -309,7 +310,7 @@ fn capture_u32(key: &str, value: u32, meta: &mut Meta) {
 /// `None`: their enum ordinals depend on the pinned patched engine, so refusing
 /// to guess is what keeps custom quantizations loadable. The caller then only
 /// checks that the tensor starts inside the file.
-fn tensor_nbytes(tensor_type: u32, elements: u64) -> Option<u64> {
+fn tensor_nbytes(tensor_type: u32, elements: u64) -> Result<Option<u64>, GgufError> {
     let (block, bytes) = match tensor_type {
         0 => (1, 4),      // F32
         1 => (1, 2),      // F16
@@ -340,10 +341,13 @@ fn tensor_nbytes(tensor_type: u32, elements: u64) -> Option<u64> {
         28 => (1, 8),     // F64
         29 => (256, 56),  // IQ1_M
         30 => (1, 2),     // BF16
-        _ => return None,
+        _ => return Ok(None),
     };
-    let blocks = elements.checked_add(block - 1)? / block;
-    blocks.checked_mul(bytes)
+    elements
+        .div_ceil(block)
+        .checked_mul(bytes)
+        .map(Some)
+        .ok_or(GgufError::Overflow)
 }
 
 fn align_up(value: u64, alignment: u64) -> Result<u64, GgufError> {
@@ -513,7 +517,7 @@ pub fn validate_window(bytes: &[u8], file_size: u64) -> Result<GgufInfo, GgufErr
             return Err(GgufError::BadAlignment(offset));
         }
         tensor_types.insert(tensor_type);
-        let nbytes = tensor_nbytes(tensor_type, elements);
+        let nbytes = tensor_nbytes(tensor_type, elements)?;
         if nbytes.is_none() {
             bounds_checked = false;
         }
@@ -782,7 +786,11 @@ mod tests {
         let info = validate(&bytes).expect("valid");
         assert_eq!(info.architecture.as_deref(), Some("qwen3"));
         assert_eq!(info.file_type, Some(15));
-        assert_eq!(flags(&info), FLAG_HAS_ARCHITECTURE | FLAG_HAS_FILE_TYPE);
+        // An empty tensor table has no unchecked payloads.
+        assert_eq!(
+            flags(&info),
+            FLAG_HAS_ARCHITECTURE | FLAG_HAS_FILE_TYPE | FLAG_TENSOR_BOUNDS_CHECKED
+        );
     }
 
     #[test]
@@ -831,6 +839,16 @@ mod tests {
     }
 
     #[test]
+    fn rejects_overflow_in_a_known_tensor_payload_size() {
+        let mut bytes = header(3, 1, 0);
+        // The element count fits in u64, but four bytes per F32 element do not.
+        tensor(&mut bytes, "blk.0.weight", &[1 << 40, 1 << 22], 0, 0);
+        let start = align_up(bytes.len() as u64, DEFAULT_ALIGNMENT).expect("align");
+        bytes.resize(start as usize + 16, 0);
+        assert_eq!(validate(&bytes), Err(GgufError::Overflow));
+    }
+
+    #[test]
     fn rejects_an_implausible_tensor_type() {
         let mut bytes = header(3, 1, 0);
         tensor(&mut bytes, "blk.0.weight", &[4], MAX_TENSOR_TYPE + 1, 0);
@@ -866,7 +884,7 @@ mod tests {
         assert_eq!(info.block_count, 1);
         assert_eq!(info.tensor_types, vec![0]);
         assert_eq!(info.tensor_bytes, 16);
-        assert!(info.tensor_bounds_checked);
+        assert_ne!(flags(&info) & FLAG_TENSOR_BOUNDS_CHECKED, 0);
         assert!(!info.is_projector);
         assert!(!info.is_diffusion);
         assert_eq!(compatibility(&info, false) & COMPAT_ERROR_MASK, 0);
@@ -939,14 +957,12 @@ mod tests {
     #[test]
     fn custom_tensor_type_is_not_guessed_but_is_allowed() {
         let mut bytes = header(3, 1, 0);
-        // A type outside the stable GGML list (the pinned Q1_0 family lives
-        // there): the ordinal is build-specific, so the payload size is not
-        // guessed and the file is allowed with an explicit warning.
-        tensor(&mut bytes, "blk.0.weight", &[256], 40, 0);
+        // The pinned engine assigns Q1_0 tensor type 41 and file type 40.
+        tensor(&mut bytes, "blk.0.weight", &[256], 41, 0);
         let start = align_up(bytes.len() as u64, DEFAULT_ALIGNMENT).expect("align");
         bytes.resize(start as usize + 1, 0);
         let info = validate(&bytes).expect("custom type is allowed");
-        assert!(!info.tensor_bounds_checked);
+        assert_eq!(flags(&info) & FLAG_TENSOR_BOUNDS_CHECKED, 0);
         assert_ne!(
             compatibility(&info, false) & COMPAT_WARN_TENSOR_BOUNDS_UNCHECKED,
             0

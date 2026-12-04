@@ -300,8 +300,8 @@ object RamBudgetEstimator {
      * passes `extraBytes = 0` and is only refused when Android reports low
      * memory or the free-RAM floor is gone. A role that maps a new model passes
      * its file size and is refused when it cannot fit in the reclaimable
-     * headroom. [currentlyLoadedBytes] is credited when the caller has already
-     * unloaded, or is about to unload, the chat model.
+     * headroom. [currentlyLoadedBytes] credits the bytes a new allocation will
+     * reclaim by unloading the chat model.
      */
     fun admit(
         role: Role,
@@ -326,11 +326,10 @@ object RamBudgetEstimator {
         }
         if (needed == 0L) {
             val floor = (total * IDLE_HEADROOM_FRACTION).toLong()
-            val free = avail + currentlyLoadedBytes.coerceAtLeast(0L)
-            return if (free < floor) {
-                Admission(false, "Not enough free RAM for background work right now.", needed, free)
+            return if (avail < floor) {
+                Admission(false, "Not enough free RAM for background work right now.", needed, avail)
             } else {
-                Admission(true, null, needed, free)
+                Admission(true, null, needed, avail)
             }
         }
         val reclaimable = avail + currentlyLoadedBytes.coerceAtLeast(0L)
