@@ -33,6 +33,9 @@ class StreamSegmenter private constructor(
      * for tag/UTF-8 completion and nothing was emitted or transitioned yet.
      */
     fun feed(delta: String, streaming: Boolean = true): Segment? {
+        if (closedHandle) {
+            return switchToFallback(delta, streaming)
+        }
         kotlinFallback?.let { splitter ->
             val d = splitter.feed(delta, streaming)
             inReasoning = splitter.inReasoning
@@ -45,7 +48,7 @@ class StreamSegmenter private constructor(
             )
         }
 
-        if (closedHandle || handle == 0L) {
+        if (handle == 0L) {
             return switchToFallback(delta, streaming)
         }
         if (delta.isEmpty() && streaming) return null

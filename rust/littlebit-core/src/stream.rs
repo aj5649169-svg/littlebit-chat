@@ -254,7 +254,7 @@ impl TagSplitter {
                 continue;
             }
 
-            let step = scan_answer_segment(&self.buffer, &mut self.code, streaming);
+            let step = scan_answer_segment(&self.buffer, &self.code, streaming);
             match step {
                 AnswerScan::OpenTag {
                     emit_end,
@@ -345,6 +345,12 @@ fn scan_answer_segment(buffer: &str, initial: &CodeState, streaming: bool) -> An
         }
 
         if !state.in_code() {
+            if streaming && has_longer_open_tag(&buffer[i..]) {
+                return AnswerScan::Emit {
+                    safe_len: i,
+                    next_code: state,
+                };
+            }
             if let Some(tag_len) = match_longest_at(&buffer[i..], &OPEN_TAGS) {
                 return AnswerScan::OpenTag {
                     emit_end: i,
@@ -525,6 +531,15 @@ fn parse_fence_line(
     None
 }
 
+fn has_longer_open_tag(slice: &str) -> bool {
+    for tag in OPEN_TAGS {
+        if tag.len() > slice.len() && tag.starts_with(slice) {
+            return true;
+        }
+    }
+    false
+}
+
 fn match_longest_at(slice: &str, tags: &[&str]) -> Option<usize> {
     let mut best = 0usize;
     for tag in tags {
@@ -610,25 +625,6 @@ fn find_earliest_reasoning_delimiter(haystack: &str) -> Option<(usize, usize, bo
             };
             if replace {
                 best = Some((idx, len, false));
-            }
-        }
-    }
-    best
-}
-
-fn find_earliest(haystack: &str, tags: &[&str], from: usize) -> Option<(usize, usize)> {
-    let mut best: Option<(usize, usize)> = None;
-    for tag in tags {
-        if let Some(offset) = haystack[from..].find(tag) {
-            let index = from + offset;
-            let replace = match best {
-                None => true,
-                Some((current, cur_len)) => {
-                    index < current || (index == current && tag.len() > cur_len)
-                }
-            };
-            if replace {
-                best = Some((index, tag.len()));
             }
         }
     }
@@ -800,12 +796,9 @@ mod tests {
     }
 
     #[test]
-    fn stub_for_unused_helper_is_reachable() {
-        // `find_earliest` picks the earliest of several tags.
-        assert_eq!(
-            find_earliest("x</thinking>y", &CLOSE_TAGS, 0),
-            Some((1, 11))
-        );
+    fn reasoning_delimiter_finder_picks_earliest_close_or_control() {
+        let hit = find_earliest_reasoning_delimiter("x</thinking>y");
+        assert_eq!(hit, Some((1, 11, true)));
     }
 
     fn unescape_tsv(raw: &str) -> String {

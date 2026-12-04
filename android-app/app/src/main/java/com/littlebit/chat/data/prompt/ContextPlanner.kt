@@ -17,6 +17,11 @@ object ContextPlanner {
     private const val FRAMING_OVERHEAD_TOKENS = 24
     private const val PER_TURN_OVERHEAD_TOKENS = 6
     private const val MIN_RECENT_TURNS = 2
+    private const val RETRIEVAL_MIN_HISTORY_BUDGET = 192
+    private const val RETRIEVAL_MIN_BUDGET = 64
+    private const val RETRIEVAL_MAX_BUDGET = 256
+    private const val RETRIEVAL_MIN_AVAILABLE = 32
+    private const val RETRIEVAL_HEADER_TOKENS = 10
 
     data class PlannedContext(
         val notes: List<String>,
@@ -129,41 +134,39 @@ object ContextPlanner {
             }
         }
 
-        // Keep newest turns verbatim backwards while budget holds, aligning cut cleanly when possible.
-        var usedRecent = 0
-        var keepStart = history.size
-        for (i in history.indices.reversed()) {
-            val msg = history[i]
-            val cost = safeCount(ThinkBlocks.strip(msg.visibleContent)) + PER_TURN_OVERHEAD_TOKENS
-            val wouldFit = usedRecent + cost <= historyBudget
-            val mustKeepMinRecent = (history.size - i) <= MIN_RECENT_TURNS && (usedRecent + cost <= historyBudget)
-            if (wouldFit || mustKeepMinRecent) {
-                usedRecent += cost
-                keepStart = i
-            } else {
-                break
+        // Keep newest turns verbatim backwards, reserving a bounded slice for local retrieval
+        // whenever older turns overflow the window (never starving retrieval behind recent fill).
+        var (keepStart, usedRecent) = selectRecentWindow(history, historyBudget, safeCount)
+        var olderCandidates = if (keepStart > 0) history.subList(0, keepStart) else emptyList()
+
+        val canRetrieve = includeRetrieval &&
+            olderCandidates.isNotEmpty() &&
+            userText.isNotBlank() &&
+            historyBudget >= RETRIEVAL_MIN_HISTORY_BUDGET
+        var retrievalResult = RetrievalResult(retriever.mode, emptyList(), 0)
+        if (canRetrieve) {
+            val retrievalCap = (historyBudget / 4).coerceIn(RETRIEVAL_MIN_BUDGET, RETRIEVAL_MAX_BUDGET)
+            val recentTarget = (historyBudget - retrievalCap).coerceAtLeast(MIN_RECENT_TURNS * 16)
+            if (usedRecent > recentTarget) {
+                val shrunk = selectRecentWindow(history, recentTarget, safeCount)
+                keepStart = shrunk.first
+                usedRecent = shrunk.second
+                olderCandidates = if (keepStart > 0) history.subList(0, keepStart) else emptyList()
             }
-        }
-        // Keep user/assistant pairs aligned unless doing so would empty history.
-        if (keepStart in 1 until history.size && history[keepStart].role == "assistant") {
-            val candidate = keepStart + 1
-            if (candidate < history.size) {
-                val droppedCost = safeCount(ThinkBlocks.strip(history[keepStart].visibleContent)) + PER_TURN_OVERHEAD_TOKENS
-                usedRecent = (usedRecent - droppedCost).coerceAtLeast(0)
-                keepStart = candidate
+            val retrievalBudget = (historyBudget - usedRecent - RETRIEVAL_HEADER_TOKENS).coerceAtLeast(0)
+            if (olderCandidates.isNotEmpty() && retrievalBudget >= RETRIEVAL_MIN_AVAILABLE) {
+                val indexed = olderCandidates.mapIndexed { idx, msg -> IndexedTurn(idx, msg) }
+                retrievalResult = retriever.retrieve(userText, indexed, retrievalBudget, safeCount)
+            }
+            // If retrieval found nothing, restore full historyBudget to recent turns with zero waste.
+            if (retrievalResult.selected.isEmpty()) {
+                val restored = selectRecentWindow(history, historyBudget, safeCount)
+                keepStart = restored.first
+                usedRecent = restored.second
+                olderCandidates = if (keepStart > 0) history.subList(0, keepStart) else emptyList()
             }
         }
         val keptHistory = if (keepStart < history.size) history.subList(keepStart, history.size) else emptyList()
-        val olderCandidates = if (keepStart > 0) history.subList(0, keepStart) else emptyList()
-
-        // If older turns were dropped AND we still have leftover budget (or enough history headroom),
-        // rescue top-ranked relevant older messages using deterministic local retrieval.
-        val leftover = (historyBudget - usedRecent).coerceAtLeast(0)
-        var retrievalResult = RetrievalResult(retriever.mode, emptyList(), 0)
-        if (includeRetrieval && olderCandidates.isNotEmpty() && leftover >= 32) {
-            val indexed = olderCandidates.mapIndexed { idx, msg -> IndexedTurn(idx, msg) }
-            retrievalResult = retriever.retrieve(userText, indexed, leftover, safeCount)
-        }
         val retrievedBlock = if (retrievalResult.selected.isEmpty()) {
             null
         } else {
@@ -187,5 +190,33 @@ object ContextPlanner {
             retrievalMode = retrievalResult.mode,
             droppedHistoryTurns = (olderCandidates.size - retrievalResult.selected.size).coerceAtLeast(0),
         )
+    }
+
+    private fun selectRecentWindow(
+        history: List<ChatMessage>,
+        budget: Int,
+        safeCount: (String) -> Int,
+    ): Pair<Int, Int> {
+        var usedRecent = 0
+        var keepStart = history.size
+        for (i in history.indices.reversed()) {
+            val cost = safeCount(ThinkBlocks.strip(history[i].visibleContent)) + PER_TURN_OVERHEAD_TOKENS
+            if (usedRecent + cost <= budget) {
+                usedRecent += cost
+                keepStart = i
+            } else {
+                break
+            }
+        }
+        // Keep user/assistant pairs aligned unless doing so would empty history.
+        if (keepStart in 1 until history.size && history[keepStart].role == "assistant") {
+            val candidate = keepStart + 1
+            if (candidate < history.size) {
+                val droppedCost = safeCount(ThinkBlocks.strip(history[keepStart].visibleContent)) + PER_TURN_OVERHEAD_TOKENS
+                usedRecent = (usedRecent - droppedCost).coerceAtLeast(0)
+                keepStart = candidate
+            }
+        }
+        return keepStart to usedRecent
     }
 }

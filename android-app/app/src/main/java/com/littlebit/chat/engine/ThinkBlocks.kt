@@ -543,6 +543,12 @@ object ThinkBlocks {
                         }
                     }
                     if (!inCode()) {
+                        if (streaming && hasLongerOpenTag(i)) {
+                            answer.append(buffer, 0, i)
+                            buffer.delete(0, i)
+                            shouldBreak = true
+                            break
+                        }
                         val openLen = matchLongestAt(i, STREAM_OPEN_TAGS)
                         if (openLen > 0) {
                             answer.append(buffer, 0, i)
@@ -691,6 +697,14 @@ object ThinkBlocks {
                 return Triple(consumed, '\u0000', 0)
             }
             return null
+        }
+
+        private fun hasLongerOpenTag(index: Int): Boolean {
+            val rem = buffer.length - index
+            if (rem <= 0) return false
+            return STREAM_OPEN_TAGS.any { tag ->
+                tag.length > rem && tag.regionMatches(0, buffer, index, rem)
+            }
         }
 
         private fun matchLongestAt(index: Int, tags: List<String>): Int {
