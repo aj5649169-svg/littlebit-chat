@@ -46,6 +46,34 @@ class PromptBudgetTest {
     }
 
     @Test
+    fun `allocation reports history that does not fit as overflow`() {
+        // 512 window, 128 reply reserve, prompt 300 -> 84 free tokens for notes+history.
+        val plan = PromptBudget.allocation(512, promptTokens = 300, noteTokens = 0, historyTokens = 400)
+        assertEquals(128, plan.output)
+        assertEquals(84, plan.history)
+        assertEquals(400 - 84, plan.overflow)
+        assertTrue(plan.used <= 512)
+    }
+
+    @Test
+    fun `pinned notes take at most a quarter of the free window`() {
+        val plan = PromptBudget.allocation(1024, promptTokens = 200, noteTokens = 900, historyTokens = 0)
+        val free = 1024 - 200 - plan.output
+        assertTrue(plan.notes <= free / PromptBudget.NOTES_SHARE_DIVISOR)
+        assertEquals(0, plan.overflow)
+    }
+
+    @Test
+    fun `an oversized prompt is never dropped and leaves no history room`() {
+        val plan = PromptBudget.allocation(512, promptTokens = 600, noteTokens = 50, historyTokens = 50)
+        assertEquals(600, plan.prompt)
+        assertEquals(0, plan.history)
+        assertEquals(0, plan.notes)
+        assertEquals(50, plan.overflow)
+        assertTrue(plan.used > 512)
+    }
+
+    @Test
     fun `the truncation marker is the documented sentence`() {
         assertEquals("\n[...truncated to fit context window]", PromptBudget.TRUNCATION_MARKER)
     }

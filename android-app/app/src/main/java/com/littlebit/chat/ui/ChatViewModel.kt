@@ -918,8 +918,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         "steps=${studioState.steps} backend=${studioState.backend.ifBlank { "auto" }}",
                 )
                 // An open use pins the lease: a release attempt while the JNI
-                // call is still running is refused by the coordinator.
-                EngineCoordinator.shared.beginUse(lease)
+                // call is still running is refused by the coordinator. A refused
+                // use means this render no longer owns the device memory, so it
+                // must not touch the native handle at all.
+                if (!EngineCoordinator.shared.beginUse(lease)) {
+                    InFlightMarker.clear(markerDir, InFlightMarker.IMAGE_RENDER)
+                    Diagnostics.record(operation, "COORDINATOR_DENIED", "engine=IMAGE stage=beginUse run=$run")
+                    if (imageRun == run) ui {
+                        studioError = "Another engine is still using the device memory. " +
+                            "Wait for it to finish, then generate again."
+                    }
+                    return@launch
+                }
                 val bitmap = try {
                     render()
                 } finally {
@@ -957,7 +967,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     if (imageRun == run) ui { studioError = reason }
                 }
             } finally {
-                imageLease?.let { lease -> EngineCoordinator.shared.release(lease) }
+                imageLease?.let { lease ->
+                    // A refused release means native work is still open: track the
+                    // lease so a later retry hands it back instead of leaking it.
+                    if (!EngineCoordinator.shared.release(lease)) {
+                        val ticket = ++ownerSequence
+                        deferredLeases[ticket] = lease
+                        Diagnostics.record("engine", "RELEASE_DEFERRED", "ticket=$ticket engine=${lease.engine} owner=image")
+                    }
+                }
+                // The image lease may have just freed the device: a hand-back
+                // deferred by any engine can now complete, not only on a claim.
+                retryDeferredReleases()
                 cancelWatchdog?.cancel()
                 cancelWatchdog = null
                 if (imageCancelRequestedAt > 0L) {
@@ -2239,6 +2260,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } else null
             var loadedCapacity = 0
             val vulkanLoad = gpuLayers > 0
+            // T48: a candidate preset can only lower the user's thread and batch
+            // caps. Unusable device facts leave the settings untouched.
+            val presetFacts = engine.deviceFacts
+            val presetFit = RamBudgetEstimator.deviceFit(file.length(), totalRam.coerceAtLeast(1L)).tier
+            val presetHardware = PresetRecommender.hardwareKey(presetFacts)
+            val presetModel = PresetRecommender.modelKey(file.name, file.length())
+            val presetStore = PresetProfileStore(getApplication<Application>())
+            val preset = presetStore.load(presetHardware, presetModel)?.preset
+                ?: PresetRecommender.recommend(presetFacts, presetFit)?.also { chosen ->
+                    presetStore.save(PresetProfile(PresetProfileCodec.VERSION, presetHardware, presetModel, chosen))
+                }
+            val loadThreads = preset?.let { minOf(settings.threads, it.threadCap) } ?: settings.threads
+            val loadBatch = preset?.let { minOf(settings.batch, it.batchCap) } ?: settings.batch
             quietSpeechForEngineWork()
             if (vulkanLoad) VulkanCrashGuard.arm(getApplication<Application>().filesDir, "load:$name")
             val info = try {
@@ -2247,9 +2281,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         engine.loadModel(
                             path = file.absolutePath,
                             contextSize = loadContext,
-                            threads = settings.threads,
+                            threads = loadThreads,
                             nGpuLayers = gpuLayers,
-                            batch = settings.batch, flash = settings.flash,
+                            batch = loadBatch, flash = settings.flash,
                             onProgress = { progress ->
                                 check(!cancelLoad) { "Load cancelled" }
                                 ui { loadProgress = 0.35f + (progress.coerceIn(0f, 1f) * 0.65f) }
@@ -2532,6 +2566,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             if (EngineCoordinator.shared.release(lease)) {
                 engineLeases.remove(ticket)
                 deferredLeases.remove(ticket)
+                // A freed engine can complete hand-backs deferred by other owners.
+                retryDeferredReleases()
             } else {
                 Diagnostics.record("engine", "RELEASE_DEFERRED", "ticket=$ticket engine=${lease.engine}")
                 deferredLeases[ticket] = lease
@@ -4071,7 +4107,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val result = try { when {
             visionImage != null -> {
                 ui { visionTurn = true }
-                val visionDecodeStart = android.os.SystemClock.elapsedRealtime()
                 val prepared = AttachmentStore.file(getApplication<Application>(), visionImage)?.let { stored ->
                     runCatching { VisionImagePreprocessor.prepare(stored) }
                         .onFailure { Diagnostics.record("chat", "VISION_IMAGE_FAILED", it.message ?: "decode failed") }
@@ -4086,15 +4121,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     Diagnostics.record(
                         "chat", "VISION_TURN", "tx=$transactionId ${prepared.width}x${prepared.height}",
                     )
-                    // T47: the decode cost and the visual budget are recorded, so a
+                    // T47: decode and convert stages are recorded separately, so a
                     // first-token stall on a vision turn has a cause in the log.
                     Diagnostics.record(
                         "chat", "VISION_BUDGET", com.littlebit.chat.engine.vision.MultimodalBudget
-                            .describe(
-                                prepared.width,
-                                prepared.height,
-                                android.os.SystemClock.elapsedRealtime() - visionDecodeStart,
-                            ),
+                            .describe(prepared.width, prepared.height, prepared.decodeMs, prepared.convertMs),
                     )
                     engine.generateVision(
                         prompt, prepared.rgb, prepared.width, prepared.height, params, progress, accept,

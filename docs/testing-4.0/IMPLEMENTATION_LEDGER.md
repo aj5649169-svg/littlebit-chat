@@ -292,3 +292,51 @@ the packaged library and the 11-argument `nativeLoadModel` compiled.
 4. T47 real multimodal optimisation beyond budgeting, and stage metrics.
 5. T48 sustained profiling-driven selection beyond scoring.
 6. Physical-device verification (Realme P3 Ultra / Mali) — `NOT RUN`, no device access.
+
+## Checkpoint — Testing 4.0 batch (base `afa1eec`, uncommitted)
+
+### Ownership call-site audit and `beginUse` fix
+| Site | Owner | Behaviour after this batch |
+| --- | --- | --- |
+| `ChatViewModel.kt` ~856 | MODEL_LOAD | guards null lease, releases in `finally` |
+| `ChatViewModel.kt` ~2762 / ~3209 / ~3667 | CHAT | guards null, releases in `finally`/`withOwnedLease` |
+| `ChatViewModel.kt` ~3328 | COMPACTION | same |
+| `ChatViewModel.kt` ~3491 | PROMPT_LAB | same |
+| `ChatViewModel.kt` ~922–931 | IMAGE_RENDER | `beginUse` result checked; refused → clears in-flight marker, logs `COORDINATOR_DENIED stage=beginUse`, busy error, `return@launch` (no native state touched) |
+| `ChatViewModel.kt` ~970–981 | IMAGE finally | refused `release` deferred with `RELEASE_DEFERRED`, then `retryDeferredReleases()` |
+| `ChatViewModel.kt` ~4099–4120 | VISION | uses the chat `claimEngine` |
+| Speech (`OfflineAsrController`) | none | does not touch `EngineCoordinator` (audited) |
+| `ChatViewModel.kt` ~4361 | BENCHMARK | `claimEngine(EngineOwner.BENCHMARK)`; denial → `ENGINE_BUSY` |
+| `ChatViewModel.kt` ~4540 | PREWARM | `claimEngine(EngineOwner.PREWARM)`, released in `cleanup` |
+| `ChatViewModel.kt` ~5273 | KV_SAVE | guards null, releases in `finally` |
+
+Deferred recovery: `claimEngine` (~2532), `releaseEngine` (~2562) and the image `finally` all call `retryDeferredReleases()` (~2588), so recovery no longer depends on a chat claim. `engineLeases` and `deferredLeases` are `ConcurrentHashMap`. A deferred release is never forced while a use is open.
+
+### Rust runtime proof (not only symbols)
+- `rust/littlebit-core/tests/abi/owner_abi_harness.c`, built with `cc -std=c11 -Wall -Wextra -Werror` against `liblittlebit_core.a`: **27 PASS, exit 0**. Output: `docs/testing-4.0/evidence/rust-owner-abi-runtime.txt`.
+- Covers acquire granted/busy/null, release/begin_use/end_use/owns return contract, null-handle refusal, state/reset.
+- Rust: `cargo fmt --check` OK, `cargo clippy --all-targets --release -D warnings` clean, `cargo test --release` 64 passed, `scripts/verify-jni-exports.py` → 39 externals exported.
+
+### T48 presets
+- `PresetRecommender.kt` (pure recommender; caps only, planner can only lower).
+- `PresetProfile.kt`: `PresetProfileCodec` VERSION 1 (`java.util.Base64`, minSdk 28), `PresetProfileStore` (SharedPreferences `littlebit_preset_profiles`), invalidated on hardware or model identity change.
+- `ChatViewModel.kt` ~2266–2280 loads or recommends and saves the preset; `loadThreads`/`loadBatch` passed as `min` caps.
+- Tests: `PresetRecommenderTest.kt` (12 tests, codec round-trip, malformed record, key change). **Not run locally**: Kotlin cannot compile here; CI is the only executor.
+- Store invalidation needs an Android `Context`: NOT RUN (recorded limit).
+
+### T47 multimodal
+- `VisionImagePreprocessor.toRgb` reuses a per-thread pixel `IntArray` (`scratchFor`); decode and convert timed separately (`decodeMs`/`convertMs`).
+- `MultimodalBudget.describe(width,height,decodeMs,convertMs=0)`; `MultimodalBudgetTest.kt` (5 tests). **Not run locally.**
+- Device timing: NOT RUN.
+
+### T43 / T45 / T41 / T42 / T44 / T46
+- T43 prompt enforcement: `PromptBudget.allocation` calls `RustCore.windowPlan` with Kotlin fallback; enforced by the prompt loop (`ChatViewModel.kt` ~3728–3832); 3 `allocation` tests in `PromptBudgetTest.kt` (~57–73), **not run locally**. KV disk persistence stays manual-only (`DEFAULT_DISK_PERSISTENCE=false`); `tryWarmKvCache` (~5130) unchanged, fails closed. **Semantic search: NOT DONE** (no embedding model in repository).
+- T45: Rust `scheduler::Ownership` is the authority; prewarm/benchmark memory arbitration beyond ownership: **NOT DONE** (not wired).
+- T41, T42, T44, T46: no further code change identified in this batch; status per `TASKS.md`.
+
+### Blocked / NOT RUN
+- T40 release APK breakdown and release performance: need the `full-build` label on draft PR #39. Not applied; not triggered.
+- Tokens/s, TTFT, memory, thermal, Realme P3 Ultra / Mali behaviour: physical hardware required. **NOT RUN.**
+- Kotlin compile and JVM tests (`EngineCoordinatorTest`, `PromptBudgetTest`, `PresetRecommenderTest`, `MultimodalBudgetTest`): CI only.
+- Qodana SARIF per-problem list (CI run 47317134728, 1124 problems) and full CodeQL `main` alert export: not in repository; reconciled by category only (`QODANA_TRIAGE.md`, `SECURITY_TRIAGE.md`).
+- CodeQL `.cxx` exclusion needs `codeql.yml` edit (protected; owner approval).

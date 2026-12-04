@@ -15,6 +15,29 @@ To unblock: attach the archives (or grant Drive access through the connected acc
 each one: filename, source URL, revision/hash, licence, and the paths actually inspected. Extraction
 must use a traversal/symlink/size-safe routine; no build script from an archive may be executed.
 
+## Competitor survey (public sources, read from upstream project pages and repositories)
+
+These entries were checked against the public project pages and repository READMEs. The archives in
+the Drive folder were **not** read, so the table records the public claims only. No source code
+was copied. Android-specific behaviour was not verified on a device.
+
+| Project | Licence | Runtime / format | Android status (as published) | Source |
+|---|---|---|---|---|
+| ChatterUI | AGPL-3.0 | llama.cpp, GGUF | Native Android chat front-end | https://github.com/Vali-98/ChatterUI |
+| PocketPal AI | MIT | llama.cpp, GGUF | Android and iOS app | https://github.com/a-ghorbani/pocketpal-ai |
+| Google AI Edge Gallery / LiteRT-LM | Apache-2.0 | `.litertlm`, CPU/GPU/NPU delegates | Android app and SDK | https://github.com/google-ai-edge/gallery ; https://developers.google.com/edge/litert-lm/android |
+| Alibaba MNN | Apache-2.0 | `.mnn` | C++ inference engine with Android builds | https://github.com/alibaba/MNN |
+| MLC LLM | Apache-2.0 | Compiled per-model backends (TVM) | Android deployment guide | https://llm.mlc.ai/docs/deploy/android.html ; https://github.com/mlc-ai/mlc-llm |
+| SmolChat-Android | Apache-2.0 | llama.cpp, GGUF | Native Android app | https://github.com/shubham0204/SmolChat-Android |
+| llama.cpp | MIT | GGUF | Upstream engine used by this app (pinned `6aee508`) | https://github.com/ggml-org/llama.cpp |
+| Candle | Apache-2.0 | Safetensors / GGML | Rust ML framework; **Android status unverified** | https://github.com/huggingface/candle |
+
+What this changes for the app: the engine stays llama.cpp (as ChatterUI, PocketPal and SmolChat do),
+because the Q1_0 kernel and KleidiAI path are already patched into it. Adopted ideas, at the level of
+behaviour rather than code: per-model preset selection (PocketPal, ChatterUI) and an explicit
+memory warning before a large load. LiteRT-LM and MLC are not adopted because they would replace the
+engine and the MNN image path.
+
 ## Technique review that did happen (first-party + pinned upstream)
 
 | Topic | Source of truth used | Decision |

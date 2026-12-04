@@ -110,3 +110,25 @@ The seven still open on `main` break down as:
 None is a finding in LittleBit source, and none is reachable from this branch: CodeQL analyses
 `feat/testing-4.0` clean. The remaining action needs a one-line `paths-ignore` for `.cxx/` in the CodeQL
 workflow, which requires scoped owner approval because `.github/workflows/` is protected.
+
+## Screenshot inventory: 66 open + 1 closed alerts on `main`
+
+| Item | Status | Detail |
+|---|---|---|
+| Per-alert list (alert number, rule, path, state) for all 66 open and 1 closed | `BLOCKED` | No token with `security-events: read` in this workspace and the owner's screenshot is not available as a file here. The GitHub integration here reads code-scanning alerts for `feat/testing-4.0` (0 open), not `main`'s alert list. Not reconstructed from memory. |
+| Alerts on `feat/testing-4.0` | `VERIFIED` | 0 open (checked through the GitHub integration this session). |
+| Alerts on `main` | `PARTIAL` | 7 open are itemised above (alerts 63–69). The other 59 open alerts and the 1 closed alert are not itemised. |
+
+Unblock: attach the owner's `gh api` JSON for `code-scanning/alerts?state=open&per_page=100` (and `state=closed`) under
+`docs/testing-4.0/evidence/`, then add one row per alert with the disposition vocabulary used in `QODANA_TRIAGE.md`.
+Until then the 66 screenshot alerts stay `NOT DONE`, and this document claims no alert is fixed on the strength of a
+scanner having run.
+
+### Re-query through the GitHub integration (this session)
+
+* `main` open list (`ref=refs/heads/main`, `state=open`, `per_page=100`) returned alerts 69, 68, 67, 66, 65, 64, 63 (the same seven
+  itemised above) before the response was truncated by the integration. The remaining open alerts are not visible in that response.
+* `main` closed list returned alert 1 (`cpp/integer-multiplication-cast-to-long`, `android-app/image-runtime/src/main/cpp/mnn_cpu_sd_ops.cpp:655`,
+  state `fixed`, fixed 2026-12-02 on commit `b22641dd`). This is the only closed alert visible in that response.
+* Count reconciliation (66 open + 1 closed on `main`) therefore stays `PARTIAL`: 7 of 66 open are itemised; 59 open and any further closed alerts
+  need a full, untruncated export before they can be dispositioned.

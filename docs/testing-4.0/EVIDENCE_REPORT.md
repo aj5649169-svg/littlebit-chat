@@ -1,0 +1,63 @@
+# Testing 4.0 — Evidence Report
+
+Base commit: `afa1eec` (matches `feat/testing-4.0` at push time). Scope: this batch only.
+Status legend: `PASS` verified by a run, `CI` run only in GitHub Actions, `NOT RUN` not executed, `NOT DONE` not implemented, `BLOCKED` needs an external input.
+
+## 1. Ownership and lease safety
+| Item | Status | Evidence |
+| --- | --- | --- |
+| `beginUse` result checked in image render | PASS (source) | `ChatViewModel.kt` ~922–931 |
+| Refused image render never touches native state | PASS (source) | same block, `return@launch` before native call |
+| Image `finally` defers refused release | PASS (source) | `ChatViewModel.kt` ~970–981 |
+| Deferred recovery on every release path | PASS (source) | `claimEngine` ~2532, `releaseEngine` ~2562, `retryDeferredReleases` ~2588 |
+| Deferred release never forced while a use is open | PASS (source) | `retryDeferredReleases` |
+| Unreadable authority fails closed | PASS (JVM test) | `EngineCoordinatorTest` — **CI only** |
+| Only exact success code counts | PASS (JVM test) | `EngineCoordinatorTest` — **CI only** |
+| Speech does not use coordinator | PASS (source audit) | `OfflineAsrController` |
+
+Limit: Kotlin cannot be compiled locally. All JVM tests above run in CI only and are NOT RUN here.
+
+## 2. Actual Rust execution
+| Item | Status | Evidence |
+| --- | --- | --- |
+| C harness against the static library | PASS | `rust/littlebit-core/tests/abi/owner_abi_harness.c`; 27/27, exit 0; `docs/testing-4.0/evidence/rust-owner-abi-runtime.txt` |
+| Rust unit tests | PASS | `cargo test --release`: 64 passed, 0 failed |
+| Clippy | PASS | `cargo clippy --all-targets --release -- -D warnings` clean |
+| Format | PASS | `cargo fmt --all -- --check` |
+| JNI export parity | PASS | `scripts/verify-jni-exports.py`: 39 declared externals exported |
+| Packaged `lb_*` symbols | PASS (archive) | 25 distinct symbols in `libllama_jni.so` (earlier CI runs) |
+| Rust executes inside the Android app on a device | NOT RUN | no device access |
+
+## 3. Feature work (T40–T49)
+| Task | Status | Notes |
+| --- | --- | --- |
+| T40 release APK breakdown | BLOCKED | needs `full-build` label on draft PR #39; debug baseline only (`BASELINE.md`) |
+| T40 performance | NOT RUN | needs hardware |
+| T41 hardware-adaptive profiles | PARTIAL | planner caps exist; no new tuning this batch |
+| T42 response architecture | PARTIAL | no further change identified |
+| T43 retrieval / prompt budget | PARTIAL | `PromptBudget.allocation` + prompt loop enforcement (`ChatViewModel.kt` ~3728–3832), CI tests |
+| T43 semantic search | NOT DONE | no embedding model in repository |
+| T43 KV cache | PARTIAL | disk persistence manual-only; restore fails closed (`tryWarmKvCache` ~5130) |
+| T44 model/projector compatibility | PARTIAL | see `COMPATIBILITY.md` |
+| T45 memory arbitration | PARTIAL | Rust ownership authority; prewarm/benchmark memory arbitration NOT DONE |
+| T46 bounded tool orchestration | PARTIAL | no further change identified |
+| T47 multimodal buffers and stage timing | PASS (source, CI tests) | `VisionImagePreprocessor.kt` `scratchFor`, `decodeMs`/`convertMs`; `MultimodalBudgetTest.kt` |
+| T47 device timing | NOT RUN | needs hardware |
+| T48 preset selection, persistence, invalidation | PASS (source, CI tests) | `PresetRecommender.kt`, `PresetProfile.kt`, `ChatViewModel.kt` ~2266–2280; `PresetRecommenderTest.kt` |
+| T48 store invalidation on device | NOT RUN | needs Android `Context` |
+| T49 regression and stability | PARTIAL | Rust 64 tests + C harness PASS; Kotlin tests CI only; device stability NOT RUN |
+
+## 4. Security and Qodana
+- Qodana: 88 SARIF results reconciled by category (`QODANA_TRIAGE.md`). CI run 47317134728 (1124 problems) reconciled by category only; per-problem list not in the repository → NOT DONE for per-item closure.
+- CodeQL: `main` 7 open c-cpp alerts itemised (63–69); alert 1 closed (fixed). Remaining 59 open alerts are not in the readable export → PARTIAL (`SECURITY_TRIAGE.md`).
+- `.cxx` exclusion needs a protected `codeql.yml` edit → BLOCKED on owner approval.
+
+## 5. Competitor research
+Eight projects reviewed with source URLs in `RESEARCH.md`: ChatterUI, PocketPal, Google AI Edge Gallery / LiteRT-LM, MNN, MLC LLM, SmolChat, llama.cpp, Candle.
+
+## 6. Device-testing limits (separate)
+Not verified on hardware: tokens/s, TTFT, memory, thermal behaviour, Realme P3 Ultra / Mali behaviour, the release APK size breakdown, and whether Rust runs inside the app on a device. No device-verified claim is made anywhere in this batch.
+
+## 7. Verification run in this batch
+- `cargo fmt --all -- --check`, `cargo clippy --all-targets --release -- -D warnings`, `cargo test --release` (64 passed), C harness (27 PASS), `scripts/verify-jni-exports.py`, `git diff --check`. Results recorded in the ledger.
+- Kotlin: not compiled locally (AGENTS.md: no local JDK/SDK). CI is the executor.

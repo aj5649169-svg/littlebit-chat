@@ -27,12 +27,12 @@ object MultimodalBudget {
     /**
      * One-line diagnostic for a prepared image.
      *
-     * [decodeMs] is wall time spent decoding and converting; it is reported even
-     * when the image is within budget, because a slow decode is the usual cause
-     * of a first-token stall on a vision turn.
+     * [decodeMs] (bounded decode and orientation) and [convertMs] (ARGB to RGB24)
+     * are reported separately, even when the image is within budget, because a
+     * slow stage is the usual cause of a first-token stall on a vision turn.
      */
-    fun describe(width: Int, height: Int, decodeMs: Long): String {
+    fun describe(width: Int, height: Int, decodeMs: Long, convertMs: Long = 0L): String {
         val verdict = if (fits(width, height)) "ok" else "over-budget"
-        return "decode=${decodeMs}ms px=${width}x$height=${width.toLong() * height} $verdict"
+        return "decode=${decodeMs}ms convert=${convertMs}ms px=${width}x$height=${width.toLong() * height} $verdict"
     }
 }

@@ -130,4 +130,36 @@ class EngineCoordinatorTest {
         assertTrue(result is Result.Denied)
         assertEquals(EngineCoordinator.Denial.BUSY, (result as Result.Denied).reason)
     }
+
+    @Test
+    fun `a refused image use never begins on a lease the image does not own`() {
+        // CTRL-01: ChatViewModel ignored the Boolean from beginUse and rendered
+        // anyway. When the chat engine still owns the device, the image lease is
+        // not granted, so the render must not touch native memory: beginUse must
+        // refuse, and the chat lease must stay intact and releasable afterwards.
+        val coordinator = EngineCoordinator()
+        val chat = granted(coordinator.acquire(Engine.LLM, "chat-1"))
+        val denied = coordinator.acquire(Engine.IMAGE, "image-1")
+        assertTrue(denied is Result.Denied)
+        assertFalse(coordinator.beginUse(EngineCoordinator.Lease(Engine.IMAGE, "image-1")))
+        assertFalse(coordinator.inUse())
+        assertTrue(coordinator.owns(chat))
+        assertTrue(coordinator.release(chat))
+        assertNull(coordinator.current())
+    }
+
+    @Test
+    fun `a refused image release stays releasable once its open use ends`() {
+        // Deferred recovery: an image lease whose release was refused (open use)
+        // must still be releasable later, which ChatViewModel retries on every
+        // release path, not only on the next chat claim.
+        val coordinator = EngineCoordinator()
+        val image = granted(coordinator.acquire(Engine.IMAGE, "image-1"))
+        assertTrue(coordinator.beginUse(image))
+        assertFalse(coordinator.release(image))
+        assertEquals(Engine.IMAGE, coordinator.current())
+        assertTrue(coordinator.endUse(image))
+        assertTrue(coordinator.release(image))
+        assertNull(coordinator.current())
+    }
 }

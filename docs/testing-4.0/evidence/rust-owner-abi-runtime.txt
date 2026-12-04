@@ -1,0 +1,26 @@
+PASS new owner handle is non-null
+PASS first acquire is granted
+PASS second engine is refused while LLM holds
+PASS same token re-acquires without stealing
+PASS begin_use by non-owner is refused
+PASS owner begin_use is granted
+PASS release is refused while native use is open
+PASS owner keeps the lease during an open use
+PASS end_use closes the open use
+PASS deferred release succeeds after end_use
+PASS state read succeeds
+PASS state is idle after release
+PASS image is granted once LLM released
+PASS stale-engine release is refused
+PASS image still owns after the stale release
+PASS stale token cannot release the new owner
+PASS image still owns after the stale token
+PASS reset succeeds
+PASS reset clears ownership
+PASS vision is granted after reset
+PASS null handle acquire returns -1
+PASS null handle release is refused
+PASS null handle state returns -1
+PASS null handle reset returns -1
+PASS free(NULL) is a no-op
+ALL PASSED: 0 failure(s)
