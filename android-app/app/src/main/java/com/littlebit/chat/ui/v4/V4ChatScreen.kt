@@ -226,7 +226,9 @@ fun V4ChatScreen(
                 val viewportH = (layout.viewportEndOffset - layout.viewportStartOffset).coerceAtLeast(0)
                 if (lastVisible.index == target && lastVisible.size > viewportH && viewportH > 0) {
                     listState.scrollToItem(target, (lastVisible.size - viewportH).coerceAtLeast(0))
-                } else if (motion.reduced) {
+                } else if (motion.reduced || state.streaming) {
+                    // During active token streaming, jump without spawning a new
+                    // scroll animation coroutine on every 32 ms flush.
                     listState.scrollToItem(target)
                 } else {
                     listState.animateScrollToItem(target)
@@ -350,7 +352,17 @@ fun V4ChatScreen(
                                 ThinkBlocks.split(message.visibleContent)
                             }
                             val copyable = split.answer.ifBlank { split.think.orEmpty() }
-                            val ownedThinkingSeconds = if (
+                            val persistedThinking = remember(message.id, message.activeVariant, message.timing, message.variants) {
+                                val variantTiming = if (message.variants.isNotEmpty()) {
+                                    com.littlebit.chat.data.db.ChatSql.timingFromJson(
+                                        message.variants[message.activeVariant.coerceIn(message.variants.indices)].timingJson,
+                                    )
+                                } else {
+                                    null
+                                }
+                                (variantTiming ?: message.timing)?.thinkingSeconds
+                            }
+                            val ownedThinkingSeconds = persistedThinking ?: if (
                                 vm.lastThinkingOwner == (message.id to message.activeVariant)
                             ) {
                                 vm.lastThinkingSeconds
@@ -383,6 +395,9 @@ fun V4ChatScreen(
                         item(key = "live-stream") {
                             StreamingTurn(
                                 text = state.stream,
+                                reasoningText = state.streamReasoning,
+                                answerText = state.streamAnswer,
+                                hasSplit = state.streamHasSplit,
                                 bodySize = bodySize,
                                 cancelling = vm.isStopping,
                                 elapsedSeconds = elapsedSeconds,
@@ -903,6 +918,9 @@ private fun AssistantTurn(
 @Composable
 private fun StreamingTurn(
     text: String,
+    reasoningText: String,
+    answerText: String,
+    hasSplit: Boolean,
     bodySize: androidx.compose.ui.unit.TextUnit,
     cancelling: Boolean,
     elapsedSeconds: Int,
@@ -910,7 +928,14 @@ private fun StreamingTurn(
 ) {
     val palette = LocalV4Palette.current
     val motion = LocalV4Motion.current
-    val split = remember(text) { ThinkBlocks.split(text, streaming = true) }
+    val split = if (hasSplit) {
+        ThinkBlocks.Split(
+            think = reasoningText.trim().takeIf { it.isNotEmpty() },
+            answer = answerText,
+        )
+    } else {
+        remember(text) { ThinkBlocks.split(text, streaming = true) }
+    }
     val hasReasoning = !split.think.isNullOrBlank()
     var reasoningExpanded by remember { mutableStateOf(false) }
     // One-shot entrance only: never flash whole-message alpha on every token delta.
@@ -984,7 +1009,7 @@ private fun StreamingTurn(
         }
         if (split.answer.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
-            V4Markdown(split.answer, bodySize = bodySize)
+            V4Markdown(split.answer, bodySize = bodySize, streaming = true)
         }
         Spacer(Modifier.height(8.dp))
         V4ProgressTrack(fraction = null, active = !cancelling)

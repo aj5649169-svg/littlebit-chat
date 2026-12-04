@@ -1,0 +1,7 @@
+# Shared T43 context allocation vectors.
+# Columns: name,window,prompt,notes,history,exp_prompt,exp_notes,exp_history,exp_output,exp_overflow,exp_used
+tight_512_fits_recent,512,150,40,300,150,40,194,128,106,512
+tight_512_oversized_prompt,512,450,80,200,450,0,0,128,200,578
+normal_2048_caps_notes,2048,400,800,1000,400,348,1000,256,0,2004
+long_4096_overflows_history,4096,900,200,4000,900,200,2740,256,1260,4096
+large_8192_clean_fit,8192,300,100,600,300,100,600,256,0,1256

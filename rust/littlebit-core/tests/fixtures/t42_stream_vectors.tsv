@@ -1,0 +1,19 @@
+# Shared T42 streaming parser vectors (tab-separated, escaped with \n \r \t \\).
+# name	raw	exp_reasoning	exp_answer
+short_think	<think>plan</think>answer	plan	answer
+long_thinking	<thinking>plan</thinking>answer	plan	answer
+thought_tag	<thought>step 1</thought>Final	step 1	Final
+bracket_think	[THINK]step A[/THINK]Result	step A	Result
+begin_end_thought	<|begin_of_thought|>deep<|end_of_thought|>Done	deep	Done
+gemma4_channel_thought	<|channel>thought\nstep 1\n<channel|>Hello	step 1\n	Hello
+gemma4_channel_analysis	<|channel>analysis\nanalyze<channel|>Answer	analyze	Answer
+mismatched_close	<think>alpha</thinking>omega	alpha	omega
+empty_reasoning_block	<think>\n\n</think>Hi!	\n\n	Hi!
+repeated_blocks	<think>r1</think>a1<think>r2</think>a2	r1r2	a1a2
+inline_code_protected	<think>real</think>Use `<think>x</think>` safely.	real	Use `<think>x</think>` safely.
+fenced_code_protected	```xml\n<think>example</think>\n```\nDone	\0	```xml\n<think>example</think>\n```\nDone
+math_angle_preserved	If a < b and x <think	\0	If a < b and x <think
+orphan_close_stays_literal	a</thinking>b	\0	a</thinking>b
+control_tokens_stripped	Hi<end_of_turn><unused0><|im_end|>!	\0	Hi!
+control_tokens_in_code_kept	```txt\n<end_of_turn><unused1>\n```	\0	```txt\n<end_of_turn><unused1>\n```
+multibyte_emoji_cjk_devanagari	<think>सोच 你好 😀</think>नमस्ते 世界 🚀	सोच 你好 😀	नमस्ते 世界 🚀

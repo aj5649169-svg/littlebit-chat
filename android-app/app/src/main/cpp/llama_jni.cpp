@@ -95,6 +95,9 @@ struct NativeEngine {
     // offline diagnostics so a slow turn can be tied to a CPU fallback.
     int                 requested_layers = 0;
     bool                vulkan_attempt_failed = false;
+    bool                use_mmap = true;
+    // 0 = F16, 1 = Q8_0_K / F16_V, 2 = Q8_0
+    int                 kv_cache_mode = 0;
     std::string         backend_detail;
     // ChatViewModel sizes the output budget with nativePromptSize immediately
     // before nativeGenerate using the identical string. Keep that tokenization
@@ -405,6 +408,13 @@ std::string takeUtf8Tail(JNIEnv * env, jobject callback, std::string & pending) 
     return ready;
 }
 
+enum VulkanGpuFamily {
+    GPU_NONE   = 0,
+    GPU_MALI   = 1,
+    GPU_ADRENO = 2,
+    GPU_OTHER  = 3,
+};
+
 bool hasVulkanComputeDevice() {
     try {
         ggml_backend_reg_t vulkan = ggml_backend_reg_by_name("Vulkan");
@@ -420,11 +430,10 @@ bool hasVulkanComputeDevice() {
 // Decide before mapping model weights. A fatal vendor-driver signal cannot
 // be caught by the normal context/decode error path, so the device itself — not
 // the model architecture — selects the conservative Vulkan configuration.
-// ggml exposes the Vulkan device name/description but not vendorID at the
-// public backend API, so match the ARM Mali family by name as well.
-bool isMaliVulkanDevice() {
+VulkanGpuFamily detectVulkanGpuFamily() {
     auto reg = ggml_backend_reg_by_name("Vulkan");
-    if (!reg) return false;
+    if (!reg || ggml_backend_reg_dev_count(reg) == 0) return GPU_NONE;
+    VulkanGpuFamily detected = GPU_OTHER;
     for (size_t i = 0; i < ggml_backend_reg_dev_count(reg); ++i) {
         ggml_backend_dev_t device = ggml_backend_reg_dev_get(reg, i);
         if (!device) continue;
@@ -441,19 +450,40 @@ bool isMaliVulkanDevice() {
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             if (name.find("mali") != std::string::npos ||
                 name.find("immortalis") != std::string::npos) {
-                return true;
+                return GPU_MALI;
+            }
+            if (name.find("adreno") != std::string::npos ||
+                name.find("qualcomm") != std::string::npos ||
+                name.find("turnip") != std::string::npos ||
+                name.find("freedreno") != std::string::npos) {
+                detected = GPU_ADRENO;
             }
         }
     }
-    return false;
+    return detected;
 }
 
-// Leave the UI/RenderThread a core instead of saturating every CPU during decode.
+bool isMaliVulkanDevice() {
+    return detectVulkanGpuFamily() == GPU_MALI;
+}
+
+// Leave the UI/RenderThread core headroom during sequential decode.
 int cappedThreads(int requested) {
     const int wanted = std::max(1, requested);
     const unsigned hardware = std::thread::hardware_concurrency();
     if (hardware == 0) return wanted;
     const int reserve = hardware >= 8 ? 2 : 1;
+    const int cap = std::max(1, static_cast<int>(hardware) - reserve);
+    return std::min(wanted, cap);
+}
+
+// Compute-bound prompt prefill can span big + little cores up to hardware - 1
+// when thermal policy permits it.
+int cappedThreadsPrefill(int requested) {
+    const int wanted = std::max(1, requested);
+    const unsigned hardware = std::thread::hardware_concurrency();
+    if (hardware == 0) return wanted;
+    const int reserve = hardware >= 4 ? 1 : 0;
     const int cap = std::max(1, static_cast<int>(hardware) - reserve);
     return std::min(wanted, cap);
 }
@@ -1024,15 +1054,21 @@ int runSamplingLoop(JNIEnv * env, NativeEngine * e, jobject cb,
         std::string piece = tokenToPiece(e->vocab, tok);
         if (e->arch == "gemma4") {
             const char * raw = llama_vocab_get_text(e->vocab, tok);
-            if (raw && !std::strcmp(raw, "<|channel>")) piece = kThinkOpen;
-            if (raw && !std::strcmp(raw, "<channel|>")) piece = kThinkClose;
+            if (raw && !std::strcmp(raw, "<|channel>")) piece = "<|channel>";
+            if (raw && !std::strcmp(raw, "<channel|>")) piece = "<channel|>";
         }
         if (thoughtBudget >= 0 && e->close_thought >= 0) {
             const char *raw = llama_vocab_get_text(e->vocab, tok);
-            if (tok == e->close_thought) { e->thinking = false; piece = kThinkClose; }
-            else if (raw && (!std::strcmp(raw, kThinkOpen.c_str()) || !std::strcmp(raw, "<|channel>"))) {
-                e->thinking = true; e->thought_tokens = 0; piece = kThinkOpen;
-            } else if (e->thinking) ++e->thought_tokens;
+            if (tok == e->close_thought) {
+                e->thinking = false;
+                piece = (e->arch == "gemma4") ? "<channel|>" : kThinkClose;
+            } else if (raw && (!std::strcmp(raw, kThinkOpen.c_str()) || !std::strcmp(raw, "<|channel>"))) {
+                e->thinking = true;
+                e->thought_tokens = 0;
+                if (e->arch != "gemma4") piece = kThinkOpen;
+            } else if (e->thinking) {
+                ++e->thought_tokens;
+            }
         }
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         e->decode_rate = seconds > 0 ? (n_gen + 1) / seconds : 0;
@@ -1086,13 +1122,16 @@ int runSamplingLoop(JNIEnv * env, NativeEngine * e, jobject cb,
             status = -1;
         }
     }
-    if (reachedEog) {
+    const bool flush_utf8_tail = reachedEog || status == 2 || e->stop.load();
+    if (flush_utf8_tail) {
         std::string tail = takeUtf8Tail(env, cb, e->pending_utf8);
         if (!tail.empty()) {
             std::string safe = stopFilter ? stopFilter->feed(tail) : tail;
             if (!safe.empty() && !deliverUtf8(env, cb, safe)) status = -1;
         }
-        std::string flushed = stopFilter ? stopFilter->finish() : "";
+    }
+    if (status >= 0 && stopFilter && !stopFilter->matched) {
+        std::string flushed = stopFilter->finish();
         if (!flushed.empty() && !deliverUtf8(env, cb, flushed)) status = -1;
     }
 
@@ -1140,6 +1179,23 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeInit(JNIEnv * env, jobject) {
             LOGE("callback init failed: %s", e.what());
         }
     });
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_littlebit_chat_engine_LlamaJni_nativeProbeCapabilities(JNIEnv * env, jobject obj) {
+    Java_com_littlebit_chat_engine_LlamaJni_nativeInit(env, obj);
+    const VulkanGpuFamily family = hasVulkanComputeDevice() ? detectVulkanGpuFamily() : GPU_NONE;
+    const jint values[] = {
+        family != GPU_NONE ? 1 : 0,
+        static_cast<jint>(family),
+        ggml_cpu_has_neon() ? 1 : 0,
+        ggml_cpu_has_dotprod() ? 1 : 0,
+        ggml_cpu_has_matmul_int8() ? 1 : 0,
+        ggml_cpu_has_sve() ? 1 : 0,
+    };
+    jintArray out = env->NewIntArray(6);
+    if (out != nullptr) env->SetIntArrayRegion(out, 0, 6, values);
+    return out;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -1257,19 +1313,35 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeLoadModel(
                     cparams.abort_callback_data = engine.get();
                 }
                 const int threads = cappedThreads(static_cast<int>(n_threads));
+                const int batch_threads = prefill > threads
+                    ? std::max(threads, cappedThreadsPrefill(prefill))
+                    : cappedThreadsPrefill(prefill);
                 cparams.n_threads       = threads;
-                // Prompt processing may use its own thread count; never above the
-                // decode cap that the thermal/CPU policy already applied.
-                cparams.n_threads_batch = std::min(cappedThreads(prefill), threads);
+                cparams.n_threads_batch = batch_threads;
 
-                recordStage("ctx_init arch=%s layers=%d ctx=%u ubatch=%u threads=%d mali=%d",
-                            arch, layers, cparams.n_ctx, cparams.n_ubatch, threads, mali_vulkan ? 1 : 0);
+                const bool mali_gpu_active = mali_vulkan && layers > 0;
+                const bool allow_advanced_kv_fa = !gemma4 && !mali_gpu_active;
+
+                recordStage("ctx_init arch=%s layers=%d ctx=%u ubatch=%u threads=%d/%d mali=%d",
+                            arch, layers, cparams.n_ctx, cparams.n_ubatch, threads, batch_threads,
+                            mali_gpu_active ? 1 : 0);
                 // Mali Vulkan must never take the AUTO + Q8_0 KV path: the
                 // driver can terminate the process before the startup probe can
                 // report a recoverable error.
-                if (((layers > 0 && flash) || kv_q8_requested) && !gemma4 && !mali_vulkan) {
+                if (allow_advanced_kv_fa && kv_q8_requested && flash) {
                     cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
                     cparams.type_k = cparams.type_v = GGML_TYPE_Q8_0;
+                    engine->ctx = llama_init_from_model(engine->model, cparams);
+                }
+                if (!engine->ctx && allow_advanced_kv_fa && kv_q8_requested) {
+                    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+                    cparams.type_k = GGML_TYPE_Q8_0;
+                    cparams.type_v = GGML_TYPE_F16;
+                    engine->ctx = llama_init_from_model(engine->model, cparams);
+                }
+                if (!engine->ctx && allow_advanced_kv_fa && flash) {
+                    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+                    cparams.type_k = cparams.type_v = GGML_TYPE_F16;
                     engine->ctx = llama_init_from_model(engine->model, cparams);
                 }
                 if (!engine->ctx) {
@@ -1282,6 +1354,10 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeLoadModel(
                 }
                 engine->params = cparams;
                 engine->gpu_layers = layers;
+                engine->use_mmap = mmap_enabled && llama_supports_mmap();
+                engine->kv_cache_mode = (cparams.type_k == GGML_TYPE_Q8_0 && cparams.type_v == GGML_TYPE_Q8_0)
+                    ? 2
+                    : (cparams.type_k == GGML_TYPE_Q8_0 ? 1 : 0);
                 // Exercise the actual GPU graph before declaring the model ready.
                 if (layers > 0) {
                     llama_token probe = llama_vocab_bos(engine->vocab);
@@ -1296,12 +1372,20 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeLoadModel(
                 }
                 {
                     const char * ftype = llama_ftype_name(llama_model_ftype(engine->model));
+                    const char * kvLabel = engine->kv_cache_mode == 2
+                        ? "q8_0"
+                        : (engine->kv_cache_mode == 1 ? "q8_0_k" : "f16");
                     std::string detail = "backend=";
                     detail += layers > 0 ? "vulkan" : "cpu";
                     detail += " effective=" + std::to_string(layers);
                     detail += " requested=" + std::to_string(requested_gpu_layers);
                     detail += " ftype=" + std::string(ftype ? ftype : "unknown");
-                    detail += " kv=" + std::string(cparams.type_k == GGML_TYPE_Q8_0 ? "q8_0" : "f16");
+                    detail += " kv=" + std::string(kvLabel);
+                    detail += " fa=" + std::to_string(cparams.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED ? 1 : 0);
+                    detail += " mmap=" + std::to_string(engine->use_mmap ? 1 : 0);
+                    detail += " thr=" + std::to_string(llama_n_threads(engine->ctx)) + "/" +
+                              std::to_string(llama_n_threads_batch(engine->ctx));
+                    detail += " ubatch=" + std::to_string(llama_n_ubatch(engine->ctx));
                     if (layers == 0 && requested_gpu_layers > 0) {
                         detail += engine->vulkan_attempt_failed
                             ? " reason=vulkan_init_failed" : " reason=no_vulkan_device";
@@ -2083,7 +2167,43 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeSetThreads(JNIEnv *, jobject, jlon
     if (e != nullptr && e->ctx != nullptr && threads > 0) {
         const int safe = cappedThreads(static_cast<int>(threads));
         llama_set_n_threads(e->ctx, safe, safe);
+        e->params.n_threads = safe;
+        e->params.n_threads_batch = safe;
     }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_littlebit_chat_engine_LlamaJni_nativeSetThreadPool(
+        JNIEnv *, jobject, jlong handle, jint decode_threads, jint prefill_threads) {
+    auto * e = reinterpret_cast<NativeEngine *>(handle);
+    if (e != nullptr && e->ctx != nullptr && decode_threads > 0) {
+        const int safe_decode = cappedThreads(static_cast<int>(decode_threads));
+        const int safe_prefill = prefill_threads > decode_threads
+            ? std::max(safe_decode, cappedThreadsPrefill(static_cast<int>(prefill_threads)))
+            : (prefill_threads > 0 ? cappedThreadsPrefill(static_cast<int>(prefill_threads)) : safe_decode);
+        llama_set_n_threads(e->ctx, safe_decode, safe_prefill);
+        e->params.n_threads = safe_decode;
+        e->params.n_threads_batch = safe_prefill;
+    }
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_littlebit_chat_engine_LlamaJni_nativeEffectiveConfig(JNIEnv * env, jobject, jlong handle) {
+    auto * e = reinterpret_cast<NativeEngine *>(handle);
+    if (e == nullptr || e->ctx == nullptr) return nullptr;
+    const jint values[] = {
+        llama_n_threads(e->ctx),
+        llama_n_threads_batch(e->ctx),
+        static_cast<jint>(llama_n_batch(e->ctx)),
+        static_cast<jint>(llama_n_ubatch(e->ctx)),
+        static_cast<jint>(e->gpu_layers),
+        e->params.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED ? 1 : 0,
+        e->use_mmap ? 1 : 0,
+        static_cast<jint>(e->kv_cache_mode),
+    };
+    jintArray out = env->NewIntArray(8);
+    if (out != nullptr) env->SetIntArrayRegion(out, 0, 8, values);
+    return out;
 }
 
 extern "C" JNIEXPORT void JNICALL

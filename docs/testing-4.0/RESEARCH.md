@@ -46,7 +46,8 @@ engine and the MNN image path.
 | GGUF header | `gguf.h` constants (`GGUF_MAGIC`, v2/v3 layout) as used by the pinned loader; Kotlin `GgufHeader` | Re-implemented as a *validator only*, with caps and bounds checks. The loader stays authoritative. |
 | KV accounting | Existing calibrated `RamBudgetEstimator` constants (weights ×1.15, Vulkan 320 MiB, per-token KV) | Ported to Rust so the arithmetic is unit-tested; the Kotlin estimator is unchanged. |
 | UTF-8 across token boundaries | `std::str::from_utf8` error semantics (`valid_up_to`, `error_len`) | Incremental decoder that holds at most 3 bytes and emits U+FFFD rather than dropping text. |
-| Think/channel tags | Existing `ThinkBlocks` behaviour and the models' channel tokens | A streaming splitter that holds a partial tag suffix; `ThinkBlocks.split` remains the authority for stored text. |
+| Think/channel tags | Existing `ThinkBlocks` behaviour and the models' channel tokens | A streaming splitter (`stream.rs` + `ThinkBlocks.StreamSplitter` fallback) tracking code fences, inline code, Gemma 4 `<\|channel>`, `[THINK]`, `<thought>`, `<\|begin_of_thought\|>` and leaked control tokens. |
+| Local embeddings & context retrieval | Pinned `llama.cpp` `6aee508` (`include/llama.h`, `src/llama-context.cpp`) | Causal chat GGUFs loaded in-app have `LLAMA_POOLING_TYPE_NONE`; computing embeddings on an active causal KV context would mutate/invalidate chat state and requires a dedicated pooled encoder GGUF not present in the repository. Implemented bounded BM25 `LexicalContextRetriever` (`RetrievalMode.LEXICAL`) plus a pluggable `LocalEmbeddingProvider` contract instead of mislabeling lexical search as semantic. |
 | Arbiter | Existing `EngineCoordinator` owner/lease/use-counter design | Same invariants expressed as a generation-scoped state machine with tests. |
 | Benchmark statistics | Standard nearest-rank percentile definition | Integer-only median/p95/score; no fabricated thresholds. |
 

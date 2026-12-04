@@ -40,10 +40,23 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
     @Volatile
     var deviceFacts: DeviceFacts = DeviceFacts.UNKNOWN
 
+    /** The requested settings from the last [loadModel]; diagnostics only. */
+    @Volatile
+    var lastRequestedConfig: RequestedEngineConfig? = null
+        private set
+
     /** The plan the last [loadModel] actually used; diagnostics only. */
     @Volatile
     var lastPlan: InferencePlan? = null
         private set
+
+    /** The effective parameters confirmed by `llama_jni` after load/thread updates. */
+    @Volatile
+    var lastEffectiveConfig: EffectiveEngineConfig? = null
+        private set
+
+    @Volatile
+    private var cachedCapabilities: BackendCapabilities? = null
 
     /** VIS-10: published only by [loadProjector]/[unloadProjector]/[unload]. */
     @Volatile private var projectorVision = false
@@ -120,6 +133,15 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
         // One canonical planner decides the effective settings (T41). It never
         // overrides anything without measured device facts, and the Rust core
         // and the Kotlin fallback return the same values.
+        val requested = RequestedEngineConfig(
+            contextSize = contextSize,
+            threads = threads,
+            gpuLayers = nGpuLayers,
+            batch = batch,
+            flashAttention = flash,
+            kvQ8 = false,
+        )
+        lastRequestedConfig = requested
         val plan = InferencePlanner.plan(
             facts = deviceFacts,
             requestedThreads = threads,
@@ -146,12 +168,15 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
         check(h != 0L) { "nativeLoadModel returned 0" }
         handle = h
         _loaded.value = true
+        val effective = EffectiveEngineConfig.fromNative(LlamaJni.nativeEffectiveConfig(h))
+        lastEffectiveConfig = effective
         return ModelInfo(
             description = LlamaJni.nativeModelDesc(h),
             sizeBytes = LlamaJni.nativeModelSizeBytes(h),
             fileType = LlamaJni.nativeModelFtype(h),
-            gpuLayers = LlamaJni.nativeModelGpuLayers(h),
+            gpuLayers = effective?.gpuLayers ?: LlamaJni.nativeModelGpuLayers(h),
             architecture = LlamaJni.nativeArchitecture(h),
+            effectiveConfig = effective,
         )
     }
 
@@ -199,7 +224,34 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
         if (handle == 0L) 0 else LlamaJni.nativeCountTokens(handle, text, parseSpecial)
 
     override fun setThreads(threads: Int) {
-        if (handle != 0L) LlamaJni.nativeSetThreads(handle, threads)
+        val h = handle
+        if (h != 0L) {
+            LlamaJni.nativeSetThreads(h, threads)
+            lastEffectiveConfig = EffectiveEngineConfig.fromNative(LlamaJni.nativeEffectiveConfig(h))
+        }
+    }
+
+    override fun setThreadPool(decodeThreads: Int, prefillThreads: Int) {
+        val h = handle
+        if (h != 0L) {
+            LlamaJni.nativeSetThreadPool(h, decodeThreads, prefillThreads)
+            lastEffectiveConfig = EffectiveEngineConfig.fromNative(LlamaJni.nativeEffectiveConfig(h))
+        }
+    }
+
+    override fun effectiveConfig(): EffectiveEngineConfig? {
+        val h = handle
+        if (h == 0L) return null
+        return EffectiveEngineConfig.fromNative(LlamaJni.nativeEffectiveConfig(h))
+            ?.also { lastEffectiveConfig = it }
+    }
+
+    override fun capabilities(): BackendCapabilities {
+        cachedCapabilities?.let { return it }
+        if (initError != null) return BackendCapabilities()
+        return runCatching {
+            BackendCapabilities.fromNative(LlamaJni.nativeProbeCapabilities())
+        }.getOrDefault(BackendCapabilities()).also { cachedCapabilities = it }
     }
 
     private var draft: LlamaEngine? = null
@@ -255,6 +307,7 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
         clearDraft()
         LlamaJni.nativeUnload(h)
         handle = 0L
+        lastEffectiveConfig = null
         _loaded.value = false
     }
 

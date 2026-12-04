@@ -70,6 +70,7 @@ object PromptAssembler {
         chatTemplate: String,
         customTemplate: String,
         macroValues: Map<String, String> = emptyMap(),
+        retrievedContext: String? = null,
         modelDefaultRenderer: ((String, List<ChatTemplate.Turn>) -> String)? = null,
     ): AssembledPrompt {
         val values = mutableMapOf<String, String>()
@@ -106,6 +107,9 @@ object PromptAssembler {
             if (chatSummary?.isNotBlank() == true) {
                 append("\n\nSummary of earlier turns, already discussed with the user:\n")
                 append(chatSummary.trim())
+            }
+            if (retrievedContext?.isNotBlank() == true) {
+                append("\n\n").append(retrievedContext.trim())
             }
         }.trim()
 
@@ -144,6 +148,7 @@ object PromptAssembler {
                 userText = userText,
                 fast = fast,
                 template = chatTemplate,
+                customTemplate = customTemplate,
             ),
         )
     }
@@ -181,6 +186,7 @@ object PromptAssembler {
         userText: String,
         fast: Boolean,
         template: String,
+        customTemplate: String = "",
     ): String {
         val digest = MessageDigest.getInstance("SHA-256")
         fun feed(value: String) { digest.update(value.toByteArray(Charsets.UTF_8)) }
@@ -197,7 +203,10 @@ object PromptAssembler {
         feed(userText); separator()
         feed(if (fast) "fast" else "std"); separator()
         feed(template); separator()
-        return digest.digest().joinToString("") { byte -> "%02x".format(byte) }
+        if (customTemplate.isNotEmpty()) {
+            feed(customTemplate); separator()
+        }
+        return digest.digest().joinToString("") { byte -> "%02x".format(java.util.Locale.ROOT, byte) }
     }
 
     /** Clamps an Author's Note or lore depth to a usable range. */

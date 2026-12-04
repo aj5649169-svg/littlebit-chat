@@ -23,10 +23,19 @@ data class InferencePlan(
     val isUnchanged: Boolean get() = notes == 0
 
     /** One line for the offline diagnostics panel; no paths, no prompts. */
-    fun describe(): String = buildString {
-        append("plan: ").append(threads).append(" threads · batch ").append(batch)
+    fun describe(requested: RequestedEngineConfig? = null, effective: EffectiveEngineConfig? = null): String = buildString {
+        append("plan: ").append(threads).append(" decode ").append(prefillThreads)
+        append(" prefill · batch ").append(batch).append(" u").append(microBatch)
         append(" · ").append(gpuLayers).append(" GPU layers")
         if (notes != 0) append(" · adjusted")
+        if (requested != null) {
+            append(" | req: ").append(requested.threads).append(" thr · ").append(requested.gpuLayers).append(" GPU")
+        }
+        if (effective != null) {
+            append(" | eff: ").append(effective.decodeThreads).append(" decode ")
+            append(effective.prefillThreads).append(" prefill · ").append(effective.kvCacheType)
+            if (effective.flashAttention) append(" · FA")
+        }
     }
 
     companion object {
@@ -85,19 +94,13 @@ object InferencePlanner {
         kvQ8: Boolean,
         modelMib: Long,
     ): InferencePlan {
-        // GPU offload itself was already decided upstream: the caller passes 0
-        // layers unless the backend probe and the user's Vulkan preference both
-        // allow it. Trusting a non-zero request here keeps this planner from
-        // second-guessing a working Vulkan session, while a measured RAM
-        // shortfall can still fall back to CPU.
-        val gpuRequested = facts.vulkan || requestedGpuLayers > 0
         if (facts.isUsable) {
             RustCore.plan(
                 bigCores = facts.bigCores,
                 littleCores = facts.littleCores,
                 totalRamMib = facts.totalRamMib,
                 availableRamMib = facts.availableRamMib,
-                vulkan = gpuRequested,
+                vulkan = facts.vulkan,
                 thermal = facts.thermal,
                 requestedThreads = requestedThreads,
                 requestedBatch = requestedBatch,
@@ -113,11 +116,17 @@ object InferencePlanner {
         )
     }
 
+    /** True when the device is cool and has enough headroom for speculative prewarm. */
+    fun allowSpeculativePrewarm(facts: DeviceFacts, highMemoryPressure: Boolean): Boolean =
+        !highMemoryPressure &&
+            facts.thermal == 0 &&
+            (facts.availableRamMib == 0L || facts.availableRamMib >= LOW_AVAIL_RAM_MIB)
+
     /**
      * Kotlin mirror of `device::plan` in the Rust core.
      *
-     * Kept byte-for-byte equivalent in behaviour; `InferencePlannerTest` pins the
-     * numbers so a change to either side without the other fails the build.
+     * Kept byte-for-byte equivalent in behaviour; `InferencePlannerTest` and the
+     * shared `t41_policy_vectors.csv` fixture pin the numbers so any drift fails CI.
      */
     internal fun fallback(
         facts: DeviceFacts,
@@ -149,7 +158,12 @@ object InferencePlanner {
         val usable = if (cores >= 4) cores - 1 else cores
         val ceiling = usable.coerceIn(1, MAX_THREADS)
 
-        val wantedThreads = if (requestedThreads == 0) ceiling else requestedThreads
+        val autoDecode = if (facts.bigCores >= 2 && facts.littleCores > 0) {
+            minOf(facts.bigCores, ceiling)
+        } else {
+            ceiling
+        }
+        val wantedThreads = if (requestedThreads == 0) autoDecode else requestedThreads
         var threads = wantedThreads.coerceIn(1, ceiling)
         if (threads != wantedThreads) notes = notes or InferencePlan.NOTE_THREADS_CLAMPED
 
@@ -157,24 +171,45 @@ object InferencePlanner {
         var batch = wantedBatch.coerceIn(MIN_BATCH, MAX_BATCH)
         if (batch != wantedBatch) notes = notes or InferencePlan.NOTE_BATCH_CLAMPED
 
-        val lowRam = facts.totalRamMib in 1 until LOW_RAM_MIB
-        if (lowRam) {
+        val lowTotalRam = facts.totalRamMib in 1 until LOW_RAM_MIB
+        val memoryPressured = lowTotalRam || (facts.availableRamMib in 1 until LOW_AVAIL_RAM_MIB)
+        if (memoryPressured) {
             notes = notes or InferencePlan.NOTE_LOW_RAM_BACKOFF
             batch = maxOf(batch / 2, MIN_BATCH)
         }
 
-        if (facts.thermal >= 2) {
-            notes = notes or InferencePlan.NOTE_THERMAL_BACKOFF
-            if (threads > 2) threads = maxOf(threads / 2, 2)
-            batch = minOf(batch, 128)
+        var microBatch = minOf(batch, if (memoryPressured) 64 else MAX_MICRO_BATCH)
+        var prefillThreads = if (facts.thermal == 0 && !memoryPressured) {
+            maxOf(ceiling, threads)
+        } else {
+            threads
         }
 
-        val gpuRequested = facts.vulkan || requestedGpuLayers > 0
+        when {
+            facts.thermal == 1 -> {
+                notes = notes or InferencePlan.NOTE_THERMAL_BACKOFF
+                val warmCap = facts.bigCores.coerceIn(2, 4)
+                if (threads > warmCap) threads = warmCap
+                prefillThreads = threads
+                batch = minOf(batch, 256)
+                microBatch = minOf(microBatch, 64, batch)
+            }
+            facts.thermal >= 2 -> {
+                notes = notes or InferencePlan.NOTE_THERMAL_BACKOFF
+                if (threads > 2) threads = maxOf(threads / 2, 2)
+                if (facts.thermal >= 3) threads = minOf(threads, 2)
+                prefillThreads = threads
+                batch = minOf(batch, if (facts.thermal >= 3) MIN_BATCH else 128)
+                microBatch = minOf(microBatch, 64, batch)
+            }
+        }
+
         val gpuLayers = when {
-            !gpuRequested -> {
-                if (requestedGpuLayers > 0) notes = notes or InferencePlan.NOTE_GPU_DISABLED_NO_VULKAN
+            !facts.vulkan || requestedGpuLayers <= 0 -> {
+                if (!facts.vulkan && requestedGpuLayers > 0) notes = notes or InferencePlan.NOTE_GPU_DISABLED_NO_VULKAN
                 0
             }
+            facts.thermal >= 3 -> 0
             wouldExhaustMemory(facts, modelMib) -> {
                 notes = notes or InferencePlan.NOTE_GPU_REDUCED_FOR_RAM
                 0
@@ -182,19 +217,19 @@ object InferencePlanner {
             else -> requestedGpuLayers
         }
 
-        val useMmap = !(lowRam && modelMib > facts.totalRamMib * 2)
+        val useMmap = !(lowTotalRam && modelMib > facts.totalRamMib * 2)
         if (!useMmap) notes = notes or InferencePlan.NOTE_MMAP_DISABLED_LOW_RAM
 
         return InferencePlan(
             threads = threads,
-            prefillThreads = threads,
+            prefillThreads = prefillThreads,
             batch = batch,
-            microBatch = minOf(batch, MAX_MICRO_BATCH),
+            microBatch = microBatch,
             gpuLayers = gpuLayers,
             notes = notes,
             flashAttention = flashAttention && facts.thermal < 2,
             useMmap = useMmap,
-            kvQ8 = kvQ8 || lowRam,
+            kvQ8 = kvQ8 || memoryPressured,
         )
     }
 
@@ -203,5 +238,41 @@ object InferencePlanner {
         if (available == 0L) return false
         val needed = modelMib * 115 / 100 + 320
         return needed > available * 3 / 4
+    }
+}
+
+/**
+ * Thermal hysteresis gate: escalation to higher thermal states happens
+ * immediately, whereas relaxation waits for consecutive cool polls.
+ */
+class ThermalHysteresis(
+    private val requiredCoolPolls: Int = REQUIRED_COOL_POLLS,
+) {
+    var effectiveThermal: Int = 0
+        private set
+    private var coolStreak: Int = 0
+
+    fun update(rawThermal: Int): Int {
+        val clamped = rawThermal.coerceAtLeast(0)
+        if (clamped >= effectiveThermal) {
+            effectiveThermal = clamped
+            coolStreak = 0
+        } else {
+            coolStreak++
+            if (coolStreak >= requiredCoolPolls) {
+                effectiveThermal = clamped
+                coolStreak = 0
+            }
+        }
+        return effectiveThermal
+    }
+
+    fun reset() {
+        effectiveThermal = 0
+        coolStreak = 0
+    }
+
+    companion object {
+        const val REQUIRED_COOL_POLLS = 2
     }
 }

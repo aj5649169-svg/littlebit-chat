@@ -109,4 +109,33 @@ mod tests {
         assert_eq!(p.overflow, 0);
         assert_eq!(p.history, 0);
     }
+
+    #[test]
+    fn matches_shared_t43_context_vectors() {
+        let csv = include_str!("../tests/fixtures/t43_context_vectors.csv");
+        let mut checked = 0usize;
+        for line in csv.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let cols: Vec<&str> = trimmed.split(',').collect();
+            assert_eq!(cols.len(), 11, "malformed context vector: {trimmed}");
+            let name = cols[0];
+            let window: u32 = cols[1].parse().unwrap();
+            let prompt: u32 = cols[2].parse().unwrap();
+            let notes: u32 = cols[3].parse().unwrap();
+            let history: u32 = cols[4].parse().unwrap();
+            let reserve = (window / 4).min(256);
+            let got = plan(window, prompt, notes, reserve, history);
+            assert_eq!(got.prompt, cols[5].parse::<u32>().unwrap(), "{name} prompt");
+            assert_eq!(got.notes, cols[6].parse::<u32>().unwrap(), "{name} notes");
+            assert_eq!(got.history, cols[7].parse::<u32>().unwrap(), "{name} history");
+            assert_eq!(got.output, cols[8].parse::<u32>().unwrap(), "{name} output");
+            assert_eq!(got.overflow, cols[9].parse::<u32>().unwrap(), "{name} overflow");
+            assert_eq!(got.used, cols[10].parse::<u32>().unwrap(), "{name} used");
+            checked += 1;
+        }
+        assert!(checked >= 5);
+    }
 }

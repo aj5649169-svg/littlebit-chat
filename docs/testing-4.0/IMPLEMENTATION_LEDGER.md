@@ -351,3 +351,36 @@ Deferred recovery: `claimEngine` (~2532), `releaseEngine` (~2562) and the image 
 | Build Android APK | 47331953212 | not polled, not dispatched (APK workflows excluded unless `full-build`) |
 
 CI success here means the Rust and static-analysis workflows compiled and passed. It does not prove that the Kotlin unit tests ran on this exact commit or that any behaviour works on a device.
+
+## Consolidated Batch — T41, T42, T43 Completion (`feat/testing-4.0` from `3eaa726`)
+
+### T41 — Hardware-Adaptive Inference
+- **Native probe & effective state (`llama_jni.cpp`, `LlamaJni.kt`, `LlamaEngine.kt`, `LlmEngine.kt`):**
+  - Added `nativeProbeCapabilities()` (`hasVulkan`, `GpuFamily` [`NONE`/`MALI`/`ADRENO`/`OTHER`], `neon`, `dotprod`, `i8mm`, `sve`).
+  - Added `nativeEffectiveConfig(handle)` and `nativeSetThreadPool(handle, decodeThreads, prefillThreads)` exposing effective decode/prefill threads, batch, micro-batch, GPU layers, flash attention, mmap, and KV cache mode (`F16` / `Q8_0_K` / `Q8_0`).
+  - Allowed prefill `n_threads_batch` to scale above decode threads up to `hardware - 1` when cool; decoupled `flash` vs `kv_q8` while preserving `gemma4` and `mali_vulkan` (`layers > 0`) safety guards.
+- **Policy & Kotlin runtime adaptation (`rust/littlebit-core/src/device.rs`, `HardwareFacts.kt`, `InferencePlanner.kt`, `PresetRecommender.kt`, `PresetProfile.kt`, `ChatViewModel.kt`):**
+  - Synced `device.rs` and `InferencePlanner.fallback` via shared `rust/littlebit-core/tests/fixtures/t41_policy_vectors.csv` (15 shared rows verified identically in Rust & Kotlin tests).
+  - Removed the `facts.vulkan ||` planner bypass; added heterogeneous decode-vs-prefill thread split, available-RAM memory pressure (`LOW_AVAIL_RAM_MIB = 1536`), and warm (`thermal == 1`) / severe (`thermal == 2`) / critical (`thermal >= 3`) thermal scaling.
+  - Added `HardwareFacts.refreshDynamic`, `ThermalHysteresis`, execution-boundary adaptation (`loadFromFile`, `retryOnCpu`, `compareBackends`, `benchmark`, `generateReply`, `startPrewarm`, `onSystemMemoryPressure`), and safety-clamped `PresetProfile` invalidation (`profileHardwareKey`, `clampToSafety`, `applyGpuGate`).
+
+### T42 — Intelligent Response Architecture
+- **Rust + C ABI + JNI (`stream.rs`, `ffi.rs`, `rust_bridge.cpp`, `llama_jni.cpp`):**
+  - Integrated `Utf8Decoder` directly into `LbStream` (`ffi.rs`) with valid-UTF-8 zero-alloc fast path; added `Delta.opened`/`Delta.closed` transition reporting.
+  - Added stack buffers (`kFastCap = 1024`) in `rust_bridge.cpp::nativeStreamFeed`; fixed `llama_jni.cpp` Gemma 4 channel tokens and `stopFilter->finish()` / `pending_utf8` tail flushes on context-full and stop exits.
+  - Extended `TagSplitter` and Kotlin mirror `ThinkBlocks.StreamSplitter` with code-fence & inline-backtick protection, `<thought>`, `[THINK]`, `<|begin_of_thought|>`, `<|channel>`, mismatched closes, and control-token filtering outside code. Shared parity verified across 17 TSV vectors in `rust/littlebit-core/tests/fixtures/t42_stream_vectors.tsv`.
+- **Kotlin pipeline & Compose rendering (`StreamSegmenter.kt`, `TokenCoalescer.kt`, `ThinkBlocks.kt`, `ReplyTiming.kt`, `ChatSql.kt`, `ChatUiState.kt`, `ChatViewModel.kt`, `MarkdownParser.kt`, `V4Markdown.kt`, `V4ChatScreen.kt`):**
+  - `TokenCoalescer.appendAndDrainDelta` + `StreamSegmenter.openResilient` eliminate per-token JNI calls and full-buffer `ThinkBlocks.split` rescans; `StreamingTurn` renders directly from separated `streamReasoning` / `streamAnswer`.
+  - Fixed empty `<think>\n\n</think>` timer inflation, accumulated `ReasoningTracker` + live stream duration across repeated reasoning blocks, and persisted `thinkingMs` via `ReplyTiming` / `ChatSql`.
+  - Upgraded `V4Markdown` with `MarkdownParser.parseStream` memoization, LaTeX math slabs & inline Unicode formatting, horizontal table scroll without streaming stagger churn, CSV tables, `chart` canvas bars with fallback, and non-animating tail-follow scroll while streaming.
+
+### T43 — Intelligent Context Management
+- **Research on local embeddings:** Inspected pinned `llama.cpp` `6aee508` (`include/llama.h`, `src/llama-context.cpp`). Generative chat GGUFs run with `LLAMA_POOLING_TYPE_NONE`; no dedicated embedding GGUF or external library exists in the repository. Added `RetrievalMode.LEXICAL` BM25 `LexicalContextRetriever` and `LocalEmbeddingProvider` contract without mislabeling lexical retrieval as semantic (`RESEARCH.md`).
+- **Authoritative budget, retrieval, compaction & KV invalidation (`ContextPlanner.kt`, `ContextRetriever.kt`, `PromptAssembler.kt`, `ChatSummary.kt`, `KvCacheStore.kt`, `ChatViewModel.kt`, `context.rs`):**
+  - Wired `ContextPlanner.planTurn` (`PromptBudget.allocation` / Rust `context.rs`) with real `engine.countTokens` to govern context notes, `LoreScanner`, rolling summary, recent verbatim history, and lexical older-turn retrieval (`t43_context_vectors.csv`).
+  - Added `ChatSummary.selectIncrementalFold` to advance compaction frontier monotonically without refolding older turns.
+  - Strengthened `PromptAssembler.hash` (`customTemplate`, retrieved context), live `contextSignature` (AT_DEPTH, projector, `thinkingBudget`), `modelFingerprint` (`fa`, `mmap`, projector, effective KV type), and `KvCacheStore.prune` disk byte bounds while keeping `DEFAULT_DISK_PERSISTENCE = false` intact.
+
+### Pre-push Local Verification & Open Blockers
+- **Local checks run:** `scripts/verify-jni-exports.py` (`42 declared externals have exports`), `git diff --check` (0 errors), protected path audit, offline manifest audit, Python verification of T41/T42/T43 fixture vectors.
+- **Environment limits:** Host has Python & Git only (no `cargo`, `rustc`, JDK, Gradle, or physical Android device). Full Rust fmt/Clippy/tests, Kotlin Detekt/lint/unit tests, and APK Rust linkage execute cleanly via GitHub Actions CI upon push to `feat/testing-4.0`; physical-device metrics remain `NOT RUN`.

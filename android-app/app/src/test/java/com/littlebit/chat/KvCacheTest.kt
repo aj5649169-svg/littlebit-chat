@@ -85,4 +85,22 @@ class KvCacheTest {
         assertEquals("25.0 MB", KvCacheStore.formatBytes(25_000_000))
         assertEquals("1.50 GB", KvCacheStore.formatBytes(1_500_000_000))
     }
+
+    @Test fun pruneEnforcesByteBudgetAndCleansOrphanTempFiles() {
+        val dir = Files.createTempDirectory("kv-bytes").toFile()
+        dir.deleteOnExit()
+        for ((id, ts) in listOf("older" to 100L, "current" to 200L)) {
+            KvCacheStore.tempFile(dir, id).writeBytes(ByteArray(1_024))
+            assertTrue(KvCacheStore.commit(dir, id, meta(id, savedAt = ts)))
+        }
+        File(dir, "stale.kv.tmp").writeBytes(ByteArray(64))
+        File(dir, "broken.partial").writeBytes(ByteArray(64))
+
+        // Byte cap below combined 2KB forces eviction of `older` even when max = 4.
+        KvCacheStore.prune(dir, keepChatId = "current", max = 4, maxBytes = 1_200L)
+        assertTrue(File(dir, "current.kv").isFile)
+        assertFalse(File(dir, "older.kv").exists())
+        assertFalse(File(dir, "stale.kv.tmp").exists())
+        assertFalse(File(dir, "broken.partial").exists())
+    }
 }

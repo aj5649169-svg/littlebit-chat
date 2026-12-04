@@ -14,12 +14,13 @@ use crate::device::{self, DeviceFacts, Requested};
 use crate::memory::{self, KvGeometry};
 use crate::model;
 use crate::scheduler::{Denial, Ownership};
-use crate::stream::TagSplitter;
+use crate::stream::{TagSplitter, Utf8Decoder};
 
 /// Opaque streaming splitter owned by the caller through [`lb_stream_new`] and
 /// [`lb_stream_free`]. Never dereferenced by Kotlin; it only holds a token.
 #[derive(Debug, Default)]
 pub struct LbStream {
+    decoder: Utf8Decoder,
     splitter: TagSplitter,
 }
 
@@ -88,20 +89,42 @@ pub unsafe extern "C" fn lb_stream_feed(
     let out = unsafe { &mut *out };
     *out = LbChunk::default();
 
-    let text = if input.is_null() || input_len == 0 {
-        String::new()
+    let streaming_flag = streaming != 0;
+    let delta = if input.is_null() || input_len == 0 {
+        if !streaming_flag && stream.decoder.pending_len() > 0 {
+            let mut flushed = String::new();
+            stream.decoder.finish(&mut flushed);
+            stream.splitter.feed(&flushed, false)
+        } else {
+            stream.splitter.feed("", streaming_flag)
+        }
     } else {
         // SAFETY: the caller guarantees `input` is readable for `input_len`.
         let bytes = unsafe { std::slice::from_raw_parts(input, input_len) };
-        String::from_utf8_lossy(bytes).into_owned()
+        if stream.decoder.pending_len() == 0 {
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                stream.splitter.feed(text, streaming_flag)
+            } else {
+                let mut scratch = String::with_capacity(bytes.len());
+                stream.decoder.push(bytes, &mut scratch);
+                if !streaming_flag {
+                    stream.decoder.finish(&mut scratch);
+                }
+                stream.splitter.feed(&scratch, streaming_flag)
+            }
+        } else {
+            let mut scratch = String::with_capacity(bytes.len() + stream.decoder.pending_len());
+            stream.decoder.push(bytes, &mut scratch);
+            if !streaming_flag {
+                stream.decoder.finish(&mut scratch);
+            }
+            stream.splitter.feed(&scratch, streaming_flag)
+        }
     };
 
-    let was_reasoning = stream.splitter.in_reasoning();
-    let delta = stream.splitter.feed(&text, streaming != 0);
-    let now_reasoning = stream.splitter.in_reasoning();
-    out.in_reasoning = u32::from(now_reasoning);
-    out.reasoning_opened = u32::from(!was_reasoning && now_reasoning);
-    out.reasoning_closed = u32::from(was_reasoning && !now_reasoning);
+    out.in_reasoning = u32::from(stream.splitter.in_reasoning());
+    out.reasoning_opened = u32::from(delta.opened);
+    out.reasoning_closed = u32::from(delta.closed);
 
     // SAFETY: the buffers are caller-owned and each copy is bounded by its
     // capacity; `copy_from_slice` cannot overrun.

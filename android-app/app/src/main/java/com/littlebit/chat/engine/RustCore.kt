@@ -126,7 +126,7 @@ internal object RustCore {
      * null when the core is absent.
      */
     fun streamFeed(handle: Long, delta: String, streaming: Boolean): StreamChunk? {
-        if (handle == 0L || delta.isEmpty()) return null
+        if (handle == 0L || (delta.isEmpty() && streaming)) return null
         val packed = runCatching { nativeStreamFeed(handle, delta.toByteArray(Charsets.UTF_8), streaming) }
             .getOrNull() ?: return null
         if (packed.size < 12) return null

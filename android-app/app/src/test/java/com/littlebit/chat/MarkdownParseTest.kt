@@ -196,4 +196,17 @@ class MarkdownParseTest {
         MarkdownParser.parseStream("intro\n\n```\nunfinished", memo)
         assertEquals(setOf("intro"), memo.keys)
     }
+
+    @Test
+    fun `tilde fences and display math blocks are not split prematurely`() {
+        val memo = HashMap<String, List<String>>()
+        val mathDoc = "Intro\n\n$$\nx = 1\n\ny = 2\n$$\n\ntail"
+        MarkdownParser.parseStream(mathDoc, memo) { listOf(it) }
+        assertTrue(memo.keys.any { it.contains("y = 2") })
+
+        val tildeOpen = "Intro\n\n~~~\ncode\n\nmore"
+        val memo2 = HashMap<String, List<String>>()
+        MarkdownParser.parseStream(tildeOpen, memo2) { listOf(it) }
+        assertEquals(setOf("Intro"), memo2.keys)
+    }
 }

@@ -304,6 +304,7 @@ object ChatSql {
             append(",\"firstMs\":").append(timing.firstMs)
             append(",\"used\":").append(timing.used)
             append(",\"capacity\":").append(timing.capacity)
+            if (timing.thinkingMs > 0.0) append(",\"thinkingMs\":").append(timing.thinkingMs)
             append('}')
         }
     }
@@ -317,7 +318,8 @@ object ChatSql {
         val firstMs = JsonScan.numberField(json, "firstMs") ?: return null
         val used = JsonScan.intField(json, "used") ?: return null
         val capacity = JsonScan.intField(json, "capacity") ?: return null
-        return ReplyTiming(promptTokens, promptMs, tokens, genMs, firstMs, used, capacity)
+        val thinkingMs = JsonScan.numberField(json, "thinkingMs") ?: 0.0
+        return ReplyTiming(promptTokens, promptMs, tokens, genMs, firstMs, used, capacity, thinkingMs = thinkingMs)
     }
 
     fun toChatMessage(row: MessageRecord): ChatMessage = ChatMessage(

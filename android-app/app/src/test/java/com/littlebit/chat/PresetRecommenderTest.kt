@@ -136,4 +136,23 @@ class PresetRecommenderTest {
         assertNull(PresetProfileCodec.decode(good.replace("throughput", "turbo")))
         assertNull(PresetProfileCodec.decode("1|!!!|bQ|balanced"))
     }
+
+    @Test
+    fun profileIdentityInvalidatesOnBackendConfigOrEngineChangeAndClampsToSafety() {
+        val f = facts()
+        val base = PresetRecommender.profileHardwareKey(f, "vk_adreno", "c2048_g99_f1", "10_1")
+        assertNotEquals(base, PresetRecommender.profileHardwareKey(f, "cpu", "c2048_g99_f1", "10_1"))
+        assertNotEquals(base, PresetRecommender.profileHardwareKey(f, "vk_adreno", "c4096_g99_f1", "10_1"))
+        assertNotEquals(base, PresetRecommender.profileHardwareKey(f, "vk_adreno", "c2048_g99_f1", "11_1"))
+        assertEquals(
+            CandidatePreset.LOW_POWER,
+            PresetRecommender.clampToSafety(CandidatePreset.THROUGHPUT, CandidatePreset.LOW_POWER),
+        )
+        assertEquals(
+            CandidatePreset.BALANCED,
+            PresetRecommender.clampToSafety(CandidatePreset.BALANCED, CandidatePreset.THROUGHPUT),
+        )
+        assertEquals(0, PresetRecommender.applyGpuGate(99, CandidatePreset.LOW_POWER))
+        assertEquals(99, PresetRecommender.applyGpuGate(99, CandidatePreset.BALANCED))
+    }
 }

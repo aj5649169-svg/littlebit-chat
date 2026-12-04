@@ -54,6 +54,32 @@ object PresetRecommender {
     fun hardwareKey(facts: DeviceFacts): String =
         "b${facts.bigCores}l${facts.littleCores}r${facts.totalRamMib / RAM_BUCKET_MIB}v${if (facts.vulkan) 1 else 0}"
 
+    /**
+     * Full invalidation identity combining hardware topology/GPU family,
+     * requested backend/offload configuration and engine version so stale
+     * persisted tuning profiles never carry across updates or setting changes.
+     */
+    fun profileHardwareKey(
+        facts: DeviceFacts,
+        backendTag: String,
+        configTag: String,
+        engineVersion: String,
+    ): String = "${hardwareKey(facts)}g${facts.gpuFamily.code}|$backendTag|$configTag|$engineVersion"
+
+    /**
+     * Ensures a persisted profile can never raise execution caps above live
+     * thermal or RAM safety limits.
+     */
+    fun clampToSafety(stored: CandidatePreset?, liveSafety: CandidatePreset?): CandidatePreset? = when {
+        stored == null -> liveSafety
+        liveSafety == null -> stored
+        else -> CandidatePreset.entries[minOf(stored.ordinal, liveSafety.ordinal)]
+    }
+
+    /** Applies the active preset's GPU gate without discarding user preferences on healthy tiers. */
+    fun applyGpuGate(requestedGpuLayers: Int, preset: CandidatePreset?): Int =
+        if (preset?.gpuAllowed == false) 0 else requestedGpuLayers
+
     /** Identity of a model file: its name and exact size. */
     fun modelKey(fileName: String, fileBytes: Long): String = "$fileName|$fileBytes"
 

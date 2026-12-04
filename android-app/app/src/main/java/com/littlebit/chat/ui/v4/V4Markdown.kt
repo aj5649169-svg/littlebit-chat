@@ -1,18 +1,24 @@
 package com.littlebit.chat.ui.v4
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -24,6 +30,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -31,36 +40,49 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.littlebit.chat.ui.MarkdownParser
 import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Type
 import com.littlebit.chat.ui.v4.motion.v4StaggerEnter
+import kotlin.math.max
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Message-body renderer for the v4 slab geometry.
  *
- * It parses only what the assistants actually emit — fenced code, headings,
- * bullets, ordered items, quotes, rules, pipe tables, paragraphs and **bold** /
- * *italic* / `inline code` spans — and renders each block with v4 type and
- * frames. Parsing
- * stays pure and is re-run from the accumulated string, so streaming text never
- * keeps per-token layout state and completes without a reflow storm.
+ * Parses fenced code, headings, bullets, nested/task lists, ordered lists,
+ * grouped quotes, horizontal rules, pipe tables, LaTeX math slabs & inline
+ * expressions, structured CSV/chart outputs, paragraphs and rich inline spans.
+ * When `streaming = true`, completed prefix blocks are memoized through
+ * [MarkdownParser.parseStream] so incremental frames only re-parse the tail.
  */
-
 internal sealed interface MdBlock {
     data class Paragraph(val text: String) : MdBlock
     data class Heading(val level: Int, val text: String) : MdBlock
-    data class Bullet(val ordered: Boolean, val index: Int, val text: String) : MdBlock
+    data class Bullet(
+        val ordered: Boolean,
+        val index: Int,
+        val text: String,
+        val indent: Int = 0,
+        val checked: Boolean? = null,
+    ) : MdBlock
     data class Quote(val text: String) : MdBlock
     data class Code(val language: String, val body: String) : MdBlock
     data class Table(val rows: List<List<String>>) : MdBlock
+    data class Math(val tex: String) : MdBlock
+    data class Chart(val title: String, val bars: List<ChartBar>) : MdBlock
     data object Rule : MdBlock
 }
+
+internal data class ChartBar(val label: String, val value: Double)
 
 internal object MdParser {
 
@@ -73,17 +95,28 @@ internal object MdParser {
         val blocks = ArrayList<MdBlock>(8)
         val paragraph = StringBuilder()
         val code = StringBuilder()
+        val math = StringBuilder()
+        val quote = StringBuilder()
         val table = ArrayList<List<String>>()
         var inCode = false
         var fenceMarker = '`'
         var fenceLength = 0
         var language = ""
+        var inMath = false
+        var mathClose = "$$"
         var orderedIndex = 0
 
         fun flushParagraph() {
             if (paragraph.isNotEmpty()) {
                 blocks += MdBlock.Paragraph(paragraph.toString().trim())
                 paragraph.setLength(0)
+            }
+        }
+
+        fun flushQuote() {
+            if (quote.isNotEmpty()) {
+                blocks += MdBlock.Quote(quote.toString().trim())
+                quote.setLength(0)
             }
         }
 
@@ -97,13 +130,31 @@ internal object MdParser {
         for (rawLine in source.lineSequence()) {
             val line = rawLine.trimEnd()
             val trimmed = line.trimStart()
+            val indentSpaces = line.length - trimmed.length
+
+            if (inMath) {
+                if (trimmed == mathClose || (mathClose == "$$" && trimmed.endsWith("$$"))) {
+                    if (mathClose == "$$" && trimmed != "$$") {
+                        val contentBefore = trimmed.removeSuffix("$$").trimEnd()
+                        if (contentBefore.isNotEmpty()) math.append(contentBefore)
+                    }
+                    val expr = math.toString().trim()
+                    if (expr.isNotEmpty()) blocks += MdBlock.Math(expr)
+                    math.setLength(0)
+                    inMath = false
+                } else {
+                    if (math.isNotEmpty()) math.append('\n')
+                    math.append(trimmed)
+                }
+                continue
+            }
+
             val fence = fenceRun(trimmed)
-            // CommonMark: the closing fence must use the opener's marker family,
-            // be at least as long, and carry nothing but whitespace after the run.
+            // CommonMark: closing fence matches opener char, >= length, whitespace after.
             if (inCode && fence != null && fence.first == fenceMarker &&
                 fence.second >= fenceLength && trimmed.drop(fence.second).isBlank()
             ) {
-                blocks += MdBlock.Code(language, code.toString().removeSuffix("\n"))
+                emitCodeOrStructured(blocks, language, code.toString().removeSuffix("\n"))
                 code.setLength(0)
                 inCode = false
                 language = ""
@@ -112,14 +163,11 @@ internal object MdParser {
                 continue
             }
             if (inCode) {
-                // Literal content: indentation and trailing spaces inside a fence
-                // are data (a Python string literal keeps them), not padding.
                 code.append(rawLine).append('\n')
                 continue
             }
-            if (fence != null) {
-                // A table directly before a fence must be emitted before the code
-                // block, not after it when the closing fence flushes the buffer.
+            if (fence != null && (fence.first != '`' || !trimmed.drop(fence.second).contains('`'))) {
+                flushQuote()
                 flushTable()
                 flushParagraph()
                 inCode = true
@@ -128,44 +176,90 @@ internal object MdParser {
                 language = trimmed.drop(fence.second).trim()
                 continue
             }
+
+            // Single-line display math `$$ ... $$` or `\[ ... \]`
+            if ((trimmed.startsWith("$$") && trimmed.endsWith("$$") && trimmed.length > 4) ||
+                (trimmed.startsWith("\\[") && trimmed.endsWith("\\]") && trimmed.length > 4)
+            ) {
+                flushQuote()
+                flushTable()
+                flushParagraph()
+                val inner = trimmed.drop(2).dropLast(2).trim()
+                if (inner.isNotEmpty()) blocks += MdBlock.Math(inner)
+                continue
+            }
+
+            // Multi-line display math opener `$$` or `\[`
+            if (trimmed == "$$" || trimmed == "\\[" || trimmed.startsWith("$$")) {
+                flushQuote()
+                flushTable()
+                flushParagraph()
+                inMath = true
+                mathClose = if (trimmed.startsWith("\\[")) "\\]" else "$$"
+                val firstPart = trimmed.drop(2).trimStart()
+                if (firstPart.isNotEmpty()) math.append(firstPart)
+                continue
+            }
+
             val orderedMatch = ORDERED.find(trimmed)?.takeIf { it.range.first == 0 }
             val cells = tableCells(trimmed)
             if (cells != null) {
+                flushQuote()
                 flushParagraph()
-                // The `|---|:--:|` separator style is structure, not content.
                 if (!tableSeparator(cells)) table += cells
                 continue
             }
             flushTable()
+
+            if (trimmed.startsWith(">")) {
+                flushParagraph()
+                val quoteBody = if (trimmed.startsWith("> ")) trimmed.drop(2) else trimmed.drop(1)
+                if (quote.isNotEmpty()) quote.append('\n')
+                quote.append(quoteBody.trimEnd())
+                continue
+            }
+            flushQuote()
+
+            val headingHashes = headingLevel(trimmed)
             when {
                 line.isBlank() -> {
                     flushParagraph()
                     orderedIndex = 0
                 }
-                trimmed.startsWith("#") -> {
+                headingHashes > 0 -> {
                     flushParagraph()
-                    val hashes = trimmed.takeWhile { it == '#' }.length
-                    blocks += MdBlock.Heading(hashes.coerceIn(1, 3), trimmed.drop(hashes).trim())
+                    blocks += MdBlock.Heading(
+                        headingHashes.coerceIn(1, 3),
+                        trimmed.drop(headingHashes).trim(),
+                    )
                 }
-                trimmed.length >= 3 && trimmed.all { it == '-' } -> {
+                isHorizontalRule(trimmed) -> {
                     flushParagraph()
                     blocks += MdBlock.Rule
                 }
-                trimmed.startsWith("> ") -> {
-                    flushParagraph()
-                    blocks += MdBlock.Quote(trimmed.removePrefix("> ").trim())
-                }
                 trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ") -> {
                     flushParagraph()
-                    blocks += MdBlock.Bullet(ordered = false, index = 0, text = trimmed.drop(2).trim())
+                    val rawItem = trimmed.drop(2).trim()
+                    val (checked, itemText) = extractTaskCheck(rawItem)
+                    blocks += MdBlock.Bullet(
+                        ordered = false,
+                        index = 0,
+                        text = itemText,
+                        indent = (indentSpaces / 2).coerceIn(0, 3),
+                        checked = checked,
+                    )
                 }
                 orderedMatch != null -> {
                     flushParagraph()
                     orderedIndex += 1
+                    val rawItem = trimmed.substring(orderedMatch.range.last + 1).trim()
+                    val (checked, itemText) = extractTaskCheck(rawItem)
                     blocks += MdBlock.Bullet(
                         ordered = true,
                         index = orderedIndex,
-                        text = trimmed.substring(orderedMatch.range.last + 1).trim(),
+                        text = itemText,
+                        indent = (indentSpaces / 2).coerceIn(0, 3),
+                        checked = checked,
                     )
                 }
                 else -> {
@@ -174,10 +268,129 @@ internal object MdParser {
                 }
             }
         }
-        if (inCode && code.isNotEmpty()) blocks += MdBlock.Code(language, code.toString().removeSuffix("\n"))
+
+        if (inMath && math.isNotEmpty()) blocks += MdBlock.Math(math.toString().trim())
+        if (inCode && code.isNotEmpty()) {
+            blocks += MdBlock.Code(language, code.toString().removeSuffix("\n"))
+        }
+        flushQuote()
         flushTable()
         flushParagraph()
         return blocks
+    }
+
+    private fun emitCodeOrStructured(blocks: MutableList<MdBlock>, language: String, body: String) {
+        val langLower = language.lowercase()
+        if (langLower == "csv") {
+            val csvRows = parseCsvTable(body)
+            if (csvRows != null) {
+                blocks += MdBlock.Table(csvRows)
+                return
+            }
+        }
+        if (langLower == "chart" || langLower == "lb-chart") {
+            val chart = parseChartSpec(body)
+            if (chart != null) {
+                blocks += chart
+                return
+            }
+        }
+        blocks += MdBlock.Code(language, body)
+    }
+
+    internal fun parseCsvTable(body: String): List<List<String>>? {
+        val lines = body.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.size < 2 || lines.size > 60) return null
+        val parsed = lines.map { splitCsvLine(it) }
+        val cols = parsed.first().size
+        if (cols < 2 || cols > 10 || parsed.any { it.size != cols }) return null
+        return parsed
+    }
+
+    private fun splitCsvLine(line: String): List<String> {
+        val out = ArrayList<String>()
+        val cur = StringBuilder()
+        var inQuotes = false
+        var i = 0
+        while (i < line.length) {
+            val ch = line[i]
+            if (ch == '"') {
+                if (inQuotes && i + 1 < line.length && line[i + 1] == '"') {
+                    cur.append('"')
+                    i += 2
+                    continue
+                }
+                inQuotes = !inQuotes
+            } else if (ch == ',' && !inQuotes) {
+                out += cur.toString().trim()
+                cur.setLength(0)
+            } else {
+                cur.append(ch)
+            }
+            i++
+        }
+        out += cur.toString().trim()
+        return out
+    }
+
+    internal fun parseChartSpec(body: String): MdBlock.Chart? {
+        val trimmed = body.trim()
+        if (trimmed.isEmpty()) return null
+        val bars = ArrayList<ChartBar>()
+        var title = "Chart"
+        if (trimmed.startsWith("{")) {
+            val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
+            title = obj.optString("title", "Chart").ifBlank { "Chart" }
+            val items = obj.optJSONArray("data") ?: obj.optJSONArray("bars") ?: return null
+            for (i in 0 until items.length()) {
+                val entry = items.optJSONObject(i) ?: continue
+                val label = entry.optString("label", "").trim()
+                val value = entry.optDouble("value", Double.NaN)
+                if (label.isNotEmpty() && value.isFinite()) bars += ChartBar(label, value)
+            }
+        } else if (trimmed.startsWith("[")) {
+            val arr = runCatching { JSONArray(trimmed) }.getOrNull() ?: return null
+            for (i in 0 until arr.length()) {
+                val entry = arr.optJSONObject(i) ?: continue
+                val label = entry.optString("label", "").trim()
+                val value = entry.optDouble("value", Double.NaN)
+                if (label.isNotEmpty() && value.isFinite()) bars += ChartBar(label, value)
+            }
+        } else {
+            for (raw in trimmed.lines()) {
+                val line = raw.trim()
+                if (line.isEmpty()) continue
+                val sep = line.indexOf(':').takeIf { it > 0 } ?: line.indexOf(',').takeIf { it > 0 } ?: continue
+                val label = line.substring(0, sep).trim()
+                val rawValue = line.substring(sep + 1).trim()
+                val value = rawValue.toDoubleOrNull()
+                if (label.equals("title", ignoreCase = true) && value == null && rawValue.isNotEmpty()) {
+                    title = rawValue
+                    continue
+                }
+                if (value != null && label.isNotEmpty() && value.isFinite()) bars += ChartBar(label, value)
+            }
+        }
+        return if (bars.size >= 2) MdBlock.Chart(title, bars.take(16)) else null
+    }
+
+    private fun extractTaskCheck(item: String): Pair<Boolean?, String> = when {
+        item.startsWith("[ ] ") -> false to item.drop(4).trimStart()
+        item.startsWith("[x] ", ignoreCase = true) -> true to item.drop(4).trimStart()
+        else -> null to item
+    }
+
+    private fun headingLevel(trimmed: String): Int {
+        var count = 0
+        while (count < trimmed.length && trimmed[count] == '#') count++
+        return if (count in 1..6 && count < trimmed.length && trimmed[count].isWhitespace()) count else 0
+    }
+
+    private fun isHorizontalRule(trimmed: String): Boolean {
+        val compact = trimmed.filterNot { it == ' ' }
+        if (compact.length < 3) return false
+        val ch = compact[0]
+        return (ch == '-' || ch == '*' || ch == '_') && compact.all { it == ch }
     }
 
     /** Marker character and run length of a fence line, or null. */
@@ -202,11 +415,146 @@ internal object MdParser {
         }
 }
 
+internal object MathFormatter {
+    private val SYMBOLS = listOf(
+        "\\leftrightarrow" to "↔",
+        "\\Rightarrow" to "⇒",
+        "\\Leftarrow" to "⇐",
+        "\\rightarrow" to "→",
+        "\\leftarrow" to "←",
+        "\\subseteq" to "⊆",
+        "\\subseteq" to "⊆",
+        "\\subset" to "⊂",
+        "\\approx" to "≈",
+        "\\partial" to "∂",
+        "\\lambda" to "λ",
+        "\\epsilon" to "ε",
+        "\\forall" to "∀",
+        "\\exists" to "∃",
+        "\\infty" to "∞",
+        "\\times" to "×",
+        "\\notin" to "∉",
+        "\\equiv" to "≡",
+        "\\alpha" to "α",
+        "\\omega" to "ω",
+        "\\Omega" to "Ω",
+        "\\gamma" to "γ",
+        "\\Gamma" to "Γ",
+        "\\delta" to "δ",
+        "\\Delta" to "Δ",
+        "\\theta" to "θ",
+        "\\Theta" to "Θ",
+        "\\sigma" to "σ",
+        "\\Sigma" to "∑",
+        "\\nabla" to "∇",
+        "\\cdot" to "·",
+        "\\beta" to "β",
+        "\\sqrt" to "√",
+        "\\prod" to "∏",
+        "\\leq" to "≤",
+        "\\geq" to "≥",
+        "\\neq" to "≠",
+        "\\div" to "÷",
+        "\\int" to "∫",
+        "\\sum" to "∑",
+        "\\mu" to "μ",
+        "\\pi" to "π",
+        "\\Pi" to "∏",
+        "\\phi" to "φ",
+        "\\Phi" to "Φ",
+        "\\psi" to "ψ",
+        "\\tau" to "τ",
+        "\\eta" to "η",
+        "\\rho" to "ρ",
+        "\\to" to "→",
+        "\\pm" to "±",
+        "\\mp" to "∓",
+        "\\in" to "∈",
+        "\\le" to "≤",
+        "\\ge" to "≥",
+        "\\ne" to "≠",
+    )
+
+    private val SUPER_MAP = mapOf(
+        '0' to '⁰', '1' to '¹', '2' to '²', '3' to '³', '4' to '⁴',
+        '5' to '⁵', '6' to '⁶', '7' to '⁷', '8' to '⁸', '9' to '⁹',
+        '+' to '⁺', '-' to '⁻', '=' to '⁼', '(' to '⁽', ')' to '⁾',
+        'n' to 'ⁿ', 'i' to 'ⁱ',
+    )
+
+    private val SUB_MAP = mapOf(
+        '0' to '₀', '1' to '₁', '2' to '₂', '3' to '₃', '4' to '₄',
+        '5' to '₅', '6' to '₆', '7' to '₇', '8' to '₈', '9' to '₉',
+        '+' to '₊', '-' to '₋', '=' to '₌', '(' to '₍', ')' to '₎',
+        'i' to 'ᵢ', 'j' to 'ⱼ', 'k' to 'ₖ', 'n' to 'ₙ', 'x' to 'ₓ',
+    )
+
+    fun format(rawTex: String): String {
+        var s = rawTex.trim()
+        // Convert simple \frac{a}{b} iteratively.
+        var guard = 0
+        while (s.contains("\\frac{") && guard++ < 16) {
+            val idx = s.indexOf("\\frac{")
+            val num = extractBraceGroup(s, idx + 5) ?: break
+            val den = extractBraceGroup(s, num.second) ?: break
+            val replacement = "(${num.first})/(${den.first})"
+            s = s.substring(0, idx) + replacement + s.substring(den.second)
+        }
+        s = s.replace("\\left", "").replace("\\right", "")
+            .replace("\\,", " ").replace("\\;", " ").replace("\\!", "")
+            .replace("\\text{", "{").replace("\\mathrm{", "{").replace("\\mathbf{", "{")
+        for ((cmd, sym) in SYMBOLS) {
+            s = s.replace(cmd, sym)
+        }
+        val out = StringBuilder(s.length)
+        var i = 0
+        while (i < s.length) {
+            val ch = s[i]
+            if ((ch == '^' || ch == '_') && i + 1 < s.length) {
+                val map = if (ch == '^') SUPER_MAP else SUB_MAP
+                if (s[i + 1] == '{') {
+                    val grp = extractBraceGroup(s, i + 1)
+                    if (grp != null && grp.first.isNotEmpty() && grp.first.all { it in map }) {
+                        grp.first.forEach { out.append(map[it]) }
+                        i = grp.second
+                        continue
+                    }
+                } else {
+                    val mapped = map[s[i + 1]]
+                    if (mapped != null) {
+                        out.append(mapped)
+                        i += 2
+                        continue
+                    }
+                }
+            }
+            if (ch != '{' && ch != '}') out.append(ch)
+            i++
+        }
+        return out.toString().replace(Regex(" {2,}"), " ").trim()
+    }
+
+    private fun extractBraceGroup(s: String, openIndex: Int): Pair<String, Int>? {
+        if (openIndex >= s.length || s[openIndex] != '{') return null
+        var depth = 0
+        var i = openIndex
+        while (i < s.length) {
+            when (s[i]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return s.substring(openIndex + 1, i) to (i + 1)
+                }
+            }
+            i++
+        }
+        return null
+    }
+}
+
 /**
- * Inline spans: `**bold**`, `*italic*`, backtick code.
- *
- * Unclosed markers stay literal, so a half-streamed `**` never swallows the
- * rest of the paragraph.
+ * Inline spans: `**bold**`, `__bold__`, `*italic*`, `_italic_`, `~~strike~~`,
+ * backtick code, inline math `$...$` / `\(...\)`, Markdown links and URLs.
  */
 internal fun inlineSpans(text: String, codeColor: Color): AnnotatedString = buildAnnotatedString {
     var i = 0
@@ -225,9 +573,36 @@ internal fun inlineSpans(text: String, codeColor: Color): AnnotatedString = buil
                     i += 1
                 }
             }
+            text.startsWith("__", i) -> {
+                val end = text.indexOf("__", i + 2)
+                if (end > i + 2) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.W700)) {
+                        append(text.substring(i + 2, end))
+                    }
+                    i = end + 2
+                } else {
+                    append(ch)
+                    i += 1
+                }
+            }
+            text.startsWith("~~", i) -> {
+                val end = text.indexOf("~~", i + 2)
+                if (end > i + 2) {
+                    withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
+                        append(text.substring(i + 2, end))
+                    }
+                    i = end + 2
+                } else {
+                    append(ch)
+                    i += 1
+                }
+            }
             ch == '`' -> {
-                val end = text.indexOf('`', i + 1)
-                if (end > i + 1) {
+                var ticks = 0
+                while (i + ticks < text.length && text[i + ticks] == '`') ticks++
+                val delimiter = "`".repeat(ticks)
+                val end = text.indexOf(delimiter, i + ticks)
+                if (end > i + ticks) {
                     withStyle(
                         SpanStyle(
                             color = codeColor,
@@ -235,9 +610,82 @@ internal fun inlineSpans(text: String, codeColor: Color): AnnotatedString = buil
                             fontSize = 12.sp,
                         ),
                     ) {
-                        append(text.substring(i + 1, end))
+                        append(text.substring(i + ticks, end).trim())
                     }
-                    i = end + 1
+                    i = end + ticks
+                } else {
+                    append(delimiter)
+                    i += ticks
+                }
+            }
+            text.startsWith("\\(", i) -> {
+                val end = text.indexOf("\\)", i + 2)
+                if (end > i + 2) {
+                    withStyle(
+                        SpanStyle(
+                            color = codeColor,
+                            fontFamily = V4Type.JetBrainsMono,
+                        ),
+                    ) {
+                        append(MathFormatter.format(text.substring(i + 2, end)))
+                    }
+                    i = end + 2
+                } else {
+                    append(ch)
+                    i += 1
+                }
+            }
+            ch == '$' && (i == 0 || text[i - 1] != '\\') &&
+                i + 1 < text.length && text[i + 1] != '$' && !text[i + 1].isWhitespace() -> {
+                val end = findClosingInlineMathDollar(text, i + 1)
+                if (end > i + 1) {
+                    val body = text.substring(i + 1, end)
+                    // Do not turn plain monetary ranges (`$50 to $100`) into math.
+                    val isCurrency = body.first().isDigit() && body.contains(' ')
+                    if (!isCurrency) {
+                        withStyle(
+                            SpanStyle(
+                                color = codeColor,
+                                fontFamily = V4Type.JetBrainsMono,
+                            ),
+                        ) {
+                            append(MathFormatter.format(body))
+                        }
+                        i = end + 1
+                    } else {
+                        append(ch)
+                        i += 1
+                    }
+                } else {
+                    append(ch)
+                    i += 1
+                }
+            }
+            ch == '[' -> {
+                val closeBracket = text.indexOf(']', i + 1)
+                if (closeBracket > i + 1 && closeBracket + 1 < text.length && text[closeBracket + 1] == '(') {
+                    val closeParen = text.indexOf(')', closeBracket + 2)
+                    if (closeParen > closeBracket + 2) {
+                        val label = text.substring(i + 1, closeBracket)
+                        val url = text.substring(closeBracket + 2, closeParen).trim()
+                        if (url.isNotEmpty() && !url.contains('\n')) {
+                            withStyle(
+                                SpanStyle(
+                                    color = codeColor,
+                                    textDecoration = TextDecoration.Underline,
+                                ),
+                            ) {
+                                append(label)
+                            }
+                            i = closeParen + 1
+                        } else {
+                            append(ch)
+                            i += 1
+                        }
+                    } else {
+                        append(ch)
+                        i += 1
+                    }
                 } else {
                     append(ch)
                     i += 1
@@ -255,12 +703,38 @@ internal fun inlineSpans(text: String, codeColor: Color): AnnotatedString = buil
                     i += 1
                 }
             }
+            ch == '_' && i + 1 < text.length && text[i + 1] != '_' &&
+                (i == 0 || !text[i - 1].isLetterOrDigit()) -> {
+                val end = text.indexOf('_', i + 1)
+                if (end > i + 1 && (end + 1 >= text.length || !text[end + 1].isLetterOrDigit())) {
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                        append(text.substring(i + 1, end))
+                    }
+                    i = end + 1
+                } else {
+                    append(ch)
+                    i += 1
+                }
+            }
             else -> {
                 append(ch)
                 i += 1
             }
         }
     }
+}
+
+private fun findClosingInlineMathDollar(text: String, start: Int): Int {
+    var j = start
+    while (j < text.length) {
+        if (text[j] == '\n') return -1
+        if (text[j] == '$' && text[j - 1] != '\\' && !text[j - 1].isWhitespace()) {
+            val nextIsDigit = j + 1 < text.length && text[j + 1].isDigit()
+            if (!nextIsDigit) return j
+        }
+        j++
+    }
+    return -1
 }
 
 @Composable
@@ -271,11 +745,19 @@ fun V4Markdown(
     compact: Boolean = false,
     /** A160: the saved Reading size; null keeps the design-system body size. */
     bodySize: androidx.compose.ui.unit.TextUnit? = null,
+    streaming: Boolean = false,
 ) {
     val bodyStyle = if (bodySize != null) V4Type.bodyLg.copy(fontSize = bodySize) else V4Type.bodyLg
     val bulletStyle = if (bodySize != null) V4Type.bodyMd.copy(fontSize = bodySize) else V4Type.bodyMd
     val p = LocalV4Palette.current
-    val blocks = remember(content) { MdParser.parse(content) }
+    val streamMemo = remember { HashMap<String, List<MdBlock>>() }
+    val blocks = remember(content, streaming) {
+        if (streaming) {
+            MarkdownParser.parseStream(content, streamMemo) { MdParser.parse(it) }
+        } else {
+            MdParser.parse(content)
+        }
+    }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)) {
         for (block in blocks) {
             when (block) {
@@ -293,12 +775,21 @@ fun V4Markdown(
                     },
                     color = bodyColor,
                 )
-                is MdBlock.Bullet -> Row(Modifier.fillMaxWidth()) {
+                is MdBlock.Bullet -> Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = (block.indent * 12).dp),
+                ) {
+                    val markerText = when (block.checked) {
+                        true -> "[✓]"
+                        false -> "[ ]"
+                        null -> if (block.ordered) "${block.index}." else "—"
+                    }
                     Text(
-                        text = if (block.ordered) "${block.index}." else "—",
+                        text = markerText,
                         style = V4Type.monoMd,
-                        color = p.primary,
-                        modifier = Modifier.width(24.dp),
+                        color = if (block.checked == false) p.onSurfaceVariant else p.primary,
+                        modifier = Modifier.width(if (block.checked != null) 34.dp else 24.dp),
                     )
                     Text(
                         text = inlineSpans(block.text, p.primary),
@@ -310,10 +801,11 @@ fun V4Markdown(
                 is MdBlock.Quote -> Row(
                     Modifier
                         .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
                         .background(p.surfaceLow)
                         .padding(8.dp),
                 ) {
-                    Box(Modifier.width(2.dp).height(18.dp).background(p.primary))
+                    Box(Modifier.width(2.dp).fillMaxHeight().background(p.primary))
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = inlineSpans(block.text, p.primary),
@@ -321,39 +813,135 @@ fun V4Markdown(
                         color = p.onSurfaceVariant,
                     )
                 }
+                is MdBlock.Math -> V4MathBlock(block.tex)
+                is MdBlock.Chart -> V4ChartBlock(block.title, block.bars)
                 is MdBlock.Code -> V4CodeBlock(block.language, block.body)
-                is MdBlock.Table -> V4MdTable(block.rows)
+                is MdBlock.Table -> V4MdTable(block.rows, streaming = streaming)
                 MdBlock.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(p.outlineVariant))
             }
         }
     }
 }
 
+@Composable
+private fun V4MathBlock(tex: String) {
+    val p = LocalV4Palette.current
+    val formatted = remember(tex) { MathFormatter.format(tex) }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(p.surfaceLow, RoundedCornerShape(4.dp))
+            .border(1.dp, p.outlineVariant, RoundedCornerShape(4.dp))
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Text(
+            text = formatted,
+            style = V4Type.monoMd,
+            color = p.primary,
+        )
+    }
+}
+
+@Composable
+private fun V4ChartBlock(title: String, bars: List<ChartBar>) {
+    val p = LocalV4Palette.current
+    val maxValue = remember(bars) { max(bars.maxOfOrNull { kotlin.math.abs(it.value) } ?: 1.0, 1e-6) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(p.surfaceLow, RoundedCornerShape(4.dp))
+            .border(1.dp, p.outlineVariant, RoundedCornerShape(4.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = title.uppercase(),
+            style = V4Type.control.copy(fontSize = 9.sp),
+            color = p.onSurfaceVariant,
+        )
+        bars.forEach { bar ->
+            val fraction = (kotlin.math.abs(bar.value) / maxValue).toFloat().coerceIn(0f, 1f)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = bar.label,
+                    style = V4Type.monoSm,
+                    color = p.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.width(84.dp),
+                )
+                Canvas(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(14.dp)
+                        .padding(horizontal = 6.dp),
+                ) {
+                    drawRoundRect(
+                        color = p.surfaceHighest,
+                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                        size = size,
+                    )
+                    if (fraction > 0f) {
+                        drawRoundRect(
+                            color = p.primary,
+                            topLeft = Offset.Zero,
+                            size = Size(size.width * fraction, size.height),
+                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                        )
+                    }
+                }
+                Text(
+                    text = if (bar.value % 1.0 == 0.0) {
+                        bar.value.toLong().toString()
+                    } else {
+                        String.format(java.util.Locale.ROOT, "%.2f", bar.value)
+                    },
+                    style = V4Type.monoSm,
+                    color = p.onSurface,
+                )
+            }
+        }
+    }
+}
+
 /**
- * A51: a pipe table renders as hairlined rows. The header rule is the heaviest
- * line, each row arrives in sequence, and every column keeps an equal measure so
- * a wide cell cannot push the transcript off the page.
+ * A51: a pipe table renders as hairlined rows. Wide tables scroll horizontally
+ * instead of crushing columns, and streaming mode avoids per-row animations.
  */
 @Composable
-private fun V4MdTable(rows: List<List<String>>) {
+private fun V4MdTable(rows: List<List<String>>, streaming: Boolean = false) {
     val p = LocalV4Palette.current
     if (rows.isEmpty()) return
     val columns = rows.maxOf { it.size }
-    Column(Modifier.fillMaxWidth()) {
+    val scroll = rememberScrollState()
+    val useHorizontalScroll = columns > 3
+    val tableModifier = if (useHorizontalScroll) {
+        Modifier.fillMaxWidth().horizontalScroll(scroll)
+    } else {
+        Modifier.fillMaxWidth()
+    }
+    Column(tableModifier) {
         rows.forEachIndexed { rowIndex, row ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .v4StaggerEnter(rowIndex)
-                    .padding(vertical = 6.dp),
-                verticalAlignment = Alignment.Top,
-            ) {
+            val rowMod = Modifier
+                .let { base -> if (useHorizontalScroll) base else base.fillMaxWidth() }
+                .let { base -> if (streaming) base else base.v4StaggerEnter(rowIndex) }
+                .padding(vertical = 6.dp)
+            Row(rowMod, verticalAlignment = Alignment.Top) {
                 for (column in 0 until columns) {
+                    val cellMod = if (useHorizontalScroll) {
+                        Modifier.widthIn(min = 96.dp, max = 180.dp).padding(end = 10.dp)
+                    } else {
+                        Modifier.weight(1f).padding(end = 8.dp)
+                    }
                     Text(
                         text = inlineSpans(row.getOrElse(column) { "" }, p.primary),
                         style = if (rowIndex == 0) V4Type.control.copy(fontSize = 10.sp) else V4Type.bodyMd,
                         color = if (rowIndex == 0) p.onSurfaceVariant else p.onSurface,
-                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        modifier = cellMod,
                     )
                 }
             }
@@ -433,6 +1021,7 @@ private fun V4CodeBlock(language: String, body: String) {
             color = p.onSurface,
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(10.dp),
         )
     }

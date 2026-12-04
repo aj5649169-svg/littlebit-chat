@@ -59,4 +59,19 @@ class TokenCoalescerTest {
         assertFalse(coalescer.hasPending)
         assertEquals("new token", coalescer.append(" token", nowMs = 1L))
     }
+
+    @Test
+    fun `appendAndDrainDelta returns only new text per flush window and drains tail`() {
+        val coalescer = TokenCoalescer()
+        coalescer.reset()
+        assertEquals("a", coalescer.appendAndDrainDelta("a", nowMs = 0L))
+        assertNull(coalescer.appendAndDrainDelta("b", nowMs = 10L))
+        assertNull(coalescer.appendAndDrainDelta("c", nowMs = 20L))
+        assertEquals("bc", coalescer.drainPendingDelta())
+        assertEquals("", coalescer.drainPendingDelta())
+        assertEquals("d", coalescer.appendAndDrainDelta("d", nowMs = 30L))
+        assertNull(coalescer.appendAndDrainDelta("e", nowMs = 40L))
+        assertEquals("ef", coalescer.appendAndDrainDelta("f", nowMs = 70L))
+        assertEquals("abcdef", coalescer.text())
+    }
 }

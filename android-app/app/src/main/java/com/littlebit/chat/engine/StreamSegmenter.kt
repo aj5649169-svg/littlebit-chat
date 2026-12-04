@@ -3,44 +3,55 @@ package com.littlebit.chat.engine
 /**
  * Incremental reasoning/answer splitter for a streamed reply (T42).
  *
- * The accumulated-text parser (`ThinkBlocks`) is correct but must rescan the
- * whole buffer on every token, and a control tag can arrive split across two
- * callback pieces (`"<thi"` then `"nk>"`). This object feeds one delta at a
- * time to the native splitter, which holds back a trailing fragment that could
- * still become a tag and reports the reasoning clock transitions.
+ * Uses the Rust `TagSplitter` + `Utf8Decoder` over a compact JNI boundary so
+ * arbitrary UTF-8 multi-byte sequences and control delimiters split across
+ * callbacks are decoded once without full-buffer rescans. When the Rust core
+ * is absent or encounters a runtime failure, [openResilient] switches seamlessly
+ * to [ThinkBlocks.StreamSplitter] without losing or duplicating text.
  *
- * ## Why there is no Kotlin re-implementation here
- *
- * The Kotlin fallback is the existing `ReasoningTracker` scan path, not a second
- * copy of this algorithm: two implementations of a stateful parser would drift.
- * When the Rust core is absent ([open] returns null) the caller simply keeps the
- * behaviour it had before, so a build without a Rust toolchain is unchanged.
- *
- * Owns a native handle; always [close] it, ideally with `use {}`.
+ * Owns a native handle; always [close] it in a terminal block.
  */
-class StreamSegmenter private constructor(private val handle: Long) : AutoCloseable {
+class StreamSegmenter private constructor(
+    private var handle: Long,
+    initialInReasoning: Boolean = false,
+) : AutoCloseable {
 
     /** True while the model is inside a reasoning block. */
-    var inReasoning: Boolean = false
+    var inReasoning: Boolean = initialInReasoning
         private set
 
+    /** True once the native parser became unavailable or errored and recovered to Kotlin. */
+    var recoveredToFallback: Boolean = false
+        private set
+
+    private var closedHandle: Boolean = false
+    private var kotlinFallback: ThinkBlocks.StreamSplitter? =
+        if (handle == 0L) ThinkBlocks.StreamSplitter(initialInReasoning) else null
+
     /**
-     * Consumes one delta. Returns null when the native splitter produced no
-     * output for it (a held-back partial tag), which is normal and must not be
-     * treated as a dropped token.
+     * Consumes one delta. Returns null when everything in [delta] was held back
+     * for tag/UTF-8 completion and nothing was emitted or transitioned yet.
      */
     fun feed(delta: String, streaming: Boolean = true): Segment? {
-        // Every piece must reach the native splitter, in order. It holds back a
-        // trailing fragment that could still grow into a control tag, so its
-        // state is a function of the exact concatenation of the pieces it saw.
-        //
-        // Skipping a piece that contains no '<' or '>' looks harmless and is not:
-        // a tag delivered as "<", "thi", "nk>" loses its middle piece, the
-        // splitter then compares "<nk>" against the tags, treats it as literal
-        // text, and the reasoning channel — and its clock — is missed entirely.
-        // One JNI call per piece is the price of that correctness; the splitter
-        // itself still does no rescans of the accumulated reply.
-        val chunk = RustCore.streamFeed(handle, delta, streaming) ?: return null
+        kotlinFallback?.let { splitter ->
+            val d = splitter.feed(delta, streaming)
+            inReasoning = splitter.inReasoning
+            if (d.answer.isEmpty() && d.reasoning.isEmpty() && !d.opened && !d.closed) return null
+            return Segment(
+                answer = d.answer,
+                reasoning = d.reasoning,
+                reasoningOpened = d.opened,
+                reasoningClosed = d.closed,
+            )
+        }
+
+        if (closedHandle || handle == 0L) {
+            return switchToFallback(delta, streaming)
+        }
+        if (delta.isEmpty() && streaming) return null
+
+        val chunk = RustCore.streamFeed(handle, delta, streaming)
+            ?: return switchToFallback(delta, streaming)
         inReasoning = chunk.inReasoning
         if (chunk.answer.isEmpty() && chunk.reasoning.isEmpty() &&
             !chunk.reasoningOpened && !chunk.reasoningClosed
@@ -55,8 +66,35 @@ class StreamSegmenter private constructor(private val handle: Long) : AutoClosea
         )
     }
 
+    /** Flushes held-back partial delimiters or incomplete UTF-8 sequences at stream end. */
+    fun finish(): Segment? = feed("", streaming = false)
+
+    private fun switchToFallback(delta: String, streaming: Boolean): Segment? {
+        val h = handle
+        handle = 0L
+        if (h != 0L) RustCore.streamClose(h)
+        recoveredToFallback = true
+        val splitter = kotlinFallback ?: ThinkBlocks.StreamSplitter(inReasoning).also {
+            kotlinFallback = it
+        }
+        val d = splitter.feed(delta, streaming)
+        inReasoning = splitter.inReasoning
+        if (d.answer.isEmpty() && d.reasoning.isEmpty() && !d.opened && !d.closed) return null
+        return Segment(
+            answer = d.answer,
+            reasoning = d.reasoning,
+            reasoningOpened = d.opened,
+            reasoningClosed = d.closed,
+        )
+    }
+
     override fun close() {
-        RustCore.streamClose(handle)
+        if (!closedHandle) {
+            closedHandle = true
+            val h = handle
+            handle = 0L
+            if (h != 0L) RustCore.streamClose(h)
+        }
     }
 
     /** One split delta. Either side may be empty. */
@@ -75,6 +113,15 @@ class StreamSegmenter private constructor(private val handle: Long) : AutoClosea
         fun open(): StreamSegmenter? {
             val handle = RustCore.streamOpen()
             return if (handle == 0L) null else StreamSegmenter(handle)
+        }
+
+        /**
+         * Opens a streaming segmenter backed by the native Rust core when available,
+         * or [ThinkBlocks.StreamSplitter] seamlessly on fallback / mid-stream error.
+         */
+        fun openResilient(initialInReasoning: Boolean = false): StreamSegmenter {
+            val handle = if (!initialInReasoning) RustCore.streamOpen() else 0L
+            return StreamSegmenter(handle, initialInReasoning)
         }
 
         /** True when the incremental native path is usable on this build. */

@@ -11,6 +11,7 @@
 #include <jni.h>
 
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 #ifdef LITTLEBIT_RUST_CORE
@@ -191,31 +192,49 @@ Java_com_littlebit_chat_engine_RustCore_nativeStreamFeed(
         raw = env->GetByteArrayElements(input, nullptr);
         if (raw == nullptr) return nullptr;
     }
-    // One segment can emit more than the current delta: the splitter holds back
-    // a trailing fragment that could still become a tag and releases it later.
-    // The hold-back is bounded by the longest delimiter (well under 64 bytes),
-    // so input + 256 can never truncate a segment.
-    std::vector<jbyte> answer(static_cast<size_t>(inputLength) + 256);
-    std::vector<jbyte> reasoning(static_cast<size_t>(inputLength) + 256);
+    constexpr size_t kFastCap = 1024;
+    const size_t neededCap = static_cast<size_t>(inputLength) + 512;
+    uint8_t answerStack[kFastCap];
+    uint8_t reasoningStack[kFastCap];
+    std::vector<uint8_t> answerHeap;
+    std::vector<uint8_t> reasoningHeap;
+    uint8_t * answerPtr = answerStack;
+    uint8_t * reasoningPtr = reasoningStack;
+    size_t answerCap = kFastCap;
+    size_t reasoningCap = kFastCap;
+    if (neededCap > kFastCap) {
+        answerHeap.resize(neededCap);
+        reasoningHeap.resize(neededCap);
+        answerPtr = answerHeap.data();
+        reasoningPtr = reasoningHeap.data();
+        answerCap = answerHeap.size();
+        reasoningCap = reasoningHeap.size();
+    }
+
     LbChunk chunk{};
     const int32_t rc = lb_stream_feed(
         reinterpret_cast<LbStream *>(handle),
         reinterpret_cast<const uint8_t *>(raw), static_cast<size_t>(inputLength),
         streaming == JNI_TRUE ? 1u : 0u,
-        reinterpret_cast<uint8_t *>(answer.data()), answer.size(),
-        reinterpret_cast<uint8_t *>(reasoning.data()), reasoning.size(), &chunk);
+        answerPtr, answerCap,
+        reasoningPtr, reasoningCap, &chunk);
     if (raw != nullptr) env->ReleaseByteArrayElements(input, raw, JNI_ABORT);
     if (rc != 0) return nullptr;
-    // Defensive: never read past what the core reported as written. A caller
-    // that somehow gets a longer segment than its buffer loses no memory
-    // safety, only that segment.
-    if (static_cast<jsize>(chunk.answer_len) > static_cast<jsize>(answer.size()) ||
-        static_cast<jsize>(chunk.reasoning_len) > static_cast<jsize>(reasoning.size())) {
+
+    // On a terminal flush or after a long holdback, either segment can exceed the
+    // initial stack capacity; retry cleanly using the exact sizes returned in chunk.
+    if (chunk.answer_len >= answerCap || chunk.reasoning_len >= reasoningCap) {
         return nullptr;
     }
 
     const jsize total = 12 + static_cast<jsize>(chunk.answer_len) + static_cast<jsize>(chunk.reasoning_len);
-    std::vector<jbyte> packed(static_cast<size_t>(total));
+    jbyte packedStack[12 + 2 * kFastCap];
+    std::vector<jbyte> packedHeap;
+    jbyte * packed = packedStack;
+    if (static_cast<size_t>(total) > sizeof(packedStack)) {
+        packedHeap.resize(static_cast<size_t>(total));
+        packed = packedHeap.data();
+    }
     packed[0] = static_cast<jbyte>((chunk.answer_len >> 24) & 0xFF);
     packed[1] = static_cast<jbyte>((chunk.answer_len >> 16) & 0xFF);
     packed[2] = static_cast<jbyte>((chunk.answer_len >> 8) & 0xFF);
@@ -231,15 +250,15 @@ Java_com_littlebit_chat_engine_RustCore_nativeStreamFeed(
     packed[9] = 0;
     packed[10] = 0;
     packed[11] = 0;
-    for (jsize i = 0; i < static_cast<jsize>(chunk.answer_len); ++i) {
-        packed[12 + i] = answer[static_cast<size_t>(i)];
+    if (chunk.answer_len > 0) {
+        std::memcpy(packed + 12, answerPtr, chunk.answer_len);
     }
-    for (jsize i = 0; i < static_cast<jsize>(chunk.reasoning_len); ++i) {
-        packed[12 + static_cast<jsize>(chunk.answer_len) + i] = reasoning[static_cast<size_t>(i)];
+    if (chunk.reasoning_len > 0) {
+        std::memcpy(packed + 12 + chunk.answer_len, reasoningPtr, chunk.reasoning_len);
     }
     jbyteArray result = env->NewByteArray(total);
     if (result == nullptr) return nullptr;
-    env->SetByteArrayRegion(result, 0, total, packed.data());
+    env->SetByteArrayRegion(result, 0, total, packed);
     return result;
 #else
     (void)env; (void)handle; (void)input; (void)streaming;

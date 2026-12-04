@@ -186,4 +186,133 @@ class ThinkBlocksTest {
         assertNotNull(elapsed)
         assertEquals(1.4, elapsed!!, 0.01)
     }
+
+    @Test fun reasoningTrackerAccumulatesRepeatedBlocksWithoutOverwriting() {
+        val tracker = ReasoningTracker()
+        val buf = StringBuilder()
+        buf.append(ThinkBlocks.SHORT_OPEN).append("step one")
+        tracker.onAccumulated(buf, 0, 1_000L)
+        buf.append(ThinkBlocks.SHORT_CLOSE).append("part A ")
+        val first = tracker.onAccumulated(buf, 0, 1_500L)
+        assertEquals(0.5, first!!, 0.01)
+
+        val secondStart = buf.length
+        buf.append(ThinkBlocks.SHORT_OPEN).append("step two")
+        tracker.onAccumulated(buf, secondStart, 2_000L)
+        buf.append(ThinkBlocks.SHORT_CLOSE).append("part B")
+        val second = tracker.onAccumulated(buf, secondStart, 2_800L)
+        assertEquals(1.3, second!!, 0.01)
+        assertEquals(1.3, tracker.finalizeAt(buf.toString(), 3_000L)!!, 0.01)
+    }
+
+    @Test fun splitHandlesNewDelimitersMismatchedCloseAndStripsControlTokens() {
+        val mismatched = ThinkBlocks.split("<think>idea</thinking>Final")
+        assertEquals("idea", mismatched.think)
+        assertEquals("Final", mismatched.answer)
+
+        val thought = ThinkBlocks.split("<thought>check</thought>\nAnswer")
+        assertEquals("check", thought.think)
+        assertEquals("Answer", thought.answer)
+
+        val bracket = ThinkBlocks.split("[THINK]trace[/THINK]Output")
+        assertEquals("trace", bracket.think)
+        assertEquals("Output", bracket.answer)
+
+        val bot = ThinkBlocks.split("<|begin_of_thought|>deep<|end_of_thought|>Done")
+        assertEquals("deep", bot.think)
+        assertEquals("Done", bot.answer)
+
+        val ctrl = ThinkBlocks.split("Hello<end_of_turn><unused12><|im_end|>!")
+        assertNull(ctrl.think)
+        assertEquals("Hello!", ctrl.answer)
+
+        assertTrue(ThinkBlocks.promptStartsInReasoning("<|im_start|>assistant\n<think>\n"))
+        assertFalse(ThinkBlocks.promptStartsInReasoning("<|im_start|>assistant\n"))
+    }
+
+    @Test fun kotlinStreamSplitterMatchesSharedT42VectorsAcrossChunkBoundaries() {
+        val root = generateSequence(java.io.File(System.getProperty("user.dir") ?: ".").absoluteFile) { it.parentFile }
+            .take(6)
+            .map { java.io.File(it, "rust/littlebit-core/tests/fixtures/t42_stream_vectors.tsv") }
+            .firstOrNull { it.isFile }
+        requireNotNull(root) { "t42_stream_vectors.tsv fixture not found" }
+
+        fun unescape(s: String): String {
+            val out = StringBuilder(s.length)
+            var i = 0
+            while (i < s.length) {
+                val c = s[i]
+                if (c == '\\' && i + 1 < s.length) {
+                    when (s[i + 1]) {
+                        'n' -> out.append('\n')
+                        'r' -> out.append('\r')
+                        't' -> out.append('\t')
+                        '0' -> {}
+                        '\\' -> out.append('\\')
+                        else -> {
+                            out.append('\\')
+                            out.append(s[i + 1])
+                        }
+                    }
+                    i += 2
+                } else {
+                    out.append(c)
+                    i++
+                }
+            }
+            return out.toString()
+        }
+
+        var checked = 0
+        for (rawLine in root.readLines()) {
+            val line = rawLine.trimEnd('\r')
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val cols = line.split('\t')
+            assertEquals("malformed fixture row: $line", 4, cols.size)
+            val name = cols[0]
+            val input = unescape(cols[1])
+            val expR = unescape(cols[2])
+            val expA = unescape(cols[3])
+
+            val maxSize = input.length.coerceAtLeast(1)
+            for (chunkSize in 1..maxSize) {
+                val splitter = ThinkBlocks.StreamSplitter()
+                val gotR = StringBuilder()
+                val gotA = StringBuilder()
+                var offset = 0
+                while (offset < input.length) {
+                    val end = (offset + chunkSize).coerceAtMost(input.length)
+                    val d = splitter.feed(input.substring(offset, end), streaming = true)
+                    gotR.append(d.reasoning)
+                    gotA.append(d.answer)
+                    offset = end
+                }
+                val tail = splitter.feed("", streaming = false)
+                gotR.append(tail.reasoning)
+                gotA.append(tail.answer)
+                assertEquals("$name chunk=$chunkSize reasoning", expR, gotR.toString())
+                assertEquals("$name chunk=$chunkSize answer", expA, gotA.toString())
+            }
+            checked++
+        }
+        assertTrue(checked >= 15)
+    }
+
+    @Test fun resilientSegmenterRecoversCleanlyAndReleasesHandles() {
+        val seg = com.littlebit.chat.engine.StreamSegmenter.openResilient(initialInReasoning = false)
+        seg.use { s ->
+            val a = s.feed("<think>plan ", streaming = true)
+            assertEquals("plan ", a?.reasoning.orEmpty())
+            val b = s.feed("more</think>final", streaming = true)
+            assertEquals("more", b?.reasoning.orEmpty())
+            assertEquals("final", b?.answer.orEmpty())
+            assertTrue(b?.reasoningClosed == true)
+            s.finish()
+        }
+        // Calling feed after close gracefully recovers via Kotlin fallback without throwing.
+        val afterClose = seg.feed("<think>after</think>ok", streaming = false)
+        assertTrue(seg.recoveredToFallback)
+        assertEquals("after", afterClose?.reasoning)
+        assertEquals("ok", afterClose?.answer)
+    }
 }

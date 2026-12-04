@@ -85,5 +85,9 @@ class PresetProfileStore(context: Context) {
         prefs.edit { remove(slot(modelKey)) }
     }
 
+    fun clearAll() {
+        prefs.edit { clear() }
+    }
+
     private fun slot(modelKey: String): String = "p_" + PresetProfileCodec.encodeField(modelKey)
 }

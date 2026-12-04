@@ -149,6 +149,33 @@ object ChatSummary {
         return if (turns.size > MAX_TURNS_PER_SUMMARY) turns.takeLast(MAX_TURNS_PER_SUMMARY) else turns
     }
 
+    /** Incremental selection starting strictly after [alreadyFoldedCount] previously compacted messages. */
+    data class IncrementalSelection(
+        val turns: List<ChatMessage>,
+        val nextFoldedCount: Int,
+    )
+
+    fun selectIncrementalFold(
+        messages: List<ChatMessage>,
+        alreadyFoldedCount: Int,
+        keepRecentCount: Int = DEFAULT_KEEP_RECENT,
+    ): IncrementalSelection {
+        if (messages.isEmpty()) return IncrementalSelection(emptyList(), 0)
+        val keep = keepRecentCount.coerceAtLeast(0)
+        if (messages.size <= keep) return IncrementalSelection(emptyList(), alreadyFoldedCount.coerceAtLeast(0))
+        val start = alreadyFoldedCount.coerceIn(0, messages.size)
+        val boundary = (messages.size - keep).coerceIn(0, messages.size)
+        var cut = boundary
+        while (cut < messages.size && messages[cut].role != "user") cut++
+        if (cut >= messages.size || cut <= start) {
+            return IncrementalSelection(emptyList(), alreadyFoldedCount.coerceAtLeast(0))
+        }
+        val slice = messages.subList(start, cut)
+            .filter { it.role != "system" || !ChatBudget.isTrimmedNotice(it.content) }
+        val bounded = if (slice.size > MAX_TURNS_PER_SUMMARY) slice.takeLast(MAX_TURNS_PER_SUMMARY) else slice
+        return IncrementalSelection(turns = bounded, nextFoldedCount = cut)
+    }
+
     /**
      * Instruction block handed to the model when producing or extending the
      * rolling summary. [turns] are rendered as plain `role: content` lines so
