@@ -137,6 +137,10 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
             plan.batch,
             plan.gpuLayers,
             plan.flashAttention,
+            plan.useMmap,
+            plan.kvQ8,
+            plan.microBatch,
+            plan.prefillThreads,
             onProgress?.let { ProgressCallback(it) },
         )
         check(h != 0L) { "nativeLoadModel returned 0" }

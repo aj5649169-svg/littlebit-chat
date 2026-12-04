@@ -1151,7 +1151,8 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeSetDiagnosticPath(JNIEnv *env, job
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_littlebit_chat_engine_LlamaJni_nativeLoadModel(
         JNIEnv * env, jobject, jstring jpath, jint n_ctx, jint n_threads, jint n_batch,
-        jint n_gpu_layers, jboolean flash, jobject jprogress) {
+        jint n_gpu_layers, jboolean flash, jboolean use_mmap, jboolean kv_q8,
+        jint ubatch_cap, jint prefill_threads, jobject jprogress) {
     try {
         recordStage("model_load layers=%d ctx=%d threads=%d", n_gpu_layers, n_ctx, n_threads);
         const std::string path = toStdString(env, jpath);
@@ -1168,6 +1169,12 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeLoadModel(
             pst = std::make_unique<ProgressState>(ProgressState{env, progress_ref});
         }
 
+        // T41/T45: the device planner decides these; the native side only
+        // applies them and keeps its hardware constraints on top.
+        const bool mmap_enabled = use_mmap == JNI_TRUE;
+        const bool kv_q8_requested = kv_q8 == JNI_TRUE;
+        const int planned_ubatch = ubatch_cap > 0 ? static_cast<int>(ubatch_cap) : 0;
+        const int prefill = prefill_threads > 0 ? static_cast<int>(prefill_threads) : static_cast<int>(n_threads);
         const int requested_gpu_layers = std::max(0, static_cast<int>(n_gpu_layers));
         const bool vulkan_ready = requested_gpu_layers > 0 && hasVulkanComputeDevice();
         const bool mali_vulkan = vulkan_ready && isMaliVulkanDevice();
@@ -1210,8 +1217,10 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeLoadModel(
                 static ggml_backend_dev_t cpu_only[] = {nullptr};
                 if (layers == 0) {
                     mparams.devices = cpu_only;
-                    mparams.load_mode = LLAMA_LOAD_MODE_MMAP;
                 }
+                // A low-RAM planner may disable mmap for a model far larger than
+                // RAM; otherwise the previous unconditional mmap is kept.
+                mparams.load_mode = mmap_enabled ? LLAMA_LOAD_MODE_MMAP : LLAMA_LOAD_MODE_NONE;
                 mparams.n_gpu_layers = layers;
                 mparams.progress_callback = pst ? progressThunk : nullptr;
                 mparams.progress_callback_user_data = pst.get();
@@ -1232,8 +1241,12 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeLoadModel(
                 // STAB-00: Mali-G615/G715 Vulkan stalls (or loses the device)
                 // when a single ubatch exceeds 32 tokens, so Mali never takes the
                 // wider default even with a large n_batch.
-                const unsigned ubatch_cap = mali_vulkan ? 32u : (gemma4 ? 32u : (layers > 0 ? 128u : 64u));
-                cparams.n_ubatch        = std::min(cparams.n_batch, ubatch_cap);
+                const unsigned hardware_ubatch = mali_vulkan ? 32u : (gemma4 ? 32u : (layers > 0 ? 128u : 64u));
+                // The planner can only lower the hardware cap: raising it is what
+                // caused STAB-00 on Mali, so min() keeps that protection intact.
+                const unsigned planned = planned_ubatch > 0
+                    ? static_cast<unsigned>(planned_ubatch) : hardware_ubatch;
+                cparams.n_ubatch        = std::min(cparams.n_batch, std::min(hardware_ubatch, planned));
                 cparams.op_offload = layers > 0;
                 cparams.offload_kqv = layers > 0;
                 if (layers == 0) {
@@ -1245,14 +1258,16 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeLoadModel(
                 }
                 const int threads = cappedThreads(static_cast<int>(n_threads));
                 cparams.n_threads       = threads;
-                cparams.n_threads_batch = threads;
+                // Prompt processing may use its own thread count; never above the
+                // decode cap that the thermal/CPU policy already applied.
+                cparams.n_threads_batch = std::min(cappedThreads(prefill), threads);
 
                 recordStage("ctx_init arch=%s layers=%d ctx=%u ubatch=%u threads=%d mali=%d",
                             arch, layers, cparams.n_ctx, cparams.n_ubatch, threads, mali_vulkan ? 1 : 0);
                 // Mali Vulkan must never take the AUTO + Q8_0 KV path: the
                 // driver can terminate the process before the startup probe can
                 // report a recoverable error.
-                if (layers > 0 && flash && !gemma4 && !mali_vulkan) {
+                if (((layers > 0 && flash) || kv_q8_requested) && !gemma4 && !mali_vulkan) {
                     cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
                     cparams.type_k = cparams.type_v = GGML_TYPE_Q8_0;
                     engine->ctx = llama_init_from_model(engine->model, cparams);

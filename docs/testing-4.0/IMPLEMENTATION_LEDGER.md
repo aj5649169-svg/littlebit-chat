@@ -228,3 +228,42 @@ budget, T48 benchmark score. APK workflow now builds and links the Rust core and
 `rust_bridge.cpp` compiles `-Wall -Wextra` in both `LITTLEBIT_RUST_CORE` configurations; `llama_jni.cpp`
 rewrites `<|channel>`→` thinking` before Kotlin, so the splitter's tag set is complete; `REPO_ROOT` resolves
 correctly; `ChatDb.transaction` keeps commit/rollback semantics.
+
+## CI GREEN on c71a8fd — all five workflows
+
+| Workflow | Result |
+| --- | --- |
+| Qodana | **success** |
+| CodeQL Advanced (java-kotlin, c-cpp, python, actions) | **success** |
+| Static analysis (Detekt + Android Lint) | **success** |
+| Rust policy core | **success** |
+| Build Android APK (release + debug, JNI export parity) | **success** |
+
+The single `application`→`app` compile error was the sole cause of the earlier red
+runs; with it fixed, analysis, lint and the packaged build all pass. `python3
+scripts/verify-jni-exports.py` also reports "39 declared externals have exports"
+after the ownership and stream additions.
+
+## T45 completed — one authority, no duplicate rules
+
+* `scheduler::Ownership` holds the lease state; `lb_owner_*` (10 symbols) exposes it through the C ABI;
+  `rust_bridge.cpp` forwards it 1:1; `RustCore.owner*` is the only Kotlin entry point.
+* `EngineCoordinator` now *chooses a backend once*: `Rust` when the core opened, `Kotlin` otherwise. The Rust
+  backend has no ownership fields at all, so no rule exists twice at runtime; the Kotlin backend keeps the
+  identical rules for a build without the toolchain (60 Rust tests pin both, including the C ABI round trip).
+* Tokens cross as UTF-8 bytes and are compared for equality only; the Rust side stores no engine name.
+
+## T41 completed — every plan field now reaches native
+
+`nativeLoadModel` gained `useMmap`, `kvQ8`, `ubatchCap`, `prefillThreads`, and `llama_jni.cpp` applies them
+against the **exact pinned llama.cpp** (`third_party/llama.cpp` @ `6aee5080`), verified by fetching that
+revision's `include/llama.h`: `LLAMA_LOAD_MODE_NONE/MMAP`, `n_ubatch`, `n_threads_batch` all exist and there is
+no `use_mmap` field any more, so mmap is expressed through `load_mode`.
+
+Behaviour preserved by construction:
+* `n_ubatch = min(n_batch, min(hardware_cap, plan))` — the planner can only *lower* the Mali/CPU hardware cap
+  that STAB-00 depends on, never raise it.
+* `n_threads_batch = min(capped(prefill), threads)` — never above the thermal/CPU decode cap.
+* Q8 KV now also honours the planner's low-RAM request, but still never on Mali or Gemma 4.
+* mmap stays MMAP for every existing caller and is only disabled when the planner sets it for a
+  low-RAM/model-larger-than-RAM load.

@@ -45,6 +45,10 @@ internal object LlamaJni {
         nBatch: Int,
         nGpuLayers: Int,
         flash: Boolean,
+        useMmap: Boolean,
+        kvQ8: Boolean,
+        ubatchCap: Int,
+        prefillThreads: Int,
         progress: LlamaEngine.ProgressCallback?,
     ): Long
 
