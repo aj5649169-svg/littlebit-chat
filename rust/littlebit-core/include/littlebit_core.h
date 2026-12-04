@@ -28,6 +28,7 @@ extern "C" {
 #define LB_ERR_TENSOR (-9)
 #define LB_ERR_ALIGNMENT (-10)
 #define LB_ERR_OVERFLOW (-11)
+#define LB_ERR_TENSOR_TYPE (-12)
 
 #define LB_FLAG_FLASH_ATTENTION (1u << 0)
 #define LB_FLAG_MMAP (1u << 1)

@@ -241,6 +241,8 @@ pub const ERR_TENSOR: i32 = -9;
 pub const ERR_ALIGNMENT: i32 = -10;
 /// Checked size arithmetic overflowed.
 pub const ERR_OVERFLOW: i32 = -11;
+/// A tensor type ordinal is beyond what this build can reason about.
+pub const ERR_TENSOR_TYPE: i32 = -12;
 
 /// Map a validator error onto the stable C error code.
 fn gguf_error_code(error: model::GgufError) -> i32 {
@@ -255,6 +257,7 @@ fn gguf_error_code(error: model::GgufError) -> i32 {
         | model::GgufError::MetadataOverrun => ERR_METADATA,
         model::GgufError::DuplicateKey | model::GgufError::DuplicateTensor => ERR_DUPLICATE,
         model::GgufError::BadTensor(_) | model::GgufError::TensorOutOfBounds => ERR_TENSOR,
+        model::GgufError::UnsupportedTensorType(_) => ERR_TENSOR_TYPE,
         model::GgufError::BadAlignment(_) => ERR_ALIGNMENT,
         model::GgufError::Overflow => ERR_OVERFLOW,
     }
@@ -413,7 +416,11 @@ pub unsafe extern "C" fn lb_window_plan(
     0
 }
 
-/// Validate a GGUF header window.
+/// Validate a GGUF buffer that is the whole file.
+///
+/// Use [`lb_gguf_inspect`] when `bytes` is only a prefix and the real file size
+/// is known: that variant distinguishes an incomplete window from a truncated
+/// file.
 ///
 /// # Safety
 /// `bytes` must be readable for `len` bytes, and `out` must point to a writable
@@ -422,7 +429,6 @@ pub unsafe extern "C" fn lb_window_plan(
 #[no_mangle]
 pub unsafe extern "C" fn lb_gguf_validate(bytes: *const u8, len: usize, out: *mut LbGguf) -> i32 {
     // SAFETY: the caller guarantees `out` is a valid writable LbGguf.
-    // SAFETY: the caller guarantees `out` is writable.
     let Some(out) = (unsafe { out.as_mut() }) else {
         return ERR_NULL_POINTER;
     };

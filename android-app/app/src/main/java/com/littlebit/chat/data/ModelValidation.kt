@@ -38,6 +38,7 @@ internal object ModelValidation {
     const val ERR_TENSOR = -9
     const val ERR_ALIGNMENT = -10
     const val ERR_OVERFLOW = -11
+    const val ERR_TENSOR_TYPE = -12
 
     // `model.rs` flag bits.
     const val FLAG_HAS_ARCHITECTURE = 1 shl 0
@@ -162,6 +163,7 @@ internal object ModelValidation {
         ERR_TENSOR -> "A tensor's data lies outside the file. The download may be incomplete."
         ERR_ALIGNMENT -> "The GGUF tensor table is misaligned."
         ERR_OVERFLOW -> "The GGUF header contains sizes that overflow."
+        ERR_TENSOR_TYPE -> "The GGUF uses a tensor type this build does not know."
         else -> "GGUF header check failed (code $status)."
     }
 

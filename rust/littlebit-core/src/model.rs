@@ -57,6 +57,8 @@ pub enum GgufError {
     DuplicateTensor,
     /// A tensor entry is structurally invalid (index in the payload).
     BadTensor(u64),
+    /// A tensor type ordinal is beyond anything this build can reason about.
+    UnsupportedTensorType(u32),
     /// A tensor's data would start or end outside the real file.
     TensorOutOfBounds,
     /// A tensor offset is not aligned to `general.alignment`.
@@ -84,6 +86,9 @@ impl fmt::Display for GgufError {
                 write!(f, "the GGUF tensor table contains a duplicate name")
             }
             GgufError::BadTensor(i) => write!(f, "tensor entry {i} has invalid dimensions"),
+            GgufError::UnsupportedTensorType(t) => {
+                write!(f, "tensor type {t} is not known to this build")
+            }
             GgufError::TensorOutOfBounds => write!(f, "a tensor's data lies outside the file"),
             GgufError::BadAlignment(o) => write!(f, "tensor offset {o} is not aligned"),
             GgufError::Overflow => write!(f, "GGUF sizes overflow 64-bit arithmetic"),
@@ -501,7 +506,7 @@ pub fn validate_window(bytes: &[u8], file_size: u64) -> Result<GgufInfo, GgufErr
         }
         let tensor_type = c.u32()?;
         if tensor_type > MAX_TENSOR_TYPE {
-            return Err(GgufError::UnsupportedValueType(tensor_type));
+            return Err(GgufError::UnsupportedTensorType(tensor_type));
         }
         let offset = c.u64()?;
         if offset % meta.alignment != 0 {
@@ -576,9 +581,10 @@ pub fn validate_window(bytes: &[u8], file_size: u64) -> Result<GgufInfo, GgufErr
 
 /// File types this build knows: ordinary GGUF quants plus the LittleBit
 /// Q1_0/0.55-bit family. The ordinals mirror `GgufHeader.quants` in Kotlin;
-/// 4, 5, 6, 33, 34 and 35 are retired/absent slots, not valid file types.
+/// 5, 6, 33, 34 and 35 are retired/absent slots, not valid file types. Type 4
+/// (`Q4_1_SOME_F16`) is old but still a real ordinary GGUF.
 pub fn file_type_supported(file_type: u32) -> bool {
-    matches!(file_type, 0..=3 | 7..=32 | 36..=42)
+    matches!(file_type, 0..=4 | 7..=32 | 36..=42)
 }
 
 /// Metadata flags for the C ABI.
@@ -825,6 +831,16 @@ mod tests {
     }
 
     #[test]
+    fn rejects_an_implausible_tensor_type() {
+        let mut bytes = header(3, 1, 0);
+        tensor(&mut bytes, "blk.0.weight", &[4], MAX_TENSOR_TYPE + 1, 0);
+        assert_eq!(
+            validate(&bytes),
+            Err(GgufError::UnsupportedTensorType(MAX_TENSOR_TYPE + 1))
+        );
+    }
+
+    #[test]
     fn rejects_misaligned_tensor_offsets() {
         let mut bytes = header(3, 1, 0);
         tensor(&mut bytes, "blk.0.weight", &[4], 0, 3);
@@ -913,15 +929,19 @@ mod tests {
             compatibility(&info, false) & COMPAT_ERR_UNSUPPORTED_QUANTIZATION,
             0
         );
-        // Retired GGML slots are not silently treated as a known quantization.
-        for retired in [4u32, 5, 6, 33, 34, 35] {
+        // Old but real, and retired/absent GGML slots are not treated alike.
+        assert!(file_type_supported(4)); // Q4_1_SOME_F16
+        for retired in [5u32, 6, 33, 34, 35] {
             assert!(!file_type_supported(retired), "file_type={retired}");
         }
     }
 
     #[test]
-    fn custom_q1_0_tensor_type_is_not_guessed_but_is_allowed() {
+    fn custom_tensor_type_is_not_guessed_but_is_allowed() {
         let mut bytes = header(3, 1, 0);
+        // A type outside the stable GGML list (the pinned Q1_0 family lives
+        // there): the ordinal is build-specific, so the payload size is not
+        // guessed and the file is allowed with an explicit warning.
         tensor(&mut bytes, "blk.0.weight", &[256], 40, 0);
         let start = align_up(bytes.len() as u64, DEFAULT_ALIGNMENT).expect("align");
         bytes.resize(start as usize + 1, 0);

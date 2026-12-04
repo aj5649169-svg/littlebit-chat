@@ -2,6 +2,7 @@ package com.littlebit.chat.engine
 
 import android.app.ActivityManager
 import android.content.Context
+import android.os.Debug
 import com.littlebit.chat.data.RamBudgetEstimator
 
 /**
@@ -28,12 +29,20 @@ internal object MemoryPressure {
         extraBytes: Long,
     ): RamBudgetEstimator.Admission {
         val snapshot = read(context)
+        // The speech bundles map beside the chat model, so the projected
+        // footprint must include what the process already holds.
+        val resident = runCatching {
+            val info = Debug.MemoryInfo()
+            Debug.getMemoryInfo(info)
+            info.totalPss.toLong() * 1024L
+        }.getOrDefault(0L)
         return RamBudgetEstimator.admit(
             role = role,
             extraBytes = extraBytes,
             totalRamBytes = snapshot.totalBytes,
             availRamBytes = snapshot.availBytes,
             lowMemory = snapshot.lowMemory,
+            residentBytes = resident,
         )
     }
 }

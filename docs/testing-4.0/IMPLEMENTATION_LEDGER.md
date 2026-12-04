@@ -400,15 +400,18 @@ CI success here means the Rust and static-analysis workflows compiled and passed
     block/context/head/embedding/key lengths; projector and diffusion detection from architecture and
     tensor names.
   - Compatibility policy: blocking bits for projector-as-text, text-as-projector, diffusion-as-text,
-    unsupported quantization (retired slots 4/5/6/33/34/35 refused), missing architecture, unknown
+    unsupported quantization (retired slots 5/6/33/34/35 refused; old type 4 accepted), missing architecture, unknown
     tensor type; non-blocking warnings for unknown architecture/quantization, missing tokenizer/chat
     template, and unchecked custom-quant tensor bounds.
   - Unit tests cover valid v3, bad magic, versions, counts, truncated vs incomplete, duplicate keys and
-    tensors, zero/oversized dims, out-of-bounds tensor, misalignment, array overflow, geometry,
-    projector/diffusion roles, retired file types and Q1_0 (type 40) bounds policy.
+    tensors, zero/oversized dims, an implausible tensor type, out-of-bounds tensor, misalignment, array
+    overflow, geometry, projector/diffusion roles, retired file types and Q1_0 (type 40) bounds policy.
+  - `GgufHeader.quants` in Kotlin now names slot 4 `Q4_1_SOME_F16` (matching the Rust table) instead of
+    showing it as retired.
 - **C ABI / JNI (`ffi.rs`, `littlebit_core.h`, `rust_bridge.cpp`, `RustCore.kt`):**
   - Added `LbGgufReport` and `lb_gguf_inspect(bytes, len, file_size, projector, out)`; error codes
-    `-7..-11`; `lb_gguf_validate` now shares the mapper and sets `status` on a null buffer.
+    `-7..-12` (`-12` = tensor type beyond `MAX_TENSOR_TYPE`); `lb_gguf_validate` now shares the mapper
+    and sets `status` on a null buffer.
   - ABI bumped to `0x0004_0200` in Rust, C header and Kotlin (`rust-core 4.2.0`).
   - `nativeGgufInspect` returns 15 longs; returns null when the core is absent so a check that did not
     run can never reject a model.
