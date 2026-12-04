@@ -156,3 +156,26 @@ Files read line-by-line this pass: `rust_bridge.cpp` (full), `RustCore.kt` (full
   reported in `plan.describe()` and left unapplied rather than silently half-wired.
 * `PromptBudget.promptBudget()` (unchanged, `min(256, capacity/4)`) and `allocation().output` (floored at 128)
   differ below a 256-token window; the notice reports the planner's number.
+
+## CI evidence — one root cause behind every red workflow
+
+| Workflow | Commit | Result | Cause (from job steps/annotations) |
+| --- | --- | --- | --- |
+| Qodana | 2196936 | **success** | No new findings. The P0 remediation holds. |
+| Build Android APK | 2196936 | failure | Step 13 `Build optimized release APK`: `e: ChatViewModel.kt:148:49 Cannot access 'val application: Application': it is private in 'androidx.lifecycle/AndroidViewModel'`. |
+| Android Lint (Static analysis) | 2196936 | failure | Lint never ran: "No files were found with the provided path: android-app/app/build/reports/lint-results-*". Detekt passed. |
+| CodeQL (java-kotlin) | 2196936 | failure | Step `Build Kotlin for both editions` failed — the same compile error; analysis never started. |
+| CodeQL (c-cpp) | 2196936 | failure | `Build native sources` failed for the same reason. |
+| Rust policy core | 2196936 | failure | `dtolnay/rust-toolchain` SHA did not resolve (job setup). Fixed in 526e355. |
+| Rust policy core | c71a8fd | **success** | rustup install, fmt, clippy `-D warnings`, 54 tests, arm64 archive, ABI symbol check, JNI shim check — all green in CI. |
+
+Conclusion: the APK, lint and both CodeQL languages failed for **one** Kotlin error, not for lint or security
+findings. It is fixed in c71a8fd (`app` instead of the private `application`). PR #39 (draft) now runs all
+five workflows on the branch; results on c71a8fd were still in progress when this entry was written.
+
+### Gap recorded: the APK workflow does not build the Rust archive
+
+`CMakeLists.txt` links the core only when `rust/littlebit-core/target/.../liblittlebit_core.a` exists, and the
+APK workflow does not produce it, so the APK CI run exercises the Kotlin fallback. `rust-core.yml` validates the
+crate and the shim separately. Closing this needs one build step added to
+`.github/workflows/build-android-apk.yml`, which AGENTS.md forbids without explicit owner approval.
