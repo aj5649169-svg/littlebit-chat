@@ -119,6 +119,9 @@ int32_t lb_owner_state(LbOwner *handle, LbOwnerState *out);
 int32_t lb_owner_token(LbOwner *handle, uint8_t *buf, size_t cap, size_t *out_len);
 int32_t lb_owner_reset(LbOwner *handle);
 
+/* Output lengths exclude the NUL. If either nonempty output does not fit,
+ * returns 0 with full lengths and leaves the stream unchanged. Discard both
+ * partial outputs and retry the same feed with capacities of length + 1. */
 int32_t lb_stream_feed(LbStream *handle, const uint8_t *input, size_t input_len,
                        uint32_t streaming, uint8_t *answer, size_t answer_cap,
                        uint8_t *reasoning, size_t reasoning_cap, LbChunk *out);

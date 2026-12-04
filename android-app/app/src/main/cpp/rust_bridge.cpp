@@ -12,6 +12,8 @@
 
 #include <cstdint>
 #include <cstring>
+#include <limits>
+#include <new>
 #include <vector>
 
 #ifdef LITTLEBIT_RUST_CORE
@@ -226,52 +228,61 @@ Java_com_littlebit_chat_engine_RustCore_nativeStreamFree(JNIEnv *, jobject, jlon
 // keeps its own parser.
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_littlebit_chat_engine_RustCore_nativeStreamFeed(
-    JNIEnv * env, jobject, jlong handle, jbyteArray input, jboolean streaming) {
+    JNIEnv * env, jobject, jlong handle, jbyteArray input, jboolean streaming) try {
 #if LB_HAS_CORE
     if (handle == 0) return nullptr;
     const jsize inputLength = input == nullptr ? 0 : env->GetArrayLength(input);
-    jbyte * raw = nullptr;
-    if (inputLength > 0) {
-        raw = env->GetByteArrayElements(input, nullptr);
-        if (raw == nullptr) return nullptr;
-    }
     constexpr size_t kFastCap = 1024;
+    constexpr size_t kHeaderSize = 12;
+    // A guess for the common case. A held Markdown fence line can be longer
+    // than any tag, so the retry below uses the actual output lengths.
     const size_t neededCap = static_cast<size_t>(inputLength) + 512;
     uint8_t answerStack[kFastCap];
     uint8_t reasoningStack[kFastCap];
     std::vector<uint8_t> answerHeap;
     std::vector<uint8_t> reasoningHeap;
-    uint8_t * answerPtr = answerStack;
-    uint8_t * reasoningPtr = reasoningStack;
-    size_t answerCap = kFastCap;
-    size_t reasoningCap = kFastCap;
-    if (neededCap > kFastCap) {
-        answerHeap.resize(neededCap);
-        reasoningHeap.resize(neededCap);
-        answerPtr = answerHeap.data();
-        reasoningPtr = reasoningHeap.data();
-        answerCap = answerHeap.size();
-        reasoningCap = reasoningHeap.size();
-    }
+    auto resize = [](std::vector<uint8_t> & heap, uint8_t * stack, size_t cap) {
+        if (cap <= kFastCap) return stack;
+        heap.resize(cap);
+        return heap.data();
+    };
+    size_t answerCap = neededCap > kFastCap ? neededCap : kFastCap;
+    size_t reasoningCap = answerCap;
+    uint8_t * answerPtr = resize(answerHeap, answerStack, answerCap);
+    uint8_t * reasoningPtr = resize(reasoningHeap, reasoningStack, reasoningCap);
 
     LbChunk chunk{};
-    const int32_t rc = lb_stream_feed(
-        reinterpret_cast<LbStream *>(handle),
-        reinterpret_cast<const uint8_t *>(raw), static_cast<size_t>(inputLength),
-        streaming == JNI_TRUE ? 1u : 0u,
-        answerPtr, answerCap,
-        reasoningPtr, reasoningCap, &chunk);
-    if (raw != nullptr) env->ReleaseByteArrayElements(input, raw, JNI_ABORT);
-    if (rc != 0) return nullptr;
-
-    // On a terminal flush or after a long holdback, either segment can exceed the
-    // initial stack capacity; retry cleanly using the exact sizes returned in chunk.
+    auto feed = [&]() {
+        jbyte * raw = inputLength > 0 ? env->GetByteArrayElements(input, nullptr) : nullptr;
+        if (inputLength > 0 && raw == nullptr) return false;
+        const int32_t rc = lb_stream_feed(
+            reinterpret_cast<LbStream *>(handle),
+            reinterpret_cast<const uint8_t *>(raw), static_cast<size_t>(inputLength),
+            streaming == JNI_TRUE ? 1u : 0u,
+            answerPtr, answerCap, reasoningPtr, reasoningCap, &chunk);
+        if (raw != nullptr) env->ReleaseByteArrayElements(input, raw, JNI_ABORT);
+        return rc == 0;
+    };
+    auto packedSize = [&]() -> uint64_t {
+        return kHeaderSize + static_cast<uint64_t>(chunk.answer_len) + chunk.reasoning_len;
+    };
+    constexpr auto kMaxArraySize = static_cast<uint64_t>(std::numeric_limits<jsize>::max());
+    if (!feed() || packedSize() > kMaxArraySize) return nullptr;
     if (chunk.answer_len >= answerCap || chunk.reasoning_len >= reasoningCap) {
-        return nullptr;
+        if (chunk.answer_len >= answerCap) {
+            answerCap = static_cast<size_t>(chunk.answer_len) + 1;
+            answerPtr = resize(answerHeap, answerStack, answerCap);
+        }
+        if (chunk.reasoning_len >= reasoningCap) {
+            reasoningCap = static_cast<size_t>(chunk.reasoning_len) + 1;
+            reasoningPtr = resize(reasoningHeap, reasoningStack, reasoningCap);
+        }
+        if (!feed() || chunk.answer_len >= answerCap || chunk.reasoning_len >= reasoningCap ||
+            packedSize() > kMaxArraySize) return nullptr;
     }
 
-    const jsize total = 12 + static_cast<jsize>(chunk.answer_len) + static_cast<jsize>(chunk.reasoning_len);
-    jbyte packedStack[12 + 2 * kFastCap];
+    const auto total = static_cast<jsize>(packedSize());
+    jbyte packedStack[kHeaderSize + 2 * kFastCap];
     std::vector<jbyte> packedHeap;
     jbyte * packed = packedStack;
     if (static_cast<size_t>(total) > sizeof(packedStack)) {
@@ -294,10 +305,10 @@ Java_com_littlebit_chat_engine_RustCore_nativeStreamFeed(
     packed[10] = 0;
     packed[11] = 0;
     if (chunk.answer_len > 0) {
-        std::memcpy(packed + 12, answerPtr, chunk.answer_len);
+        std::memcpy(packed + kHeaderSize, answerPtr, chunk.answer_len);
     }
     if (chunk.reasoning_len > 0) {
-        std::memcpy(packed + 12 + chunk.answer_len, reasoningPtr, chunk.reasoning_len);
+        std::memcpy(packed + kHeaderSize + chunk.answer_len, reasoningPtr, chunk.reasoning_len);
     }
     jbyteArray result = env->NewByteArray(total);
     if (result == nullptr) return nullptr;
@@ -307,6 +318,8 @@ Java_com_littlebit_chat_engine_RustCore_nativeStreamFeed(
     (void)env; (void)handle; (void)input; (void)streaming;
     return nullptr;
 #endif
+} catch (const std::bad_alloc &) {
+    return nullptr;
 }
 
 // ---------------------------------------------------------------------------

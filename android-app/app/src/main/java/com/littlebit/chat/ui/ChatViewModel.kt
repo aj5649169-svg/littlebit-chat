@@ -4201,225 +4201,214 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val promptOpensReasoning = !appendContinuation && seed.isEmpty() && ThinkBlocks.promptStartsInReasoning(prompt)
-        var segmenter = StreamSegmenter.openResilient(initialInReasoning = promptOpensReasoning)
         val output = StringBuilder()
         val reasoningBuf = StringBuilder()
         val answerBuf = StringBuilder()
-        var candidateStartMs = 0L
-        var blockMeaningful = false
-        var accumulatedThinkingMs = 0L
-        var activeThinkingStartUi = 0L
         var liveThinkingSeconds: Double? = null
+        val result: GenerateResult
+        val limit: Int
+        val nativeEnteredAt: Long
+        val nativeReturnedAt: Long
+        var saveJob: Job? = null
+        var segmenter = StreamSegmenter.openResilient(initialInReasoning = promptOpensReasoning)
+        try {
+            var blockStartMs: Long? = null
+            var accumulatedThinkingMs = 0L
+            var activeThinkingStartUi = 0L
 
-        fun recordSegment(seg: StreamSegmenter.Segment?, now: Long) {
-            if (seg == null) return
-            if (seg.reasoning.isNotEmpty()) {
-                reasoningBuf.append(seg.reasoning)
-                if (!blockMeaningful && seg.reasoning.any { !it.isWhitespace() }) {
-                    blockMeaningful = true
-                    val start = if (candidateStartMs > 0L) candidateStartMs else now
-                    candidateStartMs = start
-                    if (activeThinkingStartUi == 0L) {
-                        activeThinkingStartUi = start
-                        ui { thinkingStartMs = start }
+            fun recordSegment(seg: StreamSegmenter.Segment?, now: Long) {
+                if (seg == null) return
+                if (seg.reasoning.isNotEmpty()) {
+                    reasoningBuf.append(seg.reasoning)
+                    if (blockStartMs == null && seg.reasoning.any { !it.isWhitespace() }) {
+                        blockStartMs = now
+                        if (activeThinkingStartUi == 0L) {
+                            activeThinkingStartUi = now
+                            ui { thinkingStartMs = now }
+                        }
                     }
                 }
-            }
-            if (seg.reasoningClosed) {
-                if (blockMeaningful) {
-                    val start = if (candidateStartMs > 0L) candidateStartMs else now
-                    accumulatedThinkingMs += (now - start).coerceAtLeast(100L)
-                    val totalSec = accumulatedThinkingMs / 1000.0
-                    liveThinkingSeconds = totalSec
-                    ui { lastThinkingSeconds = totalSec }
+                if (seg.reasoningClosed) {
+                    blockStartMs?.let { start ->
+                        accumulatedThinkingMs += (now - start).coerceAtLeast(100L)
+                        val totalSec = accumulatedThinkingMs / 1000.0
+                        liveThinkingSeconds = totalSec
+                        ui { lastThinkingSeconds = totalSec }
+                    }
+                    blockStartMs = null
                 }
-                candidateStartMs = 0L
-                blockMeaningful = false
-            } else if (seg.reasoningOpened && candidateStartMs == 0L) {
-                candidateStartMs = now
-            }
-            if (seg.answer.isNotEmpty()) {
-                answerBuf.append(seg.answer)
-            }
-        }
-
-        fun resetStreamPipeline(seedValue: String, closeCurrent: Boolean = true) {
-            if (closeCurrent) segmenter.close()
-            segmenter = StreamSegmenter.openResilient(initialInReasoning = promptOpensReasoning)
-            output.setLength(0)
-            output.append(seedValue)
-            reasoningBuf.setLength(0)
-            answerBuf.setLength(0)
-            candidateStartMs = 0L
-            blockMeaningful = false
-            accumulatedThinkingMs = 0L
-            activeThinkingStartUi = 0L
-            liveThinkingSeconds = null
-            coalescer.reset(seedValue)
-            val nowReset = android.os.SystemClock.elapsedRealtime()
-            if (promptOpensReasoning) candidateStartMs = nowReset
-            if (seedValue.isNotEmpty()) {
-                recordSegment(segmenter.feed(seedValue, streaming = true), nowReset)
-            }
-            publishStream(
-                text = seedValue,
-                reasoning = reasoningBuf.toString(),
-                answer = answerBuf.toString(),
-                hasSplit = true,
-            )
-        }
-
-        resetStreamPipeline(seedText, closeCurrent = false)
-        var nextSave = android.os.SystemClock.elapsedRealtime() + 2000L
-        var saveJob: Job? = null
-        val session = currentSession
-        val history = currentMessages.toList()
-        var pieces = 0
-        val accept: (String) -> Unit = { piece ->
-            if (stopRequested) engine.stop()
-            output.append(piece)
-            val now = android.os.SystemClock.elapsedRealtime()
-            coalescer.appendAndDrainDelta(piece, now)?.let { delta ->
-                val wasFallback = segmenter.recoveredToFallback
-                val segment = segmenter.feed(delta, streaming = true)
-                if (!wasFallback && segmenter.recoveredToFallback) {
-                    Diagnostics.record("chat", "STREAM_SEGMENTER_FALLBACK", "tx=$transactionId")
+                if (seg.answer.isNotEmpty()) {
+                    answerBuf.append(seg.answer)
                 }
-                recordSegment(segment, now)
+            }
+
+            fun resetStreamPipeline(seedValue: String, closeCurrent: Boolean = true) {
+                if (closeCurrent) {
+                    segmenter.close()
+                    segmenter = StreamSegmenter.openResilient(initialInReasoning = promptOpensReasoning)
+                }
+                output.setLength(0)
+                output.append(seedValue)
+                reasoningBuf.setLength(0)
+                answerBuf.setLength(0)
+                blockStartMs = null
+                accumulatedThinkingMs = 0L
+                activeThinkingStartUi = 0L
+                liveThinkingSeconds = null
+                coalescer.reset(seedValue)
+                val nowReset = android.os.SystemClock.elapsedRealtime()
+                if (seedValue.isNotEmpty()) {
+                    recordSegment(segmenter.feed(seedValue, streaming = true), nowReset)
+                }
                 publishStream(
-                    text = output.toString(),
+                    text = seedValue,
                     reasoning = reasoningBuf.toString(),
                     answer = answerBuf.toString(),
                     hasSplit = true,
                 )
-                ui { isPrefilling = false }
             }
-            if (pieces == 0) {
-                Diagnostics.record("chat", "FIRST_TOKEN", "tx=$transactionId")
-                // REG-03: the accepted user bubble stops saying "Sending…" as
-                // soon as real assistant output is visible. The rest of the
-                // turn is finalization, not sending.
-                ui { pendingSendMessageId = null }
-            }
-            pieces++
-            if (pieces == 1 || pieces % 8 == 0) {
-                updateMetrics()
-            }
-            if (now >= nextSave && targetMessageId == null && session != null && saveJob?.isActive != true) {
-                val partial = output.toString()
-                saveJob = launch(Dispatchers.IO) { persistStreamingDraft(session, history, partial) }
-                nextSave = now + 2000L
-            }
-        }
-        val limit = outputBudget(assistantMaxTokens ?: settings.maxTokens, capacity, engine.promptSize(prompt))
-        val params = samplingParams(limit)
-        // A Stop that arrived during prompt formatting / the engine wait must
-        // not be lost when llama_jni resets its own flag at generation entry.
-        if (stopRequested) {
-            uiNow { isPrefilling = false }
-            // This return is before the guarded native call, so the splitter's
-            // native handle has to be released here or it leaks per cancelled turn.
-            segmenter.close()
-            return@coroutineScope GenerateResult(
-                status = GenerateResult.STATUS_STOPPED,
-                tokens = 0,
-                tokensPerSec = 0.0,
-                output = seedText,
-            )
-        }
-        // A Mali Vulkan driver can terminate the process instead of returning a
-        // decode error. The marker is fsynced before the first native prefill and
-        // removed only after the native call returns (success or clean error).
-        val guardArmed = (modelInfo?.gpuLayers ?: 0) > 0
-        if (guardArmed) VulkanCrashGuard.arm(getApplication<Application>().filesDir, "generate:${modelName ?: "model"}")
-        val nativeEnteredAt = android.os.SystemClock.elapsedRealtime()
-        nativeCallActive = true
-        Diagnostics.record(
-            "chat",
-            "NATIVE_GENERATE_ENTER",
-            "tx=$transactionId warm=$warm draft=${draft != null} limit=$limit " +
-                "backend=$activeBackendLabel owner=$activeOwner",
-        )
-        var flushPending = false
-        val result = try { when {
-            visionImage != null -> {
-                ui { visionTurn = true }
-                val prepared = AttachmentStore.file(getApplication<Application>(), visionImage)?.let { stored ->
-                    runCatching { VisionImagePreprocessor.prepare(stored) }
-                        .onFailure { Diagnostics.record("chat", "VISION_IMAGE_FAILED", it.message ?: "decode failed") }
-                        .getOrNull()
-                }
-                if (prepared == null) {
-                    GenerateResult(
-                        -1, 0, 0.0, output.toString(),
-                        "The attached image could not be decoded. Re-attach it and try again.",
-                    )
-                } else {
-                    Diagnostics.record(
-                        "chat", "VISION_TURN", "tx=$transactionId ${prepared.width}x${prepared.height}",
-                    )
-                    // T47: decode and convert stages are recorded separately, so a
-                    // first-token stall on a vision turn has a cause in the log.
-                    Diagnostics.record(
-                        "chat", "VISION_BUDGET", com.littlebit.chat.engine.vision.MultimodalBudget
-                            .describe(prepared.width, prepared.height, prepared.decodeMs, prepared.convertMs),
-                    )
-                    engine.generateVision(
-                        prompt, prepared.rgb, prepared.width, prepared.height, params, progress, accept,
-                    )
-                }
-            }
-            draft == null -> {
-                var first = if (warm) engine.continueGenerate(params, accept) else engine.generate(prompt, params, progress, accept)
-                if (first.status < 0 && warm) {
-                    // A stale/failed cache must never block the turn: reset and
-                    // prefill the whole prompt exactly like a cold start.
-                    engine.reset()
-                    resetStreamPipeline(seed)
-                    ui {
-                        isPrefilling = true
-                        promptDecoded = false
+
+            resetStreamPipeline(seedText, closeCurrent = false)
+            var nextSave = android.os.SystemClock.elapsedRealtime() + 2000L
+            val session = currentSession
+            val history = currentMessages.toList()
+            var pieces = 0
+            val accept: (String) -> Unit = { piece ->
+                if (stopRequested) engine.stop()
+                output.append(piece)
+                val now = android.os.SystemClock.elapsedRealtime()
+                coalescer.appendAndDrainDelta(piece, now)?.let { delta ->
+                    val wasFallback = segmenter.recoveredToFallback
+                    val segment = segmenter.feed(delta, streaming = true)
+                    if (!wasFallback && segmenter.recoveredToFallback) {
+                        Diagnostics.record("chat", "STREAM_SEGMENTER_FALLBACK", "tx=$transactionId")
                     }
-                    first = engine.generate(prompt, params, progress, accept)
+                    recordSegment(segment, now)
+                    publishStream(
+                        text = output.toString(),
+                        reasoning = reasoningBuf.toString(),
+                        answer = answerBuf.toString(),
+                        hasSplit = true,
+                    )
+                    ui { isPrefilling = false }
                 }
-                val initialDecodeFailure = first.error?.startsWith("prefill_decode") == true ||
-                    (first.tokens <= 1 && first.error?.startsWith("token_decode") == true)
-                if (first.status < 0 && initialDecodeFailure && !stopRequested && (modelInfo?.gpuLayers ?: 0) > 0) {
-                    ui { chatError = "${first.error}. Retrying on CPU · KleidiAI." }
-                    resetStreamPipeline(seed)
-                    ui { isPrefilling = true }
-                    retryOnCpu()
-                    engine.generate(prompt, params, progress, accept)
-                } else first
+                if (pieces == 0) {
+                    Diagnostics.record("chat", "FIRST_TOKEN", "tx=$transactionId")
+                    // REG-03: the accepted user bubble stops saying "Sending…" as
+                    // soon as real assistant output is visible. The rest of the
+                    // turn is finalization, not sending.
+                    ui { pendingSendMessageId = null }
+                }
+                pieces++
+                if (pieces == 1 || pieces % 8 == 0) {
+                    updateMetrics()
+                }
+                if (now >= nextSave && targetMessageId == null && session != null && saveJob?.isActive != true) {
+                    val partial = output.toString()
+                    saveJob = launch(Dispatchers.IO) { persistStreamingDraft(session, history, partial) }
+                    nextSave = now + 2000L
+                }
             }
-            draft.isComplete -> requireNotNull(draft.result)
-            else -> {
-                val remaining = (limit - draft.tokens).coerceAtLeast(1)
-                val continued = engine.continueGenerate(samplingParams(remaining), accept)
-                if (continued.status < 0) {
-                    resetStreamPipeline(seed)
-                    engine.reset()
-                    engine.generate(prompt, params, progress, accept)
-                } else continued.copy(tokens = continued.tokens + draft.tokens,
-                    timing = draft.result?.timing?.followedBy(continued.timing) ?: continued.timing)
+            limit = outputBudget(assistantMaxTokens ?: settings.maxTokens, capacity, engine.promptSize(prompt))
+            val params = samplingParams(limit)
+            // A Stop that arrived during prompt formatting / the engine wait must
+            // not be lost when llama_jni resets its own flag at generation entry.
+            if (stopRequested) {
+                uiNow { isPrefilling = false }
+                return@coroutineScope GenerateResult(
+                    status = GenerateResult.STATUS_STOPPED,
+                    tokens = 0,
+                    tokensPerSec = 0.0,
+                    output = seedText,
+                )
             }
-        }.also { flushPending = true }
-        } catch (t: CancellationException) {
-            throw t
-        } catch (t: Throwable) {
-            Diagnostics.record("chat", "NATIVE_FAILED", "tx=$transactionId ${Diagnostics.describeFailure(t)}")
-            GenerateResult(-1, pieces, 0.0, output.toString(), EngineInitState.readable(t))
-                .also { flushPending = true }
-        } finally {
-            if (guardArmed) VulkanCrashGuard.clear(getApplication<Application>().filesDir)
-            nativeCallActive = false
-            if (!flushPending) {
-                // Ensure handle is always closed if an exception or CancellationException escapes.
-                runCatching { segmenter.close() }
+            // A Mali Vulkan driver can terminate the process instead of returning a
+            // decode error. The marker is fsynced before the first native prefill and
+            // removed only after the native call returns (success or clean error).
+            val guardArmed = (modelInfo?.gpuLayers ?: 0) > 0
+            if (guardArmed) VulkanCrashGuard.arm(getApplication<Application>().filesDir, "generate:${modelName ?: "model"}")
+            nativeEnteredAt = android.os.SystemClock.elapsedRealtime()
+            nativeCallActive = true
+            Diagnostics.record(
+                "chat",
+                "NATIVE_GENERATE_ENTER",
+                "tx=$transactionId warm=$warm draft=${draft != null} limit=$limit " +
+                    "backend=$activeBackendLabel owner=$activeOwner",
+            )
+            result = try {
+                when {
+                    visionImage != null -> {
+                        ui { visionTurn = true }
+                        val prepared = AttachmentStore.file(getApplication<Application>(), visionImage)?.let { stored ->
+                            runCatching { VisionImagePreprocessor.prepare(stored) }
+                                .onFailure { Diagnostics.record("chat", "VISION_IMAGE_FAILED", it.message ?: "decode failed") }
+                                .getOrNull()
+                        }
+                        if (prepared == null) {
+                            GenerateResult(
+                                -1, 0, 0.0, output.toString(),
+                                "The attached image could not be decoded. Re-attach it and try again.",
+                            )
+                        } else {
+                            Diagnostics.record(
+                                "chat", "VISION_TURN", "tx=$transactionId ${prepared.width}x${prepared.height}",
+                            )
+                            // T47: decode and convert stages are recorded separately, so a
+                            // first-token stall on a vision turn has a cause in the log.
+                            Diagnostics.record(
+                                "chat", "VISION_BUDGET", com.littlebit.chat.engine.vision.MultimodalBudget
+                                    .describe(prepared.width, prepared.height, prepared.decodeMs, prepared.convertMs),
+                            )
+                            engine.generateVision(
+                                prompt, prepared.rgb, prepared.width, prepared.height, params, progress, accept,
+                            )
+                        }
+                    }
+                    draft == null -> {
+                        var first = if (warm) engine.continueGenerate(params, accept) else engine.generate(prompt, params, progress, accept)
+                        if (first.status < 0 && warm) {
+                            // A stale/failed cache must never block the turn: reset and
+                            // prefill the whole prompt exactly like a cold start.
+                            engine.reset()
+                            resetStreamPipeline(seed)
+                            ui {
+                                isPrefilling = true
+                                promptDecoded = false
+                            }
+                            first = engine.generate(prompt, params, progress, accept)
+                        }
+                        val initialDecodeFailure = first.error?.startsWith("prefill_decode") == true ||
+                            (first.tokens <= 1 && first.error?.startsWith("token_decode") == true)
+                        if (first.status < 0 && initialDecodeFailure && !stopRequested && (modelInfo?.gpuLayers ?: 0) > 0) {
+                            ui { chatError = "${first.error}. Retrying on CPU · KleidiAI." }
+                            resetStreamPipeline(seed)
+                            ui { isPrefilling = true }
+                            retryOnCpu()
+                            engine.generate(prompt, params, progress, accept)
+                        } else first
+                    }
+                    draft.isComplete -> requireNotNull(draft.result)
+                    else -> {
+                        val remaining = (limit - draft.tokens).coerceAtLeast(1)
+                        val continued = engine.continueGenerate(samplingParams(remaining), accept)
+                        if (continued.status < 0) {
+                            resetStreamPipeline(seed)
+                            engine.reset()
+                            engine.generate(prompt, params, progress, accept)
+                        } else continued.copy(tokens = continued.tokens + draft.tokens,
+                            timing = draft.result?.timing?.followedBy(continued.timing) ?: continued.timing)
+                    }
+                }
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                Diagnostics.record("chat", "NATIVE_FAILED", "tx=$transactionId ${Diagnostics.describeFailure(t)}")
+                GenerateResult(-1, pieces, 0.0, output.toString(), EngineInitState.readable(t))
+            } finally {
+                if (guardArmed) VulkanCrashGuard.clear(getApplication<Application>().filesDir)
+                nativeCallActive = false
             }
-        }
-        val nativeReturnedAt = android.os.SystemClock.elapsedRealtime()
-        try {
+            nativeReturnedAt = android.os.SystemClock.elapsedRealtime()
             val pendingDelta = coalescer.drainPendingDelta()
             val tailSegment = if (pendingDelta.isNotEmpty()) {
                 segmenter.feed(pendingDelta, streaming = false)
@@ -4427,11 +4416,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 segmenter.finish()
             }
             recordSegment(tailSegment, nativeReturnedAt)
-            if (blockMeaningful && candidateStartMs > 0L) {
-                accumulatedThinkingMs += (nativeReturnedAt - candidateStartMs).coerceAtLeast(100L)
+            blockStartMs?.let { start ->
+                accumulatedThinkingMs += (nativeReturnedAt - start).coerceAtLeast(100L)
                 liveThinkingSeconds = accumulatedThinkingMs / 1000.0
-                candidateStartMs = 0L
-                blockMeaningful = false
             }
         } finally {
             segmenter.close()
@@ -4485,7 +4472,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             rawOutput
         }
         val finalThinkingSeconds = if (hasSegmentedReasoning) {
-            liveThinkingSeconds ?: accumulatedThinkingMs.takeIf { it > 0L }?.let { it / 1000.0 }
+            liveThinkingSeconds
         } else {
             null
         }

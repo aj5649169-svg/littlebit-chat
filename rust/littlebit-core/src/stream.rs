@@ -10,7 +10,7 @@
 //! trailing fragment that could still become a tag.
 
 /// Reassembles UTF-8 across chunk boundaries.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Utf8Decoder {
     pending: Vec<u8>,
 }
@@ -158,7 +158,7 @@ impl Delta {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct CodeState {
     fence_marker: u8,
     fence_len: usize,
@@ -190,7 +190,7 @@ impl CodeState {
 }
 
 /// Splits a streamed response into reasoning and answer segments.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct TagSplitter {
     buffer: String,
     in_reasoning: bool,

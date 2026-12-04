@@ -18,7 +18,7 @@ use crate::stream::{TagSplitter, Utf8Decoder};
 
 /// Opaque streaming splitter owned by the caller through [`lb_stream_new`] and
 /// [`lb_stream_free`]. Never dereferenced by Kotlin; it only holds a token.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct LbStream {
     decoder: Utf8Decoder,
     splitter: TagSplitter,
@@ -61,13 +61,16 @@ pub unsafe extern "C" fn lb_stream_free(handle: *mut LbStream) {
 
 /// Feed UTF-8 bytes and copy the resulting segments into the caller's buffers.
 ///
-/// Returns 0 on success or a negative error code. Buffers that are too small are
-/// filled with `needed - 1` bytes and the call still returns 0 with the real
-/// length in `LbChunk`, so a caller can grow and retry without losing text.
+/// Returns 0 or a negative error code. The output lengths exclude the NUL.
+/// Short buffers receive as much text as fits with a terminator, and the call
+/// returns 0 with the full lengths, leaving the stream unchanged. If either
+/// nonempty segment does not fit, discard both partial results and retry with
+/// the same input and streaming flag, using the reported lengths plus one.
 ///
 /// # Safety
 /// `handle` must come from [`lb_stream_new`]. `input` must be readable for
-/// `input_len` bytes. `answer`/`reasoning` must be writable for their capacities.
+/// `input_len` bytes. Non-null `answer`/`reasoning` buffers must be writable for
+/// their capacities, and `out` must be writable.
 #[no_mangle]
 pub unsafe extern "C" fn lb_stream_feed(
     handle: *mut LbStream,
@@ -84,7 +87,8 @@ pub unsafe extern "C" fn lb_stream_feed(
         return ERR_NULL_POINTER;
     }
     // SAFETY: the caller guarantees `handle` points to a live LbStream.
-    let stream = unsafe { &mut *handle };
+    let state = unsafe { &mut *handle };
+    let mut stream = state.clone();
     // SAFETY: the caller guarantees `out` is writable.
     let out = unsafe { &mut *out };
     *out = LbChunk::default();
@@ -122,30 +126,40 @@ pub unsafe extern "C" fn lb_stream_feed(
         }
     };
 
+    let (Ok(answer_len), Ok(reasoning_len)) = (
+        u32::try_from(delta.answer.len()),
+        u32::try_from(delta.reasoning.len()),
+    ) else {
+        return ERR_OVERFLOW;
+    };
+    out.answer_len = answer_len;
+    out.reasoning_len = reasoning_len;
     out.in_reasoning = u32::from(stream.splitter.in_reasoning());
     out.reasoning_opened = u32::from(delta.opened);
     out.reasoning_closed = u32::from(delta.closed);
 
-    // SAFETY: the buffers are caller-owned and each copy is bounded by its
-    // capacity; `copy_from_slice` cannot overrun.
-    out.answer_len = copy_out(delta.answer.as_bytes(), answer, answer_cap) as u32;
-    out.reasoning_len = copy_out(delta.reasoning.as_bytes(), reasoning, reasoning_cap) as u32;
+    copy_out(delta.answer.as_bytes(), answer, answer_cap);
+    copy_out(delta.reasoning.as_bytes(), reasoning, reasoning_cap);
+    let fits =
+        |len: u32, ptr: *mut u8, cap: usize| len == 0 || (!ptr.is_null() && (len as usize) < cap);
+    if fits(answer_len, answer, answer_cap) && fits(reasoning_len, reasoning, reasoning_cap) {
+        *state = stream;
+    }
     0
 }
 
 /// Copy as much of `source` as fits, always NUL-terminating when capacity > 0.
-fn copy_out(source: &[u8], destination: *mut u8, capacity: usize) -> usize {
+fn copy_out(source: &[u8], destination: *mut u8, capacity: usize) {
     if destination.is_null() || capacity == 0 {
-        return source.len();
+        return;
     }
-    let copy_len = source.len().min(capacity.saturating_sub(1));
+    let copy_len = source.len().min(capacity - 1);
     // SAFETY: `destination` is writable for `capacity` bytes by the caller's
     // contract, and `copy_len < capacity` leaves room for the terminator.
     unsafe {
         std::ptr::copy_nonoverlapping(source.as_ptr(), destination, copy_len);
         *destination.add(copy_len) = 0;
     }
-    source.len()
 }
 
 /// Result of [`lb_plan`].
@@ -526,6 +540,61 @@ pub unsafe extern "C" fn lb_gguf_inspect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_stream_buffers_allow_retrying_both_outputs_and_events() {
+        let mut stream = LbStream::default();
+        let mut feed = |input: &[u8], streaming, answer: &mut [u8], reasoning: &mut [u8]| {
+            let mut chunk = LbChunk::default();
+            // SAFETY: the stream and output struct are live, and the buffers
+            // are valid for the exact lengths passed here.
+            let rc = unsafe {
+                lb_stream_feed(
+                    &mut stream,
+                    input.as_ptr(),
+                    input.len(),
+                    streaming,
+                    answer.as_mut_ptr(),
+                    answer.len(),
+                    reasoning.as_mut_ptr(),
+                    reasoning.len(),
+                    &mut chunk,
+                )
+            };
+            assert_eq!(rc, 0);
+            chunk
+        };
+
+        let mut answer = [0; 4];
+        let mut reasoning = [0; 3];
+        assert_eq!(
+            feed(b"<thi", 1, &mut answer, &mut reasoning),
+            LbChunk::default()
+        );
+        let input = b"nk>deep</think>yes";
+        let short = feed(input, 1, &mut answer, &mut reasoning);
+        assert_eq!(
+            short,
+            LbChunk {
+                answer_len: 3,
+                reasoning_len: 4,
+                in_reasoning: 0,
+                reasoning_opened: 1,
+                reasoning_closed: 1,
+            }
+        );
+        assert_eq!(&answer, b"yes\0");
+        assert_eq!(&reasoning, b"de\0");
+
+        let mut reasoning = [0; 5];
+        assert_eq!(feed(input, 1, &mut answer, &mut reasoning), short);
+        assert_eq!(&answer, b"yes\0");
+        assert_eq!(&reasoning, b"deep\0");
+        assert_eq!(
+            feed(b"", 0, &mut answer, &mut reasoning),
+            LbChunk::default()
+        );
+    }
 
     #[test]
     fn version_is_reported() {
