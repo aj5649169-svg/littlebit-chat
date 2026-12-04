@@ -26,7 +26,7 @@ Status vocabulary (kept distinct on purpose, per contract §7):
 
 | ID | Task | Status | Evidence |
 |---|---|---|---|
-| P0-SEC-01 | Full CodeQL alert inventory (66 open + 1 closed) | `BLOCKED` | No `GH_TOKEN` / Security API access in this workspace. `gh` not installed, no authenticated remote. Screenshot counts are the only input. Recorded in `SECURITY_TRIAGE.md`. Not dismissed. |
+| P0-SEC-01 | Full CodeQL alert inventory | `DONE` | Read through the GitHub integration: `feat/testing-4.0` has **0 open alerts**; `main` has 7, all generated `.cxx` build artifacts or `third_party/` vendored files. Table in `SECURITY_TRIAGE.md`. |
 | P0-SEC-02 | CodeQL rule-level review of reachable classes of finding | `IMPLEMENTED` | `SECURITY_TRIAGE.md` maps each rule family to the shipped code path. |
 | P0-SEC-03 | `Application backup allowed` findings in `third_party/...` | `IMPLEMENTED` (disposition) | Build graph proof: `android-app/settings.gradle.kts` includes only `:app` and `:image-runtime`; no `third_party` Android module is in the build. App manifests are `allowBackup="false"` + rules. See `SECURITY_TRIAGE.md`. |
 | P0-SEC-04 | Backup/data-extraction rules cover chat, keys, diagnostics | `IMPLEMENTED` | `app/src/main/AndroidManifest.xml` (`allowBackup="false"`, `dataExtractionRules`, `fullBackupContent`), `res/xml/backup_rules.xml`, `res/xml/data_extraction_rules.xml` exclude `chats/`, `image_models/`, `api_keys/`, all shared prefs. |
@@ -60,8 +60,8 @@ Status vocabulary (kept distinct on purpose, per contract §7):
 | T46 | Tool-call budget | `WIRED`, `CI-VERIFIED (compiles)` | `ToolCallBudget` gates `/calc`: per-turn cap, input cap, result clamp. |
 | T47 | Vision budget | `WIRED`, `CI-VERIFIED (compiles)` | `MultimodalBudget.describe` recorded per vision turn. |
 | T48 | Benchmark ranking | `WIRED`, `CI-VERIFIED (compiles)` | `BenchmarkScore` logged as `TURN_PROFILE` per measured turn. |
-| T49 | Stability regression | `TESTS WRITTEN`, `NOT EXECUTED locally` | `PromptAllocationTest` covers T43/T46/T48; CI runs the release/debug unit tests. |
-| T40 | Baseline measurement | `BLOCKED` | Needs a successful release APK artifact for tokens/s + memory; no device here. |
+| T49 | Stability regression | `CI-VERIFIED` | `PromptAllocationTest` (window allocation, tool budget, benchmark score) is executed by `:app:testOfflineReleaseUnitTest` and `:app:testStandardReleaseUnitTest` inside the APK workflow, which passed on `c71a8fd` — that commit already contained the test file. No local JDK, so CI is the only executor. |
+| T40 | Baseline measurement | `PARTIAL` | Static sizes need the `app-release-apk` artifact; runtime tokens/s needs physical hardware. Both are outside this environment; `BASELINE.md` records the exact method. Not claimed. |
 | RUST-CORE | Rust crate, C ABI, JNI shim, CMake hook, CI workflow | `IMPLEMENTED`, `HOST-VERIFIED` | `rust/littlebit-core/**`, `app/src/main/cpp/rust_bridge.cpp`, `CMakeLists.txt`, `.github/workflows/rust-core.yml`. Verified locally with Rust 1.83.0: `cargo test --release` → **54 passed, 0 failed**; `cargo clippy --all-targets --release -- -D warnings` → clean; `cargo build --release --target aarch64-linux-android` → archive exports all six `lb_*` symbols; `rust_bridge.cpp` compiles with `g++ -fsyntax-only` both with and without `LITTLEBIT_RUST_CORE`. |
 
 ## Skills read and applied
