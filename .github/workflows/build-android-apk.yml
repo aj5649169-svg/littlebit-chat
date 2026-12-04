@@ -222,6 +222,16 @@ jobs:
               "$nm" -D --defined-only "$library" >> "$symbols"
             done
             python3 scripts/verify-jni-exports.py --symbols "$symbols"
+            # Archive exports and compile definitions do not prove the core is in
+            # the shipped binary. These symbols are only defined in the packaged
+            # libllama_jni.so when the Rust archive was actually linked into it.
+            for symbol in lb_plan lb_owner_new lb_owner_release lb_owner_state lb_stream_new lb_gguf_validate; do
+              if ! grep -Eq "[[:space:]]${symbol}$" "$symbols"; then
+                echo "::error::$edition $build_type APK: $symbol is missing from libllama_jni.so, so the Rust core is not linked into the shipped library"
+                exit 1
+              fi
+            done
+            echo "Confirmed: the Rust core symbols are defined inside the packaged $edition $build_type APK."
             echo "::endgroup::"
           done
 

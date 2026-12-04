@@ -184,17 +184,27 @@ internal object RustCore {
     fun ownerAcquire(handle: Long, engine: Int, token: String): Int =
         ownerCall(handle, engine, token) { h, e, t -> nativeOwnerAcquire(h, e, t) }
 
+    /**
+     * Native owner calls answer `1` for success and `0` for a refusal; `-1` means
+     * the bridge could not be reached at all (no handle, or a JNI error).
+     *
+     * Only an exact `1` is success. Testing `!= 0` would read that `-1` error as
+     * success, so a caller whose lease was never granted could believe it may
+     * release the engine — the one mistake this class exists to prevent.
+     */
+    internal fun ownerFlag(code: Int): Boolean = code == 1
+
     fun ownerRelease(handle: Long, engine: Int, token: String): Boolean =
-        ownerCall(handle, engine, token) { h, e, t -> nativeOwnerRelease(h, e, t) } != 0
+        ownerFlag(ownerCall(handle, engine, token) { h, e, t -> nativeOwnerRelease(h, e, t) })
 
     fun ownerBeginUse(handle: Long, engine: Int, token: String): Boolean =
-        ownerCall(handle, engine, token) { h, e, t -> nativeOwnerBeginUse(h, e, t) } != 0
+        ownerFlag(ownerCall(handle, engine, token) { h, e, t -> nativeOwnerBeginUse(h, e, t) })
 
     fun ownerEndUse(handle: Long, engine: Int, token: String): Boolean =
-        ownerCall(handle, engine, token) { h, e, t -> nativeOwnerEndUse(h, e, t) } != 0
+        ownerFlag(ownerCall(handle, engine, token) { h, e, t -> nativeOwnerEndUse(h, e, t) })
 
     fun ownerOwns(handle: Long, engine: Int, token: String): Boolean =
-        ownerCall(handle, engine, token) { h, e, t -> nativeOwnerOwns(h, e, t) } != 0
+        ownerFlag(ownerCall(handle, engine, token) { h, e, t -> nativeOwnerOwns(h, e, t) })
 
     private inline fun ownerCall(
         handle: Long,

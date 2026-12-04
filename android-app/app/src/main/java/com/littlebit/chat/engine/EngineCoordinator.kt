@@ -36,12 +36,19 @@ class EngineCoordinator internal constructor(private val backend: Backend) {
         data class Denied(val holder: Engine, val token: String, val reason: Denial) : Result
     }
 
-    /** Everything the caller can observe about the current ownership. */
+    /**
+     * Everything the caller can observe about the current ownership.
+     *
+     * [readable] is false when the authority could not answer at all. That is
+     * *unknown*, which is not the same as "free": callers that must not free
+     * memory under a running inference treat an unreadable snapshot as busy.
+     */
     data class Snapshot(
         val holder: Engine?,
         val token: String?,
         val uses: Int,
         val lastDenied: Engine?,
+        val readable: Boolean = true,
     )
 
     /** The ownership rules; exactly one implementation is live per process. */
@@ -83,7 +90,12 @@ class EngineCoordinator internal constructor(private val backend: Backend) {
     fun currentToken(): String? = backend.snapshot().token
 
     @Synchronized
-    fun inUse(): Boolean = backend.snapshot().uses > 0
+    fun inUse(): Boolean {
+        val snapshot = backend.snapshot()
+        // Fail closed: if the authority cannot answer, an unload must not assume
+        // nothing is running and free memory a live inference may be reading.
+        return !snapshot.readable || snapshot.uses > 0
+    }
 
     /** True when the given engine may not start right now. */
     @Synchronized
@@ -145,12 +157,16 @@ class EngineCoordinator internal constructor(private val backend: Backend) {
 
         override fun isBusyFor(engine: Engine, token: String): Boolean {
             val state = snapshot()
+            // Fail closed: an unreadable authority is "held by someone we cannot
+            // name", never "idle". Answering idle here would let a second engine
+            // start on top of a lease this process may still be using.
+            if (!state.readable) return true
             val holder = state.holder ?: return false
             return !(holder == engine && state.token == token)
         }
 
         override fun snapshot(): Snapshot {
-            val values = RustCore.ownerState(handle) ?: return Snapshot(null, null, 0, null)
+            val values = RustCore.ownerState(handle) ?: return Snapshot(null, null, 0, null, readable = false)
             val hasHolder = values[0] != 0
             return Snapshot(
                 holder = if (hasHolder) engineOf(values[1]) else null,

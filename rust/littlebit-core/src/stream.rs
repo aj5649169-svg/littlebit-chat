@@ -290,6 +290,31 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_split_across_three_pieces_is_still_found() {
+        // The JNI caller must feed every piece, not only the ones containing an
+        // angle bracket: "<", "thi", "nk>" only spells the tag when the middle
+        // piece is delivered too.
+        let mut splitter = TagSplitter::new();
+        assert_eq!(splitter.feed("<", true).answer, "");
+        assert_eq!(splitter.feed("thi", true).answer, "");
+        let last = splitter.feed("nk>deep", true);
+        assert_eq!(last.reasoning, "deep");
+        assert_eq!(last.answer, "");
+    }
+
+    #[test]
+    fn a_skipped_middle_piece_loses_the_tag() {
+        // Negative control for the caller-side bug this pins: without "thi" the
+        // splitter compares "<nk>" against the tags, does not match, and flushes
+        // the bracket as ordinary answer text.
+        let mut splitter = TagSplitter::new();
+        assert_eq!(splitter.feed("<", true).answer, "");
+        let delta = splitter.feed("nk>deep", true);
+        assert_eq!(delta.reasoning, "");
+        assert!(delta.answer.contains('<'), "{:?}", delta.answer);
+    }
+
+    #[test]
     fn stub_for_unused_helper_is_reachable() {
         // `find_earliest` picks the earliest of several tags.
         assert_eq!(
