@@ -44,23 +44,15 @@ Status vocabulary (kept distinct on purpose, per contract §7):
 
 | ID | Task | Status | Evidence |
 |---|---|---|---|
-| T41 | Hardware-adaptive inference | `IMPLEMENTED`, Rust part `HOST-VERIFIED`; Kotlin part `NOT RUN` | Rust `device.rs` (policy + 8 unit tests, all passing under `cargo test --release`), Kotlin `HardwareFacts.kt`, `InferencePlanner.kt`, wiring in `LlamaEngine.loadModel` and `ChatViewModel`. JVM test `InferencePlannerTest` written but not executed. |
-| T42 | Intelligent response architecture | `NOT DONE` | Rust `stream.rs` (incremental UTF-8 + tag splitter, 9 unit tests) is written but **not wired** to the Kotlin streaming path yet. Next action in `IMPLEMENTATION_LEDGER.md`. |
-| T43 | Intelligent context management | `NOT DONE` | Rust `context.rs` (window planner, 5 unit tests) written, not wired to `PromptBudget`. Next action recorded. |
-| T44 | Model compatibility and reliability | `NOT DONE` | Rust `model.rs` (bounded GGUF v2/v3 header validator, 8 unit tests) + `lb_gguf_validate` ABI written, not yet called from `ModelApproval`. |
-| T45 | Adaptive memory and resource management | `NOT DONE` | Rust `memory.rs` (budget + gate + safe-context, 7 unit tests) and `scheduler.rs` (generation-scoped arbiter, 5 unit tests) written, not wired. |
-| T46 | Advanced local reasoning and tools | `NOT DONE` | No code yet. |
-| T47 | Intelligent multimodal processing | `NOT DONE` | Only the EXIF/KTX correctness fixes landed (QD-034…QD-038). |
-| T48 | Automated performance optimization | `NOT DONE` | Rust `bench.rs` (median/p95/scoring, 5 unit tests) written, not wired. |
-| T49 | Production-grade stability | `NOT DONE` | Depends on T41…T48 wiring. |
+| T41 | Hardware-adaptive inference | `IMPLEMENTED`, `CI-VERIFIED` | Rust `device.rs` policy (8 tests) plus `InferencePlanner`/`HardwareFacts`; `useMmap`, `kvQ8`, `n_ubatch` and `n_threads_batch` now reach `llama_model_params`/`llama_context_params` and can only **lower** the hardware caps. Persistent profiles and automatic candidate tuning: **NOT DONE**. |
 | T42 | Incremental stream splitting | `WIRED`, `CI-VERIFIED (compiles)` | `lb_stream_*` → `RustCore.stream*` → `StreamSegmenter` → generate loop; Kotlin fallback is the previous scanner. |
 | T43 | Window arithmetic | `WIRED`, `CI-VERIFIED (compiles)` | `PromptBudget.allocation` → `RustCore.windowPlan`, reported in the trim notice. |
 | T44 | GGUF pre-flight | `WIRED`, `CI-VERIFIED (compiles)` | `ModelApproval.HeaderSummary` reads a 4 MiB prefix; window-ended codes are inconclusive, not errors. |
-| T45 | Memory / arbitration | `PARTIAL`, disclosed | KV size from GGUF geometry in `GgufHeader.kvBytes`; scheduler arbiter not wired (dual-authority risk, documented). |
+| T45 | Memory / arbitration | ownership `COMPLETE`, budgeting `PARTIAL` | One authority: `scheduler::Ownership` behind ten `lb_owner_*` symbols, measured inside both packaged APKs; Kotlin keeps only a fallback mirror with identical rules; unreadable state and `-1` bridge errors fail closed; deferred hand-backs retry on the next claim. KV size from GGUF geometry. Scheduler arbitration for prewarm/benchmark: **NOT WIRED**. |
 | T46 | Tool-call budget | `WIRED`, `CI-VERIFIED (compiles)` | `ToolCallBudget` gates `/calc`: per-turn cap, input cap, result clamp. |
-| T47 | Vision budget | `WIRED`, `CI-VERIFIED (compiles)` | `MultimodalBudget.describe` recorded per vision turn. |
-| T48 | Benchmark ranking | `WIRED`, `CI-VERIFIED (compiles)` | `BenchmarkScore` logged as `TURN_PROFILE` per measured turn. |
-| T49 | Stability regression | `CI-VERIFIED` | `PromptAllocationTest` (window allocation, tool budget, benchmark score) is executed by `:app:testOfflineReleaseUnitTest` and `:app:testStandardReleaseUnitTest` inside the APK workflow, which passed on `c71a8fd` — that commit already contained the test file. No local JDK, so CI is the only executor. |
+| T47 | Multimodal processing | budget `WIRED`, optimisation `NOT DONE` | `MultimodalBudget.describe` recorded per vision turn. Reusable buffers and stage metrics for the MNN/vision paths are not implemented. |
+| T48 | Performance optimisation | scoring `WIRED`, auto-tuning `NOT DONE` | `BenchmarkScore` logged as `TURN_PROFILE`. No candidate-preset selection, persistence or invalidation. |
+| T49 | Stability regression | `CI-VERIFIED` | 64 Rust unit tests (adding 3-way split, every piece size, malformed tags) and the JVM suite, which now covers the exact-success owner code and fail-closed reads, run in CI. Device instrumentation: `NOT RUN`. |
 | T40 | Baseline measurement | `PARTIAL — MEASURED` | Debug APKs of `70c9a06` measured with `scripts/apk-size-breakdown.py`: 96.72 MiB offline / 97.21 MiB standard on disk, DEX 63.8 %, native 35.4 %, `libllama_jni.so` 43.03 MiB uncompressed (`BASELINE.md`). Release breakdown needs the `full-build` label; tokens/s, memory and thermal need a device. Neither is claimed. |
 | RUST-CORE | Rust crate, C ABI, JNI shim, CMake hook, CI workflow | `IMPLEMENTED`, `HOST-VERIFIED` | `rust/littlebit-core/**`, `app/src/main/cpp/rust_bridge.cpp`, `CMakeLists.txt`, `.github/workflows/rust-core.yml`. Verified locally with Rust 1.83.0: `cargo test --release` → **54 passed, 0 failed**; `cargo clippy --all-targets --release -- -D warnings` → clean; `cargo build --release --target aarch64-linux-android` → archive exports all six `lb_*` symbols; `rust_bridge.cpp` compiles with `g++ -fsyntax-only` both with and without `LITTLEBIT_RUST_CORE`. |
 
@@ -77,17 +69,20 @@ NDK/JNI documentation rather than importing unvetted content.
 
 ## Reward/penalty self-assessment (AGENTS.md §2)
 
-Starting at 100.
+Self-assessed against the contract; it is not a completion claim.
 
-| Event | Points |
-|---|---|
-| P0 Qodana remediation implemented with per-ID evidence | credit pending CI |
-| T41 implemented end to end (Rust + Kotlin + wiring + tests) | credit pending CI |
-| Rust core + ABI + CI workflow delivered | credit pending CI |
-| T42–T49 not implemented (−10 each, disclosed) | **−80** |
-| T40 baseline not measured (disclosed) | **−10** |
-| P0-SEC-01 blocked by missing API access (genuine external blocker, disclosed) | 0 / disclosed |
-| No CI run yet at the time of this ledger entry | withheld |
-
-**Score: 10/100 at this checkpoint**, with every unfinished item above disclosed rather than hidden.
-The score is expected to change only when CI and device evidence exist. It is not a completion claim.
+| Item | Effect |
+| --- | --- |
+| T41 wired end to end: Rust device policy + `InferencePlanner` + JNI + `llama_model_params`/`llama_context_params` | credit |
+| T42 incremental splitter wired, 64 Rust tests including the piece-size sweep | credit |
+| T43 window allocation wired (`PromptBudget` → `lb_window_plan`) | credit |
+| T44 GGUF pre-flight plus the Rust bounds-checked validator wired | credit |
+| T45 ownership: one authority, fail-closed on errors, proven inside both packaged APKs | credit |
+| T46 bounded tool-call budget wired | credit |
+| T49 RUN 47314537200: Rust, APK, Static analysis, Qodana all green on `70c9a06` | credit |
+| T43 local retrieval / semantic search | **−10** |
+| T47 real multimodal optimisation (buffers, stage metrics) | **−10** |
+| T48 automatic preset selection / persisted profiles | **−10** |
+| T40 release baseline and any runtime performance number | **−10** |
+| Physical-device verification (Realme P3 Ultra, Mali) | **−10** |
+| **Score** | **50/100** |
