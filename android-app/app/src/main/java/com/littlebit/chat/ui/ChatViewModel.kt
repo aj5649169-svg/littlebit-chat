@@ -4013,6 +4013,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // not be lost when llama_jni resets its own flag at generation entry.
         if (stopRequested) {
             uiNow { isPrefilling = false }
+            // This return is before the guarded native call, so the splitter's
+            // native handle has to be released here or it leaks per cancelled turn.
+            segmenter?.close()
             return@coroutineScope GenerateResult(
                 status = GenerateResult.STATUS_STOPPED,
                 tokens = 0,
