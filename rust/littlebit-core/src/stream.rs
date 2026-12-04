@@ -315,6 +315,43 @@ mod tests {
     }
 
     #[test]
+    fn every_piece_size_finds_the_tag() {
+        // The splitter must not depend on how the caller happens to chunk the
+        // stream: a real decoder hands it one token at a time, a flush hands it a
+        // whole paragraph. Sweep every piece size over the same reply and require
+        // identical reasoning/answer separation.
+        let reply = "<thinking>deep</thinking>ok";
+        for size in 1..=reply.len() {
+            let mut splitter = TagSplitter::new();
+            let mut reasoning = String::new();
+            let mut answer = String::new();
+            for piece in reply.as_bytes().chunks(size) {
+                let piece = std::str::from_utf8(piece).expect("ascii");
+                let delta = splitter.feed(piece, true);
+                reasoning.push_str(&delta.reasoning);
+                answer.push_str(&delta.answer);
+            }
+            assert_eq!(reasoning, "deep", "piece size {size}");
+            assert_eq!(answer, "ok", "piece size {size}");
+            assert_eq!(splitter.held_len(), 0, "piece size {size}");
+        }
+    }
+
+    #[test]
+    fn malformed_and_unfinished_tags_stay_text() {
+        let mut splitter = TagSplitter::new();
+        // An unfinished control tag at end of stream is answer text, not reasoning.
+        let delta = splitter.feed("answer <thinking", false);
+        assert_eq!(delta.reasoning, "");
+        assert_eq!(delta.answer, "answer <thinking");
+        // A close tag with no open block is text too.
+        let mut splitter = TagSplitter::new();
+        let delta = splitter.feed("a</thinking>b", false);
+        assert_eq!(delta.answer, "a</thinking>b");
+        assert_eq!(delta.reasoning, "");
+    }
+
+    #[test]
     fn stub_for_unused_helper_is_reachable() {
         // `find_earliest` picks the earliest of several tags.
         assert_eq!(
