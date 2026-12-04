@@ -6,8 +6,25 @@ import java.nio.channels.FileChannel
 
 data class GgufHeader(val arch: String, val quant: String, val layers: Int, val context: Int,
                       val bytes: Long, val kvWidth: Int) {
+    /**
+     * KV cache bytes for [ctx] tokens, from the file's own geometry (T45).
+     *
+     * `kvWidth` is already the per-layer K+V element count, so the native
+     * planner is given one "head" of that width: `layers * kvWidth * ctx * 2
+     * bytes` for F16, which is exactly the expression this replaced. When the
+     * core is absent the same arithmetic is done here, so a build without Rust
+     * reports an identical figure.
+     */
+    fun kvBytes(ctx: Int, q8: Boolean = false): Long {
+        if (layers <= 0 || kvWidth <= 0 || ctx <= 0) return 0L
+        val native = com.littlebit.chat.engine.RustCore.kvBytes(layers, 1, kvWidth, ctx, q8)
+        if (native > 0L) return native
+        val perElement = if (q8) 2.25 else 4.0
+        return (layers.toDouble() * kvWidth * ctx * perElement).toLong()
+    }
+
     fun fit(ctx: Int, available: Long): String {
-        val estimate = bytes.toDouble() + 4.0 * layers * kvWidth * ctx + 384 * 1048576.0
+        val estimate = bytes.toDouble() + kvBytes(ctx) + 384 * 1048576.0
         return when {
             estimate > available -> "High OOM risk"
             estimate > available * .75 -> "Tight — lower context"
