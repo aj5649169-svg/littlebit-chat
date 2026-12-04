@@ -179,3 +179,25 @@ five workflows on the branch; results on c71a8fd were still in progress when thi
 APK workflow does not produce it, so the APK CI run exercises the Kotlin fallback. `rust-core.yml` validates the
 crate and the shim separately. Closing this needs one build step added to
 `.github/workflows/build-android-apk.yml`, which AGENTS.md forbids without explicit owner approval.
+
+## Audit pass 2 — verified assumptions instead of assuming them
+
+* **T42 tag set matches what native actually delivers.** `llama_jni.cpp:1027-1033` rewrites `<|channel>` to
+  ` thinking` and `<channel|>` to `</think>` before any piece reaches Kotlin, so the Rust splitter's two
+  delimiters cover every reasoning format the app can produce. Had this been assumed rather than read, the
+  reasoning clock would silently never start on Gemma 4 / Qwen3.
+* **`CMakeLists.txt:12`** resolves `REPO_ROOT` five levels up from `src/main/cpp`, so the archive path in the
+  `EXISTS()` check is the real one. Combined with the new workflow step, the APK build now both produces and
+  links the core, and fails if it did not.
+* **`ChatDb.ensureV1/V2`** rewritten to `db.transaction { }` are structurally intact (read in full): the KTX
+  helper commits on normal return and rolls back on exception, which is the same contract as the old
+  `beginTransaction/setTransactionSuccessful/endTransaction`.
+* **`ExifInterface(file.absolutePath)`** (androidx) and `StorageManager.getAllocatableBytes(UUID_DEFAULT)`
+  are the documented APIs, both inside `runCatching`, so a missing provider cannot crash a send.
+* **Leak fixed:** the coroutine returns on `stopRequested` *above* the `try/finally`, so `segmenter?.close()`
+  is now called on that path too.
+
+### Deliberately not changed
+
+`StreamSegmenter` keeps the Kotlin scanner as its fallback instead of growing a second stateful parser; two
+implementations of the same tag machine would drift, and the fallback path is the one already shipping.
