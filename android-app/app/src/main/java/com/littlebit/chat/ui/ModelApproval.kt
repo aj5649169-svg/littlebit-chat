@@ -49,6 +49,12 @@ private fun Summary(h: GgufHeader, ctx: Int) {
     FitLabel(h.fit(ctx, freeMemory()))
 }
 
+/** `ffi::ERR_TRUNCATED`: the inspected window ended before the structure did. */
+private const val STATUS_WINDOW_ENDED = -2
+
+/** `ffi::ERR_METADATA`: a metadata payload runs past the inspected window. */
+private const val STATUS_METADATA_OVERRUN = -6
+
 /**
  * Reads at most [limit] bytes from a file or a SAF document.
  *
@@ -83,12 +89,17 @@ fun HeaderSummary(vm: ChatViewModel, source: String) {
     LaunchedEffect(source) {
         headerIssue = catchingCancellation {
             withContext(Dispatchers.IO) {
-                val bytes = readPrefix(context, source, 1 shl 20)
+                val bytes = readPrefix(context, source, 4 shl 20)
                 if (bytes == null) {
                     null
                 } else {
                     val status = com.littlebit.chat.engine.RustCore.ggufStatus(bytes)
-                    if (status == 0) {
+                    // -2 (the window ended) and -6 (metadata past the window) mean
+                    // the prefix did not reach the end of the metadata block, not
+                    // that the file is broken: a large tokenizer vocabulary can
+                    // legitimately exceed the window. Only a structural error is
+                    // reported, because only that can be a wrong file.
+                    if (status == 0 || status == STATUS_WINDOW_ENDED || status == STATUS_METADATA_OVERRUN) {
                         null
                     } else {
                         "GGUF header check failed (code $status). The file may be truncated " +
