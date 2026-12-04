@@ -115,7 +115,7 @@ Design points worth review:
 | --- | --- | --- |
 | T42 stream | `lb_stream_new/feed/free` → `RustCore.streamOpen/streamFeed/streamClose` → `StreamSegmenter` → `ChatViewModel` generate loop: the incremental splitter now drives the reasoning clock and detects a tag split across two callbacks. Closed in the native-call `finally`. Kotlin fallback: the old `ReasoningTracker` scan, selected when the core is absent. | WIRED |
 | T43 context | `PromptBudget.allocation()` calls `RustCore.windowPlan` with the *measured* prompt size; `formatPrompt` reports the reply reserve it actually granted. Byte-for-byte Kotlin fallback (`MIN_OUTPUT_RESERVE`, `NOTES_SHARE_DIVISOR`). | WIRED |
-| T44 GGUF | `RustCore.ggufStatus` exists; not yet called from `ModelApproval`. | NOT WIRED |
+| T44 GGUF | `HeaderSummary` reads a 1 MiB prefix (file or SAF document) and calls `RustCore.ggufStatus`; a negative code shows a blocking message under the header instead of failing later in the native loader. A build without the core reports valid, so it can never reject a model on a check that did not run. | WIRED |
 | T45 memory/scheduler | `RustCore.memoryEstimate`/`kvBytes` callable; the calibrated `RamBudgetEstimator` is deliberately still authoritative, so the load gate is unchanged. `scheduler.rs` has no JNI surface yet. | NOT WIRED |
 | T46 tools | `ToolCallBudget.decide/clampResult` gate the `/calc` call: per-turn cap, input cap, result clamp. | WIRED |
 | T47 vision | `MultimodalBudget.describe` records pixels, decode time and budget verdict for every vision turn. | WIRED |

@@ -49,10 +49,55 @@ private fun Summary(h: GgufHeader, ctx: Int) {
     FitLabel(h.fit(ctx, freeMemory()))
 }
 
+/**
+ * Reads at most [limit] bytes from a file or a SAF document.
+ *
+ * Only a prefix is read: GGUF metadata lives at the head of the file, and a
+ * multi-gigabyte model must never be pulled into memory to check it.
+ */
+private fun readPrefix(context: Context, source: String, limit: Int): ByteArray? = runCatching {
+    val stream = if (source.startsWith("content://")) {
+        context.contentResolver.openInputStream(source.toUri())
+    } else {
+        FileInputStream(File(source))
+    }
+    stream?.use { input ->
+        val buffer = ByteArray(limit)
+        var read = 0
+        while (read < limit) {
+            val count = input.read(buffer, read, limit - read)
+            if (count <= 0) break
+            read += count
+        }
+        if (read == 0) null else buffer.copyOf(read)
+    }
+}.getOrNull()
+
 @Composable
 fun HeaderSummary(vm: ChatViewModel, source: String) {
     val context = LocalContext.current
     var header by remember(source) { mutableStateOf<GgufHeader?>(null) }
+    // T44: structural GGUF check before the model is loaded. A truncated or
+    // non-GGUF file used to surface only as a native load failure.
+    var headerIssue by remember(source) { mutableStateOf<String?>(null) }
+    LaunchedEffect(source) {
+        headerIssue = catchingCancellation {
+            withContext(Dispatchers.IO) {
+                val bytes = readPrefix(context, source, 1 shl 20)
+                if (bytes == null) {
+                    null
+                } else {
+                    val status = com.littlebit.chat.engine.RustCore.ggufStatus(bytes)
+                    if (status == 0) {
+                        null
+                    } else {
+                        "GGUF header check failed (code $status). The file may be truncated " +
+                            "or not a GGUF model."
+                    }
+                }
+            }
+        }.getOrNull()
+    }
     LaunchedEffect(source) {
         header = catchingCancellation {
             withContext(Dispatchers.IO) {
@@ -67,6 +112,9 @@ fun HeaderSummary(vm: ChatViewModel, source: String) {
         }.getOrNull()
     }
     header?.let { Summary(it, vm.settings.contextSize) }
+    headerIssue?.let { issue ->
+        Text(issue, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+    }
 }
 
 @Composable
