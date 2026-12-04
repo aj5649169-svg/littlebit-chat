@@ -176,6 +176,18 @@ jobs:
             :app:assembleOfflineDebug \
             :app:assembleStandardDebug 2>&1 | tee "$RUNNER_TEMP/gradle.log"
 
+      # CMake defines LITTLEBIT_RUST_CORE only when the archive exists, so this
+      # proves the shipped libllama_jni.so was compiled against the native policy
+      # instead of quietly falling back to the Kotlin mirror.
+      - name: Verify the native build linked the Rust core
+        run: |
+          set -euo pipefail
+          if ! grep -rl "LITTLEBIT_RUST_CORE=1" android-app/app/.cxx >/dev/null 2>&1; then
+            echo "The native build did not compile rust_bridge.cpp against the core."
+            exit 1
+          fi
+          echo "Confirmed: the native build used the Rust policy core."
+
       - name: Verify permissions and JNI exports in both APKs
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
