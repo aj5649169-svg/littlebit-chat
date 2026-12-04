@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Type
 import com.littlebit.chat.ui.v4.motion.v4StaggerEnter
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 
 /**
@@ -375,7 +376,7 @@ private fun V4CodeBlock(language: String, body: String) {
 
     LaunchedEffect(copied) {
         if (copied) {
-            delay(1200)
+            delay(1200.milliseconds)
             copied = false
         }
     }

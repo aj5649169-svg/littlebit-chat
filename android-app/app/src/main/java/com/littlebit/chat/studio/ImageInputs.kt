@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
 import java.io.BufferedInputStream
 import java.io.File
 import kotlin.math.roundToInt
@@ -69,7 +71,7 @@ private fun outOfMemory(stage: String, error: OutOfMemoryError): IllegalStateExc
 
 internal fun mask(width: Int, height: Int, strokes: List<List<Dab>>): ByteArray {
     val bitmap = try {
-        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        createBitmap(width, height, Bitmap.Config.ARGB_8888)
     } catch (e: OutOfMemoryError) {
         throw outOfMemory("paint the mask", e)
     }
@@ -142,7 +144,7 @@ internal fun generateBundle(
     // Only the working-size RGBA pixels are materialised before the native call.
     val inputPixels = input?.let { source ->
         val resized = try {
-            Bitmap.createScaledBitmap(source, width, height, true)
+            source.scale(width, height, true)
         } catch (e: OutOfMemoryError) {
             throw outOfMemory("scale this photo", e)
         }

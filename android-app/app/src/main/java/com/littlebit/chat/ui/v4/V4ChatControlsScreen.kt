@@ -43,10 +43,12 @@ import com.littlebit.chat.engine.SamplerConfig
 import com.littlebit.chat.ui.BackgroundUnloadPolicy
 import com.littlebit.chat.ui.ChatViewModel
 import com.littlebit.chat.ui.theme.LocalV4Palette
+import java.util.Locale
 import com.littlebit.chat.ui.theme.V4Type
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
 import com.littlebit.chat.ui.v4.motion.V4Ease
 import com.littlebit.chat.ui.v4.motion.rememberV4Haptics
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 
 /**
@@ -309,7 +311,7 @@ private fun AdvancedSettingsTab(
         V4SliderRow(
             label = "Temperature",
             value = sampler.temperature.toFloat(),
-            display = String.format("%.2f", sampler.temperature),
+            display = String.format(Locale.getDefault(), "%.2f", sampler.temperature),
             onValueChange = { settings.temperature = it.toDouble() },
             valueRange = 0f..2f,
             steps = 39,
@@ -336,7 +338,7 @@ private fun AdvancedSettingsTab(
         V4SliderRow(
             label = "Repeat penalty",
             value = sampler.repeatPenalty.toFloat(),
-            display = String.format("%.2f", sampler.repeatPenalty),
+            display = String.format(Locale.getDefault(), "%.2f", sampler.repeatPenalty),
             onValueChange = { settings.repeatPenalty = it.toDouble() },
             valueRange = 1f..2f,
             steps = 19,
@@ -359,7 +361,7 @@ private fun AdvancedSettingsTab(
             V4SliderRow(
                 label = "Typical-P",
                 value = sampler.typicalP.toFloat(),
-                display = String.format("%.2f", sampler.typicalP),
+                display = String.format(Locale.getDefault(), "%.2f", sampler.typicalP),
                 onValueChange = { settings.samplerConfig = sampler.copy(typicalP = it.toDouble()) },
                 valueRange = 0f..1f,
                 steps = 19,
@@ -369,7 +371,7 @@ private fun AdvancedSettingsTab(
             V4SliderRow(
                 label = "DRY multiplier",
                 value = sampler.dryMultiplier.toFloat(),
-                display = String.format("%.2f", sampler.dryMultiplier),
+                display = String.format(Locale.getDefault(), "%.2f", sampler.dryMultiplier),
                 onValueChange = { settings.dryMultiplier = it.toDouble() },
                 valueRange = 0f..2f,
                 steps = 19,
@@ -483,7 +485,7 @@ private fun AdvancedSettingsTab(
                 V4Telemetry("TTFT", if (vm.ttft > 0) "${vm.ttft.toInt()} ms" else "—", Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp), modifier = Modifier.padding(vertical = 4.dp)) {
-                V4Telemetry("THROUGHPUT", if (vm.lastTps > 0) String.format("%.1f tok/s", vm.lastTps) else "—", Modifier.weight(1f))
+                V4Telemetry("THROUGHPUT", if (vm.lastTps > 0) String.format(Locale.getDefault(), "%.1f tok/s", vm.lastTps) else "—", Modifier.weight(1f))
                 V4Telemetry("TOKENS", if (vm.lastTokens > 0) vm.lastTokens.toString() else "—", Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp), modifier = Modifier.padding(vertical = 4.dp)) {
@@ -559,7 +561,7 @@ private fun SamplingResetFlash(trigger: Int) {
     LaunchedEffect(trigger) {
         if (trigger == 0) return@LaunchedEffect
         visible = true
-        delay(1400)
+        delay(1400.milliseconds)
         visible = false
     }
     val enter by animateFloatAsState(

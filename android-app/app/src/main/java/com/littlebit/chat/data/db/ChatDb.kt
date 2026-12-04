@@ -3,6 +3,7 @@ package com.littlebit.chat.data.db
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 import java.io.File
 
 /** SQLite/WAL database for chat history. */
@@ -55,37 +56,26 @@ class ChatDb(
     }
 
     /** Applies every missing v1 -> v2 step in one transaction. */
-    private fun ensureV2(db: SQLiteDatabase) {        db.beginTransaction()
-        try {
-            ChatSql.V2_STEPS.forEach { step ->
-                when (step) {
-                    // A replayed or partially applied upgrade must not fail with
-                    // "duplicate column name".
-                    is ChatSql.Step.AddColumn ->
-                        if (!hasColumn(db, step.table, step.column)) db.execSQL(step.sql)
-                    is ChatSql.Step.Raw -> db.execSQL(step.sql)
-                }
+    private fun ensureV2(db: SQLiteDatabase) = db.transaction {
+        ChatSql.V2_STEPS.forEach { step ->
+            when (step) {
+                // A replayed or partially applied upgrade must not fail with
+                // "duplicate column name".
+                is ChatSql.Step.AddColumn ->
+                    if (!hasColumn(db, step.table, step.column)) db.execSQL(step.sql)
+                is ChatSql.Step.Raw -> db.execSQL(step.sql)
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
     /** Applies every missing v2 -> v3 step in one transaction. */
-    private fun ensureV3(db: SQLiteDatabase) {
-        db.beginTransaction()
-        try {
-            ChatSql.V3_STEPS.forEach { step ->
-                when (step) {
-                    is ChatSql.Step.AddColumn ->
-                        if (!hasColumn(db, step.table, step.column)) db.execSQL(step.sql)
-                    is ChatSql.Step.Raw -> db.execSQL(step.sql)
-                }
+    private fun ensureV3(db: SQLiteDatabase) = db.transaction {
+        ChatSql.V3_STEPS.forEach { step ->
+            when (step) {
+                is ChatSql.Step.AddColumn ->
+                    if (!hasColumn(db, step.table, step.column)) db.execSQL(step.sql)
+                is ChatSql.Step.Raw -> db.execSQL(step.sql)
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 

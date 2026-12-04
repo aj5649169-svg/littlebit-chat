@@ -1,7 +1,5 @@
 package com.littlebit.chat
 
-import android.annotation.TargetApi
-import android.content.pm.ServiceInfo
 import android.os.Build
 
 /**
@@ -34,8 +32,15 @@ internal object ForegroundServicePolicy {
     fun shouldStopSelf(action: String?, operationPending: Boolean, versionMatches: Boolean): Boolean =
         isStopAction(action) && versionMatches && !operationPending
 
-    /** Must match android:foregroundServiceType="specialUse" in the manifest. */
-    @TargetApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    /**
+     * ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE (API 34). Declared here as
+     * a compile-time constant so this pure policy object references no
+     * API-34-gated symbol and stays unit-testable, while still returning the
+     * exact value the platform expects. Must match
+     * android:foregroundServiceType="specialUse" in the manifest.
+     */
+    const val FGS_TYPE_SPECIAL_USE = 0x40000000
+
     fun foregroundServiceType(sdkInt: Int): Int =
-        if (sdkInt >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+        if (sdkInt >= 34) FGS_TYPE_SPECIAL_USE else 0
 }

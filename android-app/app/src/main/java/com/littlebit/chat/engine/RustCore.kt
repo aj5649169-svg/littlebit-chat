@@ -1,0 +1,154 @@
+package com.littlebit.chat.engine
+
+/**
+ * Thin, null-safe bridge to the optional Rust policy core.
+ *
+ * The native library is the same `libllama_jni.so` the text engine already
+ * loads; `rust_bridge.cpp` provides these symbols unconditionally, so no
+ * `UnsatisfiedLinkError` can occur. When the Rust static library was not built
+ * (a checkout without a Rust toolchain), every call returns `null`/`0` and
+ * [isAvailable] is false — callers then use their Kotlin implementation.
+ *
+ * No state crosses this boundary: inputs are primitives, outputs are arrays.
+ * Nothing here may throw except `OutOfMemoryError` from allocating the result.
+ */
+internal object RustCore {
+
+    /** ABI this Kotlin build understands; must match `ffi::ABI_VERSION`. */
+    const val ABI_VERSION = 0x0004_0100
+
+    /**
+     * True only when the library loaded and reports the exact ABI this build was
+     * compiled against. A mismatch is treated as "unavailable" rather than
+     * silently reading a different struct layout.
+     */
+    val isAvailable: Boolean by lazy {
+        runCatching {
+            System.loadLibrary("llama_jni")
+            nativeAbiVersion() == ABI_VERSION
+        }.getOrDefault(false)
+    }
+
+    /** Human-readable state for diagnostics; never includes a path. */
+    val status: String by lazy {
+        if (isAvailable) "rust-core 4.1.0" else "rust-core unavailable (kotlin policy)"
+    }
+
+    /**
+     * Ask the Rust planner for an effective plan.
+     *
+     * @return `{threads, prefillThreads, batch, microBatch, gpuLayers, notes, flags}`
+     * or null when the core is unavailable. Zero `requested*` values mean "auto".
+     */
+    fun plan(
+        bigCores: Int,
+        littleCores: Int,
+        totalRamMib: Long,
+        availableRamMib: Long,
+        vulkan: Boolean,
+        thermal: Int,
+        requestedThreads: Int,
+        requestedBatch: Int,
+        requestedGpuLayers: Int,
+        flashAttention: Boolean,
+        kvQ8: Boolean,
+        modelMib: Long,
+    ): IntArray? {
+        if (!isAvailable) return null
+        return runCatching {
+            nativePlan(
+                bigCores, littleCores, totalRamMib, availableRamMib, vulkan, thermal,
+                requestedThreads, requestedBatch, requestedGpuLayers,
+                flashAttention, kvQ8, modelMib,
+            )
+        }.getOrNull()
+    }
+
+    /** `{weights, kv, scratch, total}` bytes, or null when unavailable. */
+    fun memoryEstimate(
+        modelBytes: Long,
+        layers: Int,
+        kvHeads: Int,
+        headDim: Int,
+        context: Int,
+        q8: Boolean,
+        vulkan: Boolean,
+    ): LongArray? {
+        if (!isAvailable) return null
+        return runCatching {
+            nativeMemoryEstimate(modelBytes, layers, kvHeads, headDim, context, q8, vulkan)
+        }.getOrNull()
+    }
+
+    /**
+     * 0 for a structurally valid GGUF header window, a negative error code
+     * otherwise. Returns 0 when the core is absent: a check that did not run
+     * must never reject a model.
+     */
+    fun ggufStatus(headerBytes: ByteArray): Int {
+        if (!isAvailable) return 0
+        return runCatching { nativeGgufStatus(headerBytes) }.getOrDefault(0)
+    }
+
+    fun kvBytes(layers: Int, kvHeads: Int, headDim: Int, context: Int, q8: Boolean): Long {
+        if (!isAvailable) return 0L
+        return runCatching { nativeKvBytes(layers, kvHeads, headDim, context, q8) }.getOrDefault(0L)
+    }
+
+    /** `{prompt, notes, history, output, overflow, used}` or null. */
+    fun windowPlan(
+        window: Int,
+        prompt: Int,
+        notes: Int,
+        reserve: Int,
+        history: Int,
+    ): IntArray? {
+        if (!isAvailable) return null
+        return runCatching { nativeWindowPlan(window, prompt, notes, reserve, history) }.getOrNull()
+    }
+
+    private external fun nativeAbiVersion(): Int
+
+    private external fun nativePlan(
+        bigCores: Int,
+        littleCores: Int,
+        totalRamMib: Long,
+        availableRamMib: Long,
+        vulkan: Boolean,
+        thermal: Int,
+        requestedThreads: Int,
+        requestedBatch: Int,
+        requestedGpuLayers: Int,
+        flashAttention: Boolean,
+        kvQ8: Boolean,
+        modelMib: Long,
+    ): IntArray?
+
+    private external fun nativeMemoryEstimate(
+        modelBytes: Long,
+        layers: Int,
+        kvHeads: Int,
+        headDim: Int,
+        context: Int,
+        q8: Boolean,
+        vulkan: Boolean,
+    ): LongArray?
+
+    private external fun nativeGgufStatus(bytes: ByteArray): Int
+
+    private external fun nativeKvBytes(
+        layers: Int,
+        kvHeads: Int,
+        headDim: Int,
+        context: Int,
+        q8: Boolean,
+    ): Long
+
+    private external fun nativeWindowPlan(
+        window: Int,
+        prompt: Int,
+        notes: Int,
+        reserve: Int,
+        history: Int,
+    ): IntArray?
+}

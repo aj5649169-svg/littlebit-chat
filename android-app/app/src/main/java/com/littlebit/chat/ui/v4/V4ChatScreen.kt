@@ -21,6 +21,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -196,7 +197,7 @@ fun V4ChatScreen(
             busySince = System.currentTimeMillis()
             elapsedSeconds = 0
             while (true) {
-                delay(1000)
+                delay(1000.milliseconds)
                 elapsedSeconds = ((System.currentTimeMillis() - busySince) / 1000L).toInt()
             }
         }
@@ -731,7 +732,7 @@ private fun AssistantTurn(
 
     LaunchedEffect(copied) {
         if (copied) {
-            delay(1200)
+            delay(1200.milliseconds)
             copied = false
         }
     }
@@ -809,7 +810,7 @@ private fun AssistantTurn(
 
         if (hasReasoning) {
             val label = if (thinkingSeconds != null && thinkingSeconds > 0.0) {
-                "REASONING · ${String.format("%.1f", thinkingSeconds)}s"
+                "REASONING · ${String.format(java.util.Locale.getDefault(), "%.1f", thinkingSeconds)}s"
             } else {
                 "REASONING"
             }
@@ -1736,7 +1737,7 @@ private fun ChatModelControlDialog(
                                     .fillMaxWidth()
                                     .clickable(enabled = !active && !vm.busy) {
                                         onDismiss()
-                                        runCatching { vm.loadModelFromUri(Uri.parse(path)) }
+                                        runCatching { vm.loadModelFromUri(path.toUri()) }
                                     }
                                     .padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,

@@ -195,6 +195,10 @@ dependencies {
     // referenced anywhere in the app, so the direct artifact is unnecessary.
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.core:core-ktx:1.15.0")
+    // Vision preprocessing reads EXIF orientation through the support library:
+    // android.media.ExifInterface misreads rotated JPEGs on API 28 and is not
+    // the supported API surface. Apache-2.0, ~40 KiB, no native code.
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
     // Neural read-aloud (Kokoro) and dictation (Parakeet) through MediaPipe's
     // audio tasks, approved under AGENTS.md section 4. Models are imported by
     // the user as local .litertlm files; nothing is downloaded at runtime.

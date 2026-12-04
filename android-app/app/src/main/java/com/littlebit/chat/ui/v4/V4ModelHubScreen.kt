@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.core.net.toUri
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
@@ -152,7 +153,7 @@ fun V4ModelHubScreen(
     }
 
     fun openInChrome(url: String) {
-        val target = Uri.parse(url)
+        val target = url.toUri()
         if (target.scheme != "https" || target.host.isNullOrBlank()) return
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, target)) }
             .onFailure {
@@ -346,7 +347,7 @@ fun V4ModelHubScreen(
                     V4Divider()
                 }
                 items(vm.linkedModels, key = { "linked-${it.first}" }) { (uri, name) ->
-                    LinkedModelRow(vm, uri, name, enabled = !vm.busy, onLoad = { vm.loadModelFromUri(Uri.parse(uri)) })
+                    LinkedModelRow(vm, uri, name, enabled = !vm.busy, onLoad = { vm.loadModelFromUri(uri.toUri()) })
                     V4Divider()
                 }
                 if (vm.localProjectors.isNotEmpty()) {
@@ -605,7 +606,7 @@ fun V4ModelHubScreen(
             activePath = vm.activeModelPath,
             onPick = { path ->
                 switcherOpen = false
-                runCatching { vm.loadModelFromUri(Uri.parse(path)) }
+                runCatching { vm.loadModelFromUri(path.toUri()) }
             },
             onDismiss = { switcherOpen = false },
         )

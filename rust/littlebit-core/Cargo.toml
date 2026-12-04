@@ -1,0 +1,25 @@
+[package]
+name = "littlebit-core"
+version = "4.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "MIT"
+description = "Deterministic policy core for LittleBit Chat: hardware planning, memory budgets, GGUF validation, streaming, scheduling and benchmarks."
+publish = false
+
+[lib]
+name = "littlebit_core"
+crate-type = ["staticlib", "rlib"]
+
+# No third-party crates. Every dependency here would have to be audited for
+# RustSec advisories and shipped licence notices; the policy logic needs none.
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+[profile.dev]
+panic = "unwind"

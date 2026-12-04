@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.littlebit.chat.data.Assistant
@@ -141,7 +142,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         Thread(task, "LittleBit image")
     }.asCoroutineDispatcher()
     val diagnosticFile = File(app.filesDir, "inference-stage.txt")
-    private val engine: LlamaEngine = LlamaEngine(diagnosticFile.path)
+    private val engine: LlamaEngine = LlamaEngine(diagnosticFile.path).also { engine ->
+        // T41: measured once per process. Never read from disk or a marketing
+        // database, and never inside a hot path.
+        engine.deviceFacts = HardwareFacts.read(application, vulkanAvailable = false)
+    }
     val settings = SettingsStore(app)
     private val store = ChatStore(app, File(app.filesDir, "chats/chats.json"))
 
@@ -193,7 +198,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             ChatAction.SummarizeChat -> summarizeChat(force = true)
             ChatAction.UnloadModel -> unloadModel()
             ChatAction.ReloadLastModel -> reloadLastModel()
-            is ChatAction.QuickSwitchModel -> loadModelFromUri(android.net.Uri.parse(action.uri))
+            is ChatAction.QuickSwitchModel -> loadModelFromUri(action.uri.toUri())
             ChatAction.DismissUnloadBanner -> dismissUnloadBanner()
             is ChatAction.ImportSharedText -> acceptSharedText(action.text)
             is ChatAction.ImportChatJson -> importChat(action.text)
@@ -438,7 +443,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun cloudEndpointProblem(raw: String = settings.cloudEndpoint): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return "The base endpoint is empty."
-        val parsed = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return "The endpoint is not a URI."
+        val parsed = runCatching { trimmed.toUri() }.getOrNull() ?: return "The endpoint is not a URI."
         // The transport validator already allows cleartext only for loopback and
         // private LAN hosts, so a LAN Ollama endpoint accepted by Engine Settings
         // must not be rejected here.
@@ -1249,7 +1254,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun startReloadLastModel(): Boolean {
         val path = settings.lastModelPath ?: return false
-        if (path.startsWith("content://")) { loadModelFromUri(Uri.parse(path)); return true }
+        if (path.startsWith("content://")) { loadModelFromUri(path.toUri()); return true }
         val file = File(path)
         return if (file.isFile) {
             loadLocalModel(file)
@@ -1858,7 +1863,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         settings.setProjectorFor(source, null)
         copyFallbackAvailable = false
         runCatching { getApplication<Application>().contentResolver.releasePersistableUriPermission(
-            Uri.parse(source), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            source.toUri(), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
     }
 
     data class Approval(val uri: Uri, val name: String, val bytes: Long, val copy: Boolean,
@@ -3829,7 +3834,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val reopened = requireNotNull(
-            getApplication<Application>().contentResolver.openFileDescriptor(Uri.parse(source), "r"),
+            getApplication<Application>().contentResolver.openFileDescriptor(source.toUri(), "r"),
         )
         val loaded = try {
             load(ModelPath.fromDescriptor(reopened.fd))
@@ -4575,7 +4580,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val linkedModel = assistant.modelUri.trim()
         if (linkedModel.isNotEmpty() && linkedModel != activeModelPath && !busyForLlmLoad) {
             if (linkedModel.startsWith("content://")) {
-                loadModelFromUri(Uri.parse(linkedModel))
+                loadModelFromUri(linkedModel.toUri())
             } else {
                 val localFile = File(linkedModel)
                 if (localFile.isFile) loadLocalModel(localFile)

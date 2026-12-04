@@ -2,6 +2,7 @@ package com.littlebit.chat.engine
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import java.io.File
 
 /**
  * Kotlin wrapper around the native LittleBit engine (libllama_jni.so).
@@ -30,6 +31,19 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
     }
 
     @Volatile private var handle: Long = 0
+
+    /**
+     * Hardware facts for the adaptive plan (T41). Set once by the ViewModel.
+     * [DeviceFacts.UNKNOWN] keeps every requested setting untouched, so an
+     * unreadable device behaves exactly as before the planner existed.
+     */
+    @Volatile
+    var deviceFacts: DeviceFacts = DeviceFacts.UNKNOWN
+
+    /** The plan the last [loadModel] actually used; diagnostics only. */
+    @Volatile
+    var lastPlan: InferencePlan? = null
+        private set
 
     /** VIS-10: published only by [loadProjector]/[unloadProjector]/[unload]. */
     @Volatile private var projectorVision = false
@@ -103,7 +117,28 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
     ): ModelInfo {
         requireReady()
         check(handle == 0L) { "A model is already loaded. Unload it first." }
-        val h = LlamaJni.nativeLoadModel(path, contextSize, threads, batch, nGpuLayers, flash, onProgress?.let { ProgressCallback(it) })
+        // One canonical planner decides the effective settings (T41). It never
+        // overrides anything without measured device facts, and the Rust core
+        // and the Kotlin fallback return the same values.
+        val plan = InferencePlanner.plan(
+            facts = deviceFacts,
+            requestedThreads = threads,
+            requestedBatch = batch,
+            requestedGpuLayers = nGpuLayers,
+            flashAttention = flash,
+            kvQ8 = false,
+            modelMib = runCatching { File(path).length() / (1024L * 1024L) }.getOrDefault(0L),
+        )
+        lastPlan = plan
+        val h = LlamaJni.nativeLoadModel(
+            path,
+            contextSize,
+            plan.threads,
+            plan.batch,
+            plan.gpuLayers,
+            plan.flashAttention,
+            onProgress?.let { ProgressCallback(it) },
+        )
         check(h != 0L) { "nativeLoadModel returned 0" }
         handle = h
         _loaded.value = true

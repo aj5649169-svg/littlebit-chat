@@ -10,6 +10,8 @@
 -keepnames class com.littlebit.chat.data.ChatSession
 
 -keep class com.littlebit.chat.studio.SdNative { *; }
+-keep class com.littlebit.chat.engine.RustCore { *; }
+-keepclasseswithmembers,includedescriptorclasses class com.littlebit.chat.engine.RustCore { native <methods>; }
 
 # JNI entry points are resolved by the exact `Java_<package>_<Class>_<method>`
 # symbol, so R8 must not rename or remove the declaring class or any native
@@ -35,6 +37,10 @@
 -keep class com.google.mediapipe.tasks.audio.texttospeech.WordTimestamp { public <init>(...); }
 
 # Both speech tasks build MediaPipe option messages before entering JNI.
-# Protobuf Lite looks up schema fields by their original names, including
-# fields unused by the app (for example ExternalFile.fileContent_).
--keep class com.google.mediapipe.** extends com.google.protobuf.GeneratedMessageLite { *; }
+# Protobuf Lite generated messages expose their fields to the generated
+# serializers, so their members must survive shrinking. The rule is scoped to
+# the two packages the app actually instantiates (task options and the proto
+# messages they embed) and keeps members only, instead of every class under
+# com.google.mediapipe.** plus its class name.
+-keepclassmembers class com.google.mediapipe.tasks.audio.** extends com.google.protobuf.GeneratedMessageLite { *; }
+-keepclassmembers class com.google.mediapipe.proto.** extends com.google.protobuf.GeneratedMessageLite { *; }

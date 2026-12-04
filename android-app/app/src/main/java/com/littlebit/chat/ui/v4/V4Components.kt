@@ -77,6 +77,7 @@ import androidx.compose.ui.window.Popup
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
 import com.littlebit.chat.ui.v4.motion.V4Ease
 import com.littlebit.chat.ui.v4.motion.rememberV4Haptics
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -371,13 +372,16 @@ fun V4IconButton(
     var focused by remember { mutableStateOf(false) }
     var tooltipVisible by remember { mutableStateOf(false) }
     LaunchedEffect(interaction) {
+        // Bind the effect's scope explicitly: `launch` inside the collect lambda
+        // would otherwise resolve to an implicit receiver.
+        val scope = this
         var hold: Job? = null
         interaction.interactions.collect { event ->
             when (event) {
                 is PressInteraction.Press -> {
                     hold?.cancel()
-                    hold = launch {
-                        delay(550)
+                    hold = scope.launch {
+                        delay(550.milliseconds)
                         tooltipVisible = true
                     }
                 }

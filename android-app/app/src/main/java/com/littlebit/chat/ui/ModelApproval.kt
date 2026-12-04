@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.core.net.toUri
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -56,7 +57,7 @@ fun HeaderSummary(vm: ChatViewModel, source: String) {
         header = catchingCancellation {
             withContext(Dispatchers.IO) {
                 if (source.startsWith("content://")) {
-                    context.contentResolver.openFileDescriptor(Uri.parse(source), "r")?.use { pfd ->
+                    context.contentResolver.openFileDescriptor(source.toUri(), "r")?.use { pfd ->
                         FileInputStream(pfd.fileDescriptor).use { fis -> GgufHeader.read(fis.channel) }
                     }
                 } else {

@@ -243,7 +243,7 @@ fun V4App(vm: ChatViewModel, freshLaunch: Boolean = true) {
         }
     }
     LaunchedEffect(settings.activeLorebookId) {
-        if (!settings.activeLorebookId.isNullOrBlank() && !loreSeen) {
+        if (settings.activeLorebookId.isNotBlank() && !loreSeen) {
             loreSeen = true
             cinematicEvent = V4CineEvent.LORE_LOCK
         }

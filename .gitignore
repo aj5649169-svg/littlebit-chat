@@ -9,3 +9,6 @@ local.properties
 
 # CI-built APKs extracted for hand-off (never committed)
 /artifacts/
+
+# Rust build output (checkpointed artifacts are rebuilt in CI)
+/rust/*/target/

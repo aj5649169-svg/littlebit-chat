@@ -36,7 +36,6 @@ class AudioFocusGate(context: Context) {
 
     fun request(onEvent: (Event) -> Unit): Boolean {
         val manager = audio ?: return false
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
         val existing = request
         if (existing != null && hasFocus) return true
         val built = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)

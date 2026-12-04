@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
 import androidx.compose.animation.core.LinearEasing
+import androidx.core.net.toUri
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -437,7 +438,7 @@ fun QuickModelSwitcherSheet(
                             enabled = !switching && !active,
                             onSwitch = {
                                 onDismiss()
-                                vm.loadModelFromUri(Uri.parse(uri))
+                                vm.loadModelFromUri(uri.toUri())
                             },
                         )
                     }

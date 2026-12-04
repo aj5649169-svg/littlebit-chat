@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.core.content.edit
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.littlebit.chat.ui.ChatViewModel
 import com.littlebit.chat.ui.theme.LittleBitTheme
@@ -112,7 +113,7 @@ class MainActivity : ComponentActivity() {
             if (!prefs.getBoolean("asked", false) &&
                 checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED
             ) {
-                prefs.edit().putBoolean("asked", true).apply()
+                prefs.edit { putBoolean("asked", true) }
                 requestPermissions(arrayOf(permission), 11)
             }
         }

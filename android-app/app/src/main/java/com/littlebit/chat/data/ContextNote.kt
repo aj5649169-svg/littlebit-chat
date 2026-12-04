@@ -1,6 +1,7 @@
 package com.littlebit.chat.data
 
 import android.content.Context
+import androidx.core.content.edit
 import java.util.Base64
 
 /** A small, user-authored context note. `chatId == null` means it applies to every chat. */
@@ -57,7 +58,7 @@ class NotesStore(context: Context) {
     fun load(): List<ContextNote> = NoteCodec.decode(prefs.getString(KEY, "").orEmpty())
 
     fun save(notes: List<ContextNote>) {
-        prefs.edit().putString(KEY, NoteCodec.encode(notes)).apply()
+        prefs.edit { putString(KEY, NoteCodec.encode(notes)) }
     }
 
     private companion object {

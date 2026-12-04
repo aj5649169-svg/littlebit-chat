@@ -1,0 +1,75 @@
+name: Rust policy core
+
+# Verifies the optional Rust policy core on its own: format, clippy, unit tests,
+# and an aarch64-linux-android static link, so a broken crate fails here instead
+# of in the APK build. The APK workflow only links the archive when it exists.
+
+on:
+  pull_request:
+    paths:
+      - 'rust/**'
+      - '.github/workflows/rust-core.yml'
+      - 'android-app/app/src/main/cpp/rust_bridge.cpp'
+  push:
+    branches: [main]
+    paths:
+      - 'rust/**'
+      - '.github/workflows/rust-core.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust/littlebit-core
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@b3b07ba8b418998c39fb20f9d8b27520de0a4799 # stable
+        with:
+          toolchain: "1.83.0"
+          targets: aarch64-linux-android
+          components: rustfmt, clippy
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --all-targets --release -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --release
+
+      - name: Build arm64 Android static library
+        run: cargo build --release --target aarch64-linux-android
+
+      - name: Verify the archive exports the C ABI
+        run: |
+          archive=target/aarch64-linux-android/release/liblittlebit_core.a
+          test -f "$archive"
+          # The shim links against these symbols; missing ones are a link error
+          # in the APK build, so check them here where the fix is obvious.
+          for symbol in lb_core_version lb_plan lb_memory_estimate lb_kv_bytes lb_window_plan lb_gguf_validate; do
+            if ! nm --defined-only "$archive" 2>/dev/null | grep -q " T $symbol$"; then
+              echo "::error::missing C ABI symbol in $archive: $symbol"
+              exit 1
+            fi
+          done
+
+      - name: Verify the JNI shim declares every bridge symbol
+        run: |
+          shim=../../android-app/app/src/main/cpp/rust_bridge.cpp
+          for symbol in nativeAbiVersion nativePlan nativeMemoryEstimate nativeGgufStatus nativeKvBytes nativeWindowPlan; do
+            if ! grep -q "Java_com_littlebit_chat_engine_RustCore_$symbol" "$shim"; then
+              echo "::error::rust_bridge.cpp is missing $symbol"
+              exit 1
+            fi
+          done

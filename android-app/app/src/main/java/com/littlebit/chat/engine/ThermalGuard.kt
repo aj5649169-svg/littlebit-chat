@@ -1,6 +1,5 @@
 package com.littlebit.chat.engine
 
-import android.annotation.TargetApi
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
@@ -22,17 +21,25 @@ object ThermalGuard {
     data class Signal(val thermalStatus: Int, val headroom: Float)
 
     /**
+     * PowerManager.THERMAL_STATUS_MODERATE / _SEVERE (API 29). Kept as local
+     * constants so this pure classifier references no API-29-gated symbol and
+     * can be unit-tested on the JVM; [read] still queries the real platform API
+     * behind an SDK check.
+     */
+    const val THERMAL_STATUS_MODERATE = 2
+    const val THERMAL_STATUS_SEVERE = 3
+
+    /**
      * Classifies a reading. `headroom` may be [Float.NaN] (older devices, or
      * `getThermalHeadroom` failing), in which case only the thermal status counts.
      */
-    @TargetApi(Build.VERSION_CODES.Q)
     fun classify(thermalStatus: Int, headroom: Float): Level {
         // 1.0 is the documented THERMAL_STATUS_SEVERE threshold, and 0.95 already
         // means moderate-or-worse on Google's ADPF guidance, so only 1.0 is severe.
-        val severe = thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE ||
+        val severe = thermalStatus >= THERMAL_STATUS_SEVERE ||
             (!headroom.isNaN() && headroom >= 1f)
         val warm = (!headroom.isNaN() && headroom >= WARM_HEADROOM) ||
-            thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE
+            thermalStatus >= THERMAL_STATUS_MODERATE
         return when {
             severe -> Level.SEVERE
             warm -> Level.WARM

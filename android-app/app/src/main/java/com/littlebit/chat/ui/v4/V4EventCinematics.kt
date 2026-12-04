@@ -61,7 +61,7 @@ import kotlin.math.sin
  * - **reduced-motion aware** — a 120 ms polarity cut when motion is reduced or
  *   the cinematic mode is shortened to zero.
  *
- * C01/C02 live in [V4Cinematics] because they own the theme commit; C03 lives in
+ * C01/C02 live in V4Cinematics.kt because they own the theme commit; C03 lives in
  * the launch assembly; C04 is the mark assembly used by the launch screen.
  */
 enum class V4CineEvent(

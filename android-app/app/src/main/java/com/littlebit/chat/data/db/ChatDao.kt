@@ -2,6 +2,7 @@ package com.littlebit.chat.data.db
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import androidx.core.database.sqlite.transaction
 import com.littlebit.chat.data.ChatBudget
 import com.littlebit.chat.data.ChatMessage
 
@@ -207,8 +208,7 @@ class ChatDao(private val helper: ChatDb) {
     ): ReplacementResult {
         val boundedStart = startOrdinal.coerceAtLeast(0)
 
-        db.beginTransaction()
-        try {
+        return db.transaction {
             val older = db.rawQuery(
                 "SELECT MIN(${ChatSql.Messages.ORDINAL}), COUNT(*) FROM ${ChatSql.Messages.TABLE} " +
                     "WHERE ${ChatSql.Messages.CHAT_ID} = ? AND ${ChatSql.Messages.ORDINAL} < ?",
@@ -278,10 +278,7 @@ class ChatDao(private val helper: ChatDb) {
                 }
                 written.add(ChatSql.toChatMessage(record))
             }
-            db.setTransactionSuccessful()
-            return ReplacementResult(plan, written)
-        } finally {
-            db.endTransaction()
+            ReplacementResult(plan, written)
         }
     }
 

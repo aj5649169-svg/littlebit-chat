@@ -131,9 +131,14 @@ object SpeechModelStore {
                 val expectedBytes = expectedBytes(target)
                 val expectedSha = expectedSha256(target)
                 val needed = (expectedBytes ?: MIN_BYTES) + FREE_SPACE_MARGIN
-                // 0 means the filesystem did not report free space; the copy will
-                // fail cleanly on a full disk, so that is not treated as "full".
-                val free = directory.usableSpace
+                // 0 means the volume did not report allocatable space; the copy
+                // will fail cleanly on a full disk, so that is not "full".
+                // getAllocatableBytes counts reclaimable cached data, which a raw
+                // statvfs free-block figure (File.usableSpace) ignores.
+                val free = runCatching {
+                    context.getSystemService(android.os.storage.StorageManager::class.java)
+                        ?.getAllocatableBytes(android.os.storage.StorageManager.UUID_DEFAULT) ?: 0L
+                }.getOrDefault(0L)
                 if (free > 0 && free < needed) {
                     throw IOException(
                         "Not enough free storage: ${needed / (1 shl 20)} MB is required to install this model.",

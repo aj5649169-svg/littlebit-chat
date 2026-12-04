@@ -12,6 +12,7 @@ import android.os.PowerManager
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -144,7 +145,7 @@ fun rememberDevicePressure(): DevicePressure {
     LaunchedEffect(pressure.value.memory) {
         if (!pressure.value.memory) return@LaunchedEffect
         while (isActive) {
-            delay(5_000)
+            delay(5_000.milliseconds)
             pressure.value = readDevicePressure(context)
         }
     }
@@ -272,7 +273,7 @@ fun Modifier.v4StaggerEnter(index: Int, staggerMs: Int = 30, travelDp: Float = 1
         } else {
             val delay = (index.coerceAtMost(6) * staggerMs).toLong()
             progress.snapTo(0f)
-            kotlinx.coroutines.delay(delay)
+            kotlinx.coroutines.delay(delay.milliseconds)
             progress.animateTo(1f, tween(policy.duration(220), easing = V4Ease.Arch))
         }
     }

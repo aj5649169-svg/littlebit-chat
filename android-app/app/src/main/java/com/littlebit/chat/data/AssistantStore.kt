@@ -1,6 +1,7 @@
 package com.littlebit.chat.data
 
 import android.content.Context
+import androidx.core.content.edit
 
 /** SharedPreferences persistence for assistants and the active selection. */
 class AssistantStore(context: Context) {
@@ -17,11 +18,11 @@ class AssistantStore(context: Context) {
     }
 
     fun save(assistants: List<Assistant>) {
-        prefs.edit().putString(KEY_LIST, AssistantCodec.encode(assistants)).apply()
+        prefs.edit { putString(KEY_LIST, AssistantCodec.encode(assistants)) }
     }
 
     fun setActive(id: String?) {
-        prefs.edit().putString(KEY_ACTIVE, id).apply()
+        prefs.edit { putString(KEY_ACTIVE, id) }
     }
 
     private companion object {

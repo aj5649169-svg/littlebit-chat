@@ -12,7 +12,7 @@ import java.io.File
 /**
  * Every Image Studio input that must outlive the composable.
  *
- * These values used to be `remember`ed inside [ImageStudio], so navigating back
+ * These values used to be `remember`ed inside the Image Studio screen, so navigating back
  * to Chat during an active run discarded the prompt (and the staged bundle, the
  * photo and the mask). Holding them on the ViewModel means the back gesture is
  * a pure navigation event: the render keeps running and returning to the screen

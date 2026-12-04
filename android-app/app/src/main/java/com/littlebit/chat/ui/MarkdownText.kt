@@ -1,6 +1,7 @@
 package com.littlebit.chat.ui
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.core.net.toUri
 import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.width
@@ -292,7 +293,7 @@ private fun linked(text: String, color: Color, background: Color): AnnotatedStri
         Regex("""https://[^\s<>]+""").findAll(formatted.text).forEach { match ->
             val url = match.value.trimEnd('.', ',', ')', ']')
             addLink(LinkAnnotation.Url(url, style) { runCatching {
-                val target = android.net.Uri.parse(url)
+                val target = url.toUri()
                 if (target.scheme == "https" && !target.host.isNullOrBlank()) uri.openUri(url)
             } },
                 match.range.first, match.range.first + url.length)

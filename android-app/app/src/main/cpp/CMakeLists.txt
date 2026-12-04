@@ -146,6 +146,28 @@ target_link_libraries(llama_jni PRIVATE
 
 target_compile_options(llama_jni PRIVATE -O3)
 
+# ---------------------------------------------------------------------------
+# Optional Rust policy core (Testing 4.0)
+#
+# rust_bridge.cpp is always compiled so Kotlin always has its JNI symbols; the
+# Rust static library is linked only when it has been built, e.g. by
+# `.github/workflows/rust-core.yml` or `cargo build --release --target
+# aarch64-linux-android` in rust/littlebit-core. Without it, every bridge call
+# reports "unavailable" and the Kotlin policy is used, so a checkout with no
+# Rust toolchain still builds and behaves exactly as before.
+# ---------------------------------------------------------------------------
+set(LITTLEBIT_RUST_CORE
+    "${REPO_ROOT}/rust/littlebit-core/target/aarch64-linux-android/release/liblittlebit_core.a")
+target_sources(llama_jni PRIVATE rust_bridge.cpp)
+target_include_directories(llama_jni PRIVATE "${REPO_ROOT}/rust/littlebit-core/include")
+if(EXISTS "${LITTLEBIT_RUST_CORE}")
+    message(STATUS "Linking Rust policy core: ${LITTLEBIT_RUST_CORE}")
+    target_compile_definitions(llama_jni PRIVATE LITTLEBIT_RUST_CORE=1)
+    target_link_libraries(llama_jni PRIVATE "${LITTLEBIT_RUST_CORE}" dl)
+else()
+    message(STATUS "Rust policy core not built: using the Kotlin fallback policy")
+endif()
+
 set_target_properties(llama_jni PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON)

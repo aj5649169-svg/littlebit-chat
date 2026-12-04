@@ -63,7 +63,9 @@ import com.littlebit.chat.ui.theme.V4Type
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import com.littlebit.chat.ui.v4.motion.LocalV4Motion
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import com.littlebit.chat.ui.v4.motion.V4Ease
 import com.littlebit.chat.ui.v4.motion.rememberV4Haptics
 import kotlinx.coroutines.CancellationException
@@ -185,13 +187,13 @@ fun V4LorebookScreen(vm: ChatViewModel, onBack: () -> Unit) {
             val layers = (listOf(flap) + cascadeFlaps).take(cascade.coerceIn(1, cascadeFlaps.size + 1))
             val folds = layers.mapIndexed { index, layer ->
                 launch {
-                    delay(index * 70L)
+                    delay((index * 70L).milliseconds)
                     layer.snapTo(0f)
                     layer.animateTo(1f, tween(motion.duration(200), easing = V4Ease.Arch))
                     layer.snapTo(0f)
                 }
             }
-            folds.forEach { it.join() }
+            folds.joinAll()
             pageIndex = clamped
             haptics.tick()
         }
@@ -875,7 +877,14 @@ private const val MAX_LOREBOOK_DOCUMENT_BYTES = 8 * 1024 * 1024
 
 /** Outcome of reading a picked document; no exception escapes to the caller. */
 private sealed interface LorebookDocument {
-    data class Loaded(val bytes: ByteArray, val name: String) : LorebookDocument
+    data class Loaded(val bytes: ByteArray, val name: String) : LorebookDocument {
+        // Array identity equality would make two identical imports compare as
+        // different; compare the payload instead.
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is Loaded && name == other.name && bytes.contentEquals(other.bytes))
+
+        override fun hashCode(): Int = 31 * bytes.contentHashCode() + name.hashCode()
+    }
     data object TooLarge : LorebookDocument
     data object Unreadable : LorebookDocument
 }

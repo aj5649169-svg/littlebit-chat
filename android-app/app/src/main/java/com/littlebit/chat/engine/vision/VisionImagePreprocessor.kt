@@ -3,7 +3,8 @@ package com.littlebit.chat.engine.vision
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.media.ExifInterface
+import androidx.core.graphics.scale
+import androidx.exifinterface.media.ExifInterface
 import java.io.File
 
 /**
@@ -171,7 +172,7 @@ object VisionImagePreprocessor {
         val result = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
         if (result !== bitmap) bitmap.recycle()
         if (result.width != targetWidth || result.height != targetHeight) {
-            val exact = Bitmap.createScaledBitmap(result, targetWidth, targetHeight, true)
+            val exact = result.scale(targetWidth, targetHeight, true)
             if (exact !== result) result.recycle()
             return exact
         }

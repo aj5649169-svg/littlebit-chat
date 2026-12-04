@@ -1,0 +1,7 @@
+[toolchain]
+# Pinned so CI and devices build identical code. Stable, not nightly: the core
+# uses no unstable feature, and MSRV is declared in Cargo.toml (1.74).
+channel = "1.83.0"
+components = ["rustfmt", "clippy"]
+targets = ["aarch64-linux-android"]
+profile = "minimal"

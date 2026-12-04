@@ -5,6 +5,7 @@ import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import com.littlebit.chat.engine.ChatTemplate
 import com.littlebit.chat.engine.SamplerConfig
 import kotlin.math.roundToInt
@@ -72,30 +73,30 @@ class SettingsStore(context: Context) {
         get() = samplerState.value
         set(value) {
             val safe = value.clamped()
-            prefs.edit()
-                .putSamplerDouble(KEY_TEMPERATURE, safe.temperature)
-                .putInt(KEY_TOP_K, safe.topK)
-                .putSamplerDouble(KEY_TOP_P_PERCENT, safe.topP)
-                .putSamplerDouble(KEY_MIN_P_PERCENT, safe.minP)
-                .putSamplerDouble(KEY_REPEAT_PENALTY, safe.repeatPenalty)
-                .putInt(KEY_PENALTY_LAST_N, safe.penaltyLastN)
-                .putSamplerDouble(KEY_FREQUENCY_PENALTY, safe.frequencyPenalty)
-                .putSamplerDouble(KEY_PRESENCE_PENALTY, safe.presencePenalty)
-                .putSamplerDouble(KEY_DRY_MULTIPLIER, safe.dryMultiplier)
-                .putSamplerDouble(KEY_DRY_BASE, safe.dryBase)
-                .putInt(KEY_DRY_ALLOWED_LENGTH, safe.dryAllowedLength)
-                .putInt(KEY_DRY_PENALTY_LAST_N, safe.dryPenaltyLastN)
-                .putSamplerDouble(KEY_XTC_PROBABILITY, safe.xtcProbability)
-                .putSamplerDouble(KEY_XTC_THRESHOLD, safe.xtcThreshold)
-                .putSamplerDouble(KEY_TOP_N_SIGMA, safe.topNSigma)
-                .putSamplerDouble(KEY_TYPICAL_P, safe.typicalP)
-                .putSamplerDouble(KEY_DYNATEMP_RANGE, safe.dynatempRange)
-                .putSamplerDouble(KEY_DYNATEMP_EXPONENT, safe.dynatempExponent)
-                .putBoolean(KEY_MIROSTAT_ENABLED, safe.mirostatEnabled)
-                .putSamplerDouble(KEY_MIROSTAT_TAU, safe.mirostatTau)
-                .putSamplerDouble(KEY_MIROSTAT_ETA, safe.mirostatEta)
-                .putLong(KEY_SAMPLER_SEED, safe.seed)
-                .apply()
+            prefs.edit {
+                putSamplerDouble(KEY_TEMPERATURE, safe.temperature)
+                putInt(KEY_TOP_K, safe.topK)
+                putSamplerDouble(KEY_TOP_P_PERCENT, safe.topP)
+                putSamplerDouble(KEY_MIN_P_PERCENT, safe.minP)
+                putSamplerDouble(KEY_REPEAT_PENALTY, safe.repeatPenalty)
+                putInt(KEY_PENALTY_LAST_N, safe.penaltyLastN)
+                putSamplerDouble(KEY_FREQUENCY_PENALTY, safe.frequencyPenalty)
+                putSamplerDouble(KEY_PRESENCE_PENALTY, safe.presencePenalty)
+                putSamplerDouble(KEY_DRY_MULTIPLIER, safe.dryMultiplier)
+                putSamplerDouble(KEY_DRY_BASE, safe.dryBase)
+                putInt(KEY_DRY_ALLOWED_LENGTH, safe.dryAllowedLength)
+                putInt(KEY_DRY_PENALTY_LAST_N, safe.dryPenaltyLastN)
+                putSamplerDouble(KEY_XTC_PROBABILITY, safe.xtcProbability)
+                putSamplerDouble(KEY_XTC_THRESHOLD, safe.xtcThreshold)
+                putSamplerDouble(KEY_TOP_N_SIGMA, safe.topNSigma)
+                putSamplerDouble(KEY_TYPICAL_P, safe.typicalP)
+                putSamplerDouble(KEY_DYNATEMP_RANGE, safe.dynatempRange)
+                putSamplerDouble(KEY_DYNATEMP_EXPONENT, safe.dynatempExponent)
+                putBoolean(KEY_MIROSTAT_ENABLED, safe.mirostatEnabled)
+                putSamplerDouble(KEY_MIROSTAT_TAU, safe.mirostatTau)
+                putSamplerDouble(KEY_MIROSTAT_ETA, safe.mirostatEta)
+                putLong(KEY_SAMPLER_SEED, safe.seed)
+            }
             samplerState.value = safe
         }
 
@@ -111,7 +112,7 @@ class SettingsStore(context: Context) {
         return object : ReadWriteProperty<Any?, T> {
             override fun getValue(thisRef: Any?, property: KProperty<*>) = state.value
             override fun setValue(thisRef: Any?, property: KProperty<*>, value: T) {
-                prefs.edit().also { write(it, key, value) }.apply()
+                prefs.edit { write(this, key, value) }
                 state.value = value
             }
         }
@@ -229,7 +230,7 @@ class SettingsStore(context: Context) {
     /** CPU threads 2–8. Default 4 = optimal for Big.LITTLE performance cores. */
     var threads: Int
         get() = prefs.getInt("threads", 4)
-        set(v) { prefs.edit().putInt("threads", v.coerceIn(2, 8)).apply() }
+        set(v) { prefs.edit { putInt("threads", v.coerceIn(2, 8)) } }
 
     /** True once the user picked a context size (a 6 GB phone keeps the 2K default). */
     val contextSizeChosen: Boolean get() = prefs.contains("context_size")
@@ -237,7 +238,7 @@ class SettingsStore(context: Context) {
     /** Context size 1024–8192. Applies on next model load. */
     var contextSize: Int
         get() = prefs.getInt("context_size", 2048)
-        set(v) { prefs.edit().putInt("context_size", v.coerceIn(1024, 16384)).apply() }
+        set(v) { prefs.edit { putInt("context_size", v.coerceIn(1024, 16384)) } }
 
     var temperature: Double
         get() = samplerConfig.temperature
@@ -253,7 +254,7 @@ class SettingsStore(context: Context) {
 
     var systemPrompt: String
         get() = resolveSystemPrompt(prefs.getString("system_prompt", null), prefs.getString("persona", null))
-        set(v) { prefs.edit().putString("system_prompt", v).apply() }
+        set(v) { prefs.edit { putString("system_prompt", v) } }
 
     /** Selected chat template id; MODEL_DEFAULT keeps the GGUF template. */
     var chatTemplate by label("chat_template", ChatTemplate.MODEL_DEFAULT.id)
@@ -267,13 +268,13 @@ class SettingsStore(context: Context) {
     /** Instant Reply (background speculative pre-warm). Default OFF. */
     var instantReply: Boolean
         get() = prefs.getBoolean("instant_reply", false)
-        set(v) { prefs.edit().putBoolean("instant_reply", v).apply() }
+        set(v) { prefs.edit { putBoolean("instant_reply", v) } }
 
     /** Fast mode appends /no_think (no reasoning chain). Default ON — thinking
      *  doubles wait time and throttles the phone. */
     var fastMode: Boolean
         get() = prefs.getBoolean("fast_mode", true)
-        set(v) { prefs.edit().putBoolean("fast_mode", v).apply() }
+        set(v) { prefs.edit { putBoolean("fast_mode", v) } }
 
     /**
      * mmproj vision projector imported for [modelPath], or null when the model
@@ -285,26 +286,24 @@ class SettingsStore(context: Context) {
 
     /** Replaces or clears the projector registered for [modelPath]. */
     fun setProjectorFor(modelPath: String, projectorPath: String?) {
-        val editor = prefs.edit()
         val key = PROJECTOR_KEY_PREFIX + modelPath
-        if (projectorPath == null) editor.remove(key) else editor.putString(key, projectorPath)
-        editor.apply()
+        prefs.edit { if (projectorPath == null) remove(key) else putString(key, projectorPath) }
     }
 
     /** Last successfully loaded local GGUF for one-tap reload. */
     var lastModelPath: String?
         get() = prefs.getString("last_model_path", null)
-        set(v) { prefs.edit().putString("last_model_path", v).apply() }
+        set(v) { prefs.edit { putString("last_model_path", v) } }
 
     /** Vulkan is enabled by default; persist explicit CPU selections. */
     var vulkanOffload: Boolean
         get() = prefs.getBoolean("vulkan_offload", true)
-        set(v) { prefs.edit().putBoolean("vulkan_offload", v).apply() }
+        set(v) { prefs.edit { putBoolean("vulkan_offload", v) } }
 
     /** Requested GPU layers. 99 asks llama.cpp to offload all eligible layers. */
     var vulkanGpuLayers: Int
         get() = prefs.getInt("vulkan_gpu_layers", 99).coerceIn(0, 99)
-        set(v) { prefs.edit().putInt("vulkan_gpu_layers", v.coerceIn(0, 99)).apply() }
+        set(v) { prefs.edit { putInt("vulkan_gpu_layers", v.coerceIn(0, 99)) } }
 
     private fun readSamplerConfig(): SamplerConfig {
         fun value(key: String, default: Double) = readSamplerDouble(key, default)
