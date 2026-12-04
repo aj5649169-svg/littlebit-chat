@@ -201,3 +201,30 @@ crate and the shim separately. Closing this needs one build step added to
 
 `StreamSegmenter` keeps the Kotlin scanner as its fallback instead of growing a second stateful parser; two
 implementations of the same tag machine would drift, and the fallback path is the one already shipping.
+
+## CHECKPOINT — compacted state (resume here)
+
+**Branch:** `feat/testing-4.0`. **Pushed:** `c71a8fd`. **Local, unpushed (9):** `af6394a` `ec87bd5`
+`29bab09` `d4f9544` `14a0d85` `b018a83` `3437e43` `bab05c7` `68a3f3e`. **PR #39** = draft, must not be merged.
+`main` untouched; no force-push; no history rewrite.
+
+**CI (c71a8fd):** Qodana **success**, Static analysis (Detekt+Android Lint) **success**, Rust policy core
+**success**; CodeQL and Build APK were still running when the checkpoint was written.
+
+**Wired and compiling in CI:** T41 device plan, T42 stream splitter (+ handle released on the early-return path),
+T43 window allocation, T44 GGUF pre-flight (window-ended codes are inconclusive), T46 tool budget, T47 vision
+budget, T48 benchmark score. APK workflow now builds and links the Rust core and fails if it did not.
+
+**Open work, in priority order:**
+1. T45 — the Rust `Arbiter` is not the owner; `EngineCoordinator` still holds its own lease/use state. Target:
+   exactly one authority at runtime, chosen once (Rust when the core is present, Kotlin otherwise), never both.
+2. `InferencePlan.useMmap` / `kvQ8` / `prefillThreads` / `microBatch` are computed but `nativeLoadModel`
+   accepts only threads/batch/GPU/flash. Wire them through JNI with 0/false meaning "native default".
+3. Prove the APK links Rust (workflow step exists; needs a green APK run — APK workflows must not be polled).
+4. T40 baseline (needs release APK artifact) and T49 execution (needs a JDK) — environment-blocked, disclosed.
+5. CodeQL alerts: the last run could not build, so alerts are stale; re-read after a green CodeQL run.
+
+**Verified evidence:** Rust 54 tests + clippy `-D warnings` + arm64 archive exporting 9 `lb_*` symbols;
+`rust_bridge.cpp` compiles `-Wall -Wextra` in both `LITTLEBIT_RUST_CORE` configurations; `llama_jni.cpp`
+rewrites `<|channel>`→` thinking` before Kotlin, so the splitter's tag set is complete; `REPO_ROOT` resolves
+correctly; `ChatDb.transaction` keeps commit/rollback semantics.
