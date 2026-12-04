@@ -126,3 +126,33 @@ Design points worth review:
 Verified in this session: `cargo fmt`, `cargo clippy --all-targets --release -- -D warnings`, `cargo test --release`, and the arm64 static-library symbol list now includes `lb_stream_new`, `lb_stream_feed` and `lb_stream_free`; `rust_bridge.cpp` compiles with `-Wall -Wextra -fsyntax-only` both with and without `-DLITTLEBIT_RUST_CORE`.
 
 Not verified: no Kotlin has been compiled — there is no JDK here. The Kotlin batch is delegated to CI.
+
+## Audit pass (CI on c71a8fd running) — defects found and fixed
+
+Files read line-by-line this pass: `rust_bridge.cpp` (full), `RustCore.kt` (full), `StreamSegmenter.kt` (full),
+`PromptBudget.kt` (allocation region), `GgufHeader.kt` (header + fit), `HardwareFacts.kt` (full),
+`InferencePlanner.kt` (full), `LlamaEngine.kt` 110-175, `LlamaJni.kt` 41-70, `ThermalGuard.kt` 21-58,
+`EngineCoordinator.kt` 80-115, `PromptAssembler.kt` 1-120, `ModelApproval.kt` 1-95, `TokenCoalescer.kt` (full),
+`ChatViewModel.kt` 140-158 / 3646-3790 / 3900-3990 / 4005-4170 / 5370-5410.
+
+1. **Persisted thinking duration was always empty on the native path.** With `StreamSegmenter` owning the
+   reasoning clock, `ReasoningTracker` was never fed, so `finalizeAt` returned nothing and
+   `lastThinkingSeconds` was written as null even though the UI showed a timer. Fixed by finalising from the
+   segmenter's own clock (`segmentReasoningSeconds`, and the open-block elapsed time).
+2. **Native copy buffers could be shorter than a released segment.** `TagSplitter` holds back a fragment that
+   could still become a tag and releases it on a later delta, so a segment can exceed the current input. The
+   buffers are now `input + 256`, and a segment longer than its buffer is refused rather than read past.
+3. **Two allocations and a JNI round trip per decoded token.** Only a `<` or `>` can change reasoning state,
+   so a piece without either now returns before the call. Both halves of a split tag still contain one of them.
+4. **Minor:** the Q8 KV fallback used 2.25 bytes/element against the core's 2.125; aligned.
+5. **Hoisted a native call off the main thread:** `PromptBudget.allocation` was invoked inside `ui { }`; it now
+   runs on the calling thread and only the resulting number is posted.
+
+### Known limitations recorded, not concealed
+
+* `InferencePlan.useMmap` / `kvQ8` / `prefillThreads` / `microBatch` are computed by the planner but the
+  `nativeLoadModel` JNI ABI accepts only threads, batch, GPU layers and flash attention. Applying them needs a
+  native signature change and llama.cpp parameter wiring that cannot be device-verified here, so they are
+  reported in `plan.describe()` and left unapplied rather than silently half-wired.
+* `PromptBudget.promptBudget()` (unchanged, `min(256, capacity/4)`) and `allocation().output` (floored at 128)
+  differ below a 256-token window; the notice reports the planner's number.
