@@ -166,7 +166,11 @@ class EngineCoordinator internal constructor(private val backend: Backend) {
         }
 
         override fun snapshot(): Snapshot {
-            val values = RustCore.ownerState(handle) ?: return Snapshot(null, null, 0, null, readable = false)
+            // The bridge answers four values; a shorter array means this build and
+            // the packaged native code disagree about the contract, which is
+            // unreadable state, not "free".
+            val values = RustCore.ownerState(handle)?.takeIf { it.size >= 4 }
+                ?: return Snapshot(null, null, 0, null, readable = false)
             val hasHolder = values[0] != 0
             return Snapshot(
                 holder = if (hasHolder) engineOf(values[1]) else null,
