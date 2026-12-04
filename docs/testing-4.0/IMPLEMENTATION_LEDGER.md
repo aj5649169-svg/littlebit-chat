@@ -267,3 +267,28 @@ Behaviour preserved by construction:
 * Q8 KV now also honours the planner's low-RAM request, but still never on Mali or Gemma 4.
 * mmap stays MMAP for every existing caller and is only disabled when the planner sets it for a
   low-RAM/model-larger-than-RAM load.
+
+## Checkpoint — independent audit remediation (post-`6cf2f78`)
+
+### CI state
+`6cf2f78` — all five workflows **completed success** (Build Android APK, Rust policy core, CodeQL Advanced,
+Qodana, Static analysis). The APK job ran with `LITTLEBIT_RUST_CORE=1`, so the core compiled and linked into
+the packaged library and the 11-argument `nativeLoadModel` compiled.
+
+### Defects from the independent audit, and what was done
+
+| Audit finding | Root cause | Fix | Verification |
+| --- | --- | --- | --- |
+| `RustCore.kt` Boolean wrappers | `ownerCall(...) != 0` treated the bridge's `-1` "unreachable" as success, so a caller whose lease was never granted believed it could release | `ownerFlag(code) = code == 1`; all four wrappers use it | `EngineCoordinatorTest.only an exact success code counts as success` (-1/0/1/2) |
+| `EngineCoordinator.kt` unreadable state read as idle | `snapshot()` synthesised \"no holder\" for a failed read, and `isBusyFor` returned false for a null holder | `Snapshot.readable`; `isBusyFor` and `inUse` fail closed (unknown = busy) | `unreadable authority is busy rather than idle`, `a failing acquire never hands out an engine` |
+| `StreamSegmenter.kt` skipped pieces without angle brackets | The native splitter holds back a trailing fragment, so its state is the exact concatenation of everything fed. Dropping the middle piece of `<`/`thi`/`nk>` made `<nk>` compare as literal text and the reasoning channel was lost | Every piece is fed; comment records why the optimisation cannot exist | Rust `a_tag_split_across_three_pieces_is_still_found`, `a_skipped_middle_piece_loses_the_tag`, `every_piece_size_finds_the_tag` (sweep 1..len), `malformed_and_unfinished_tags_stay_text`; **64 Rust tests pass** |
+| Rust not proven inside the APK | Symbol assertions only inspected the archive | APK workflow asserts `lb_plan`, `lb_owner_new`, `lb_owner_release`, `lb_owner_state`, `lb_stream_new`, `lb_gguf_validate` are **defined in `lib/arm64-v8a/libllama_jni.so` of both editions** | Needs the next APK run (queued) |
+| Extra defect found while auditing cancellation/reset/stale leases | `RELEASE_DEFERRED` recorded a refused hand-back and never retried it, so one late native call held the LLM lease for the rest of the process | `deferredLeases` map, `retryDeferredReleases()` before each claim; still never forces a release while a use is open | Source-level; Kotlin tests run in the APK workflow |
+
+### Remaining, in priority order
+1. T40 baseline: needs the `app-release-apk` artifact for static sizes and hardware for tokens/s. Method in `BASELINE.md`.
+2. T41 automatic tuning/persistent profiles beyond the planner's in-process policy.
+3. T43 local retrieval/semantic search (not implemented; lexical fallback only).
+4. T47 real multimodal optimisation beyond budgeting, and stage metrics.
+5. T48 sustained profiling-driven selection beyond scoring.
+6. Physical-device verification (Realme P3 Ultra / Mali) — `NOT RUN`, no device access.
