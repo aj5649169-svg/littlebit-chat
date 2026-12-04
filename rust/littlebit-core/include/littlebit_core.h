@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define LB_ABI_VERSION 0x00040100u
+#define LB_ABI_VERSION 0x00040200u
 
 #define LB_ERR_NULL_POINTER (-1)
 #define LB_ERR_TRUNCATED (-2)
@@ -23,6 +23,11 @@ extern "C" {
 #define LB_ERR_VERSION (-4)
 #define LB_ERR_COUNTS (-5)
 #define LB_ERR_METADATA (-6)
+#define LB_ERR_INCOMPLETE (-7)
+#define LB_ERR_DUPLICATE (-8)
+#define LB_ERR_TENSOR (-9)
+#define LB_ERR_ALIGNMENT (-10)
+#define LB_ERR_OVERFLOW (-11)
 
 #define LB_FLAG_FLASH_ATTENTION (1u << 0)
 #define LB_FLAG_MMAP (1u << 1)
@@ -60,6 +65,24 @@ typedef struct LbGguf {
     uint64_t kv_count;
     int32_t status;
 } LbGguf;
+
+typedef struct LbGgufReport {
+    int32_t status;
+    uint32_t flags;
+    uint32_t compat;
+    uint32_t version;
+    uint64_t tensor_count;
+    uint64_t kv_count;
+    uint64_t tensor_bytes;
+    uint32_t alignment;
+    uint32_t block_count;
+    uint32_t context_length;
+    uint32_t head_count;
+    uint32_t head_count_kv;
+    uint32_t embedding_length;
+    int32_t file_type;
+    uint32_t tensor_type_count;
+} LbGgufReport;
 
 typedef struct LbStream LbStream;
 
@@ -119,6 +142,9 @@ int32_t lb_window_plan(uint32_t window, uint32_t prompt, uint32_t notes,
                        uint32_t reserve, uint32_t history, LbWindow *out);
 
 int32_t lb_gguf_validate(const uint8_t *bytes, size_t len, LbGguf *out);
+
+int32_t lb_gguf_inspect(const uint8_t *bytes, size_t len, uint64_t file_size,
+                        uint32_t projector, LbGgufReport *out);
 
 #ifdef __cplusplus
 }

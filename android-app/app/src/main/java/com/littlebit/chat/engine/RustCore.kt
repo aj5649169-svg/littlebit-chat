@@ -1,6 +1,28 @@
 package com.littlebit.chat.engine
 
 /**
+ * T44 structural + compatibility report, mirrored from `LbGgufReport` in
+ * `ffi.rs`. `fileType` is `-1` when the header does not declare one.
+ */
+internal data class GgufReport(
+    val status: Int,
+    val flags: Int,
+    val compat: Int,
+    val version: Int,
+    val tensorCount: Long,
+    val kvCount: Long,
+    val tensorBytes: Long,
+    val alignment: Int,
+    val blockCount: Int,
+    val contextLength: Int,
+    val headCount: Int,
+    val headCountKv: Int,
+    val embeddingLength: Int,
+    val fileType: Int,
+    val tensorTypeCount: Int,
+)
+
+/**
  * Thin, null-safe bridge to the optional Rust policy core.
  *
  * The native library is the same `libllama_jni.so` the text engine already
@@ -15,7 +37,7 @@ package com.littlebit.chat.engine
 internal object RustCore {
 
     /** ABI this Kotlin build understands; must match `ffi::ABI_VERSION`. */
-    const val ABI_VERSION = 0x0004_0100
+    const val ABI_VERSION = 0x0004_0200
 
     /**
      * True only when the library loaded and reports the exact ABI this build was
@@ -31,7 +53,7 @@ internal object RustCore {
 
     /** Human-readable state for diagnostics; never includes a path. */
     val status: String by lazy {
-        if (isAvailable) "rust-core 4.1.0" else "rust-core unavailable (kotlin policy)"
+        if (isAvailable) "rust-core 4.2.0" else "rust-core unavailable (kotlin policy)"
     }
 
     /**
@@ -88,6 +110,37 @@ internal object RustCore {
     fun ggufStatus(headerBytes: ByteArray): Int {
         if (!isAvailable) return 0
         return runCatching { nativeGgufStatus(headerBytes) }.getOrDefault(0)
+    }
+
+    /**
+     * T44: full structural and compatibility report for a header window.
+     *
+     * [fileSize] is the real file length, so a prefix that ends before the
+     * metadata does is reported as `-7` (incomplete, inconclusive) rather than
+     * `-2` (the file itself is truncated). Returns null when the core is absent.
+     */
+    fun ggufInspect(headerBytes: ByteArray, fileSize: Long, projector: Boolean): GgufReport? {
+        if (!isAvailable) return null
+        val raw = runCatching { nativeGgufInspect(headerBytes, fileSize, projector) }
+            .getOrNull() ?: return null
+        if (raw.size < 15) return null
+        return GgufReport(
+            status = raw[0].toInt(),
+            flags = raw[1].toInt(),
+            compat = raw[2].toInt(),
+            version = raw[3].toInt(),
+            tensorCount = raw[4],
+            kvCount = raw[5],
+            tensorBytes = raw[6],
+            alignment = raw[7].toInt(),
+            blockCount = raw[8].toInt(),
+            contextLength = raw[9].toInt(),
+            headCount = raw[10].toInt(),
+            headCountKv = raw[11].toInt(),
+            embeddingLength = raw[12].toInt(),
+            fileType = raw[13].toInt(),
+            tensorTypeCount = raw[14].toInt(),
+        )
     }
 
     fun kvBytes(layers: Int, kvHeads: Int, headDim: Int, context: Int, q8: Boolean): Long {
@@ -288,6 +341,12 @@ internal object RustCore {
     ): LongArray?
 
     private external fun nativeGgufStatus(bytes: ByteArray): Int
+
+    private external fun nativeGgufInspect(
+        bytes: ByteArray,
+        fileSize: Long,
+        projector: Boolean,
+    ): LongArray?
 
     private external fun nativeKvBytes(
         layers: Int,

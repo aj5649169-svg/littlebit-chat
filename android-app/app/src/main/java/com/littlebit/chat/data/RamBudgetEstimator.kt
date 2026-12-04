@@ -265,4 +265,95 @@ object RamBudgetEstimator {
         }
         return candidate
     }
+
+    // ------------------------------------------------------------- T45 roles
+
+    /** Every native role that can allocate beside the chat model. */
+    enum class Role { TEXT, PREWARM, BENCHMARK, VISION, IMAGE, TTS, ASR }
+
+    /** Fixed native overhead per role, on top of the model or bundle file. */
+    fun roleOverheadBytes(role: Role): Long = when (role) {
+        Role.IMAGE -> 512L * 1024 * 1024
+        Role.TTS -> 384L * 1024 * 1024
+        Role.ASR -> 320L * 1024 * 1024
+        else -> 0L
+    }
+
+    data class Admission(
+        val allowed: Boolean,
+        val reason: String?,
+        val neededBytes: Long,
+        val headroomBytes: Long,
+    )
+
+    /** Idle work (pre-warm/benchmark) needs a small free-RAM floor. */
+    const val IDLE_HEADROOM_FRACTION = 0.06
+
+    /** A single allocation may not push the process past this share of RAM. */
+    const val ROLE_CEILING_FRACTION = 0.92
+
+    /**
+     * T45: whether [role] may allocate [extraBytes] right now.
+     *
+     * Unknown RAM is never treated as critical (same rule as [loadGate]). A
+     * role that reuses the loaded context ([Role.PREWARM], [Role.BENCHMARK])
+     * passes `extraBytes = 0` and is only refused when Android reports low
+     * memory or the free-RAM floor is gone. A role that maps a new model passes
+     * its file size and is refused when it cannot fit in the reclaimable
+     * headroom. [currentlyLoadedBytes] is credited when the caller has already
+     * unloaded, or is about to unload, the chat model.
+     */
+    fun admit(
+        role: Role,
+        extraBytes: Long,
+        totalRamBytes: Long,
+        availRamBytes: Long,
+        lowMemory: Boolean,
+        residentBytes: Long = 0L,
+        currentlyLoadedBytes: Long = 0L,
+    ): Admission {
+        val total = totalRamBytes.coerceAtLeast(0L)
+        val avail = availRamBytes.coerceAtLeast(0L)
+        val needed = extraBytes.coerceAtLeast(0L) + roleOverheadBytes(role)
+        if (total <= 0L) return Admission(true, null, needed, avail)
+        if (lowMemory) {
+            return Admission(
+                false,
+                "Android is low on memory. Close other apps, then try again.",
+                needed,
+                avail,
+            )
+        }
+        if (needed == 0L) {
+            val floor = (total * IDLE_HEADROOM_FRACTION).toLong()
+            val free = avail + currentlyLoadedBytes.coerceAtLeast(0L)
+            return if (free < floor) {
+                Admission(false, "Not enough free RAM for background work right now.", needed, free)
+            } else {
+                Admission(true, null, needed, free)
+            }
+        }
+        val reclaimable = avail + currentlyLoadedBytes.coerceAtLeast(0L)
+        // The outgoing model is already inside `residentBytes`; credit it once,
+        // not twice, when projecting the post-allocation footprint.
+        val projected = (residentBytes.coerceAtLeast(0L) - currentlyLoadedBytes.coerceAtLeast(0L))
+            .coerceAtLeast(0L) + needed
+        return when {
+            needed > reclaimable -> Admission(
+                false,
+                "This needs about ${gb(needed)} but only ${gb(reclaimable)} is available. " +
+                    "Close other apps or pick a smaller model.",
+                needed,
+                reclaimable,
+            )
+            projected > (total * ROLE_CEILING_FRACTION).toLong() -> Admission(
+                false,
+                "This would push the app past ${(ROLE_CEILING_FRACTION * 100).toInt()}% of the " +
+                    "device's RAM. Close other apps or pick a smaller model.",
+                needed,
+                reclaimable,
+            )
+            else -> Admission(true, null, needed, reclaimable)
+        }
+    }
 }

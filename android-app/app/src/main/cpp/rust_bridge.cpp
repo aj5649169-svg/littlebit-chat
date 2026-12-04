@@ -140,6 +140,49 @@ Java_com_littlebit_chat_engine_RustCore_nativeGgufStatus(
 #endif
 }
 
+// T44: full structural + compatibility report. Returns 15 longs, or null when
+// the core is absent so Kotlin never rejects a model on a check that did not
+// run. Layout is documented in RustCore.kt.
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_littlebit_chat_engine_RustCore_nativeGgufInspect(
+    JNIEnv * env, jobject, jbyteArray bytes, jlong fileSize, jboolean projector) {
+    if (bytes == nullptr) return nullptr;
+    const jsize length = env->GetArrayLength(bytes);
+    if (length <= 0) return nullptr;
+#if LB_HAS_CORE
+    jboolean copied = JNI_FALSE;
+    jbyte * raw = env->GetByteArrayElements(bytes, &copied);
+    if (raw == nullptr) return nullptr;
+    LbGgufReport report{};
+    const int32_t rc = lb_gguf_inspect(
+        reinterpret_cast<const uint8_t *>(raw), static_cast<size_t>(length),
+        static_cast<uint64_t>(fileSize < 0 ? 0 : fileSize),
+        projector == JNI_TRUE ? 1u : 0u, &report);
+    env->ReleaseByteArrayElements(bytes, raw, JNI_ABORT);
+    const jlong values[15] = {
+        static_cast<jlong>(rc),
+        static_cast<jlong>(report.flags),
+        static_cast<jlong>(report.compat),
+        static_cast<jlong>(report.version),
+        static_cast<jlong>(report.tensor_count),
+        static_cast<jlong>(report.kv_count),
+        static_cast<jlong>(report.tensor_bytes),
+        static_cast<jlong>(report.alignment),
+        static_cast<jlong>(report.block_count),
+        static_cast<jlong>(report.context_length),
+        static_cast<jlong>(report.head_count),
+        static_cast<jlong>(report.head_count_kv),
+        static_cast<jlong>(report.embedding_length),
+        static_cast<jlong>(report.file_type),
+        static_cast<jlong>(report.tensor_type_count),
+    };
+    return to_long_array(env, values, 15);
+#else
+    (void)env; (void)fileSize; (void)projector;
+    return nullptr;
+#endif
+}
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_littlebit_chat_engine_RustCore_nativeKvBytes(
     JNIEnv *, jobject, jint layers, jint kvHeads, jint headDim, jint context, jboolean q8) {

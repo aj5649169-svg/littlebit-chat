@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.littlebit.chat.data.RamBudgetEstimator
 import com.littlebit.chat.engine.speech.AudioFocusGate
 import com.littlebit.chat.engine.speech.MediaPipeTtsBackend
 import com.littlebit.chat.engine.speech.SpeechModelStore
@@ -236,6 +237,18 @@ class OfflineTtsController(context: Context) {
         // native synthesis keeps the task busy.
         if (neuralJob != null) neuralBackend?.stop()
         neuralJob?.cancel()
+        // T45: Kokoro maps a multi-hundred-megabyte bundle beside the chat
+        // model. Refuse the neural path under memory pressure and use the
+        // device voice instead of risking a kill mid-reply.
+        val bundle = SpeechModelStore.ttsFile(appContext)
+        val memory = MemoryPressure.admit(appContext, RamBudgetEstimator.Role.TTS, bundle.length())
+        if (!memory.allowed) {
+            neuralActive = false
+            _preparing.value = false
+            _message.value = "Read-aloud needs more memory: ${memory.reason}"
+            startPlatform(current)
+            return
+        }
         neuralJob = scope.launch {
             val backend = neuralBackend
                 ?: MediaPipeTtsBackend(appContext).also { neuralBackend = it }

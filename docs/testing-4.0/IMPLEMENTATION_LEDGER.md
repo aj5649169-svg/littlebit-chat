@@ -331,8 +331,9 @@ Deferred recovery: `claimEngine` (~2532), `releaseEngine` (~2562) and the image 
 
 ### T43 / T45 / T41 / T42 / T44 / T46
 - T43 prompt enforcement: `PromptBudget.allocation` calls `RustCore.windowPlan` with Kotlin fallback; enforced by the prompt loop (`ChatViewModel.kt` ~3728–3832); 3 `allocation` tests in `PromptBudgetTest.kt` (~57–73), **not run locally**. KV disk persistence stays manual-only (`DEFAULT_DISK_PERSISTENCE=false`); `tryWarmKvCache` (~5130) unchanged, fails closed. **Semantic search: NOT DONE** (no embedding model in repository).
-- T45: Rust `scheduler::Ownership` is the authority; prewarm/benchmark memory arbitration beyond ownership: **NOT DONE** (not wired).
-- T41, T42, T44, T46: no further code change identified in this batch; status per `TASKS.md`.
+- T45: Rust `scheduler::Ownership` remains the authority. Prewarm/benchmark/vision/image/TTS/ASR
+  role budgeting was completed in the T44/T45 batch below (`RamBudgetEstimator.admit`).
+- T41, T42, T44, T46: see the T44/T45 batch below and `TASKS.md`.
 
 ### Blocked / NOT RUN
 - T40 release APK breakdown and release performance: need the `full-build` label on draft PR #39. Not applied; not triggered.
@@ -384,3 +385,67 @@ CI success here means the Rust and static-analysis workflows compiled and passed
 ### Pre-push Local Verification & Open Blockers
 - **Local checks run:** `scripts/verify-jni-exports.py` (`42 declared externals have exports`), `git diff --check` (0 errors), protected path audit, offline manifest audit, Python verification of T41/T42/T43 fixture vectors.
 - **Environment limits:** Host has Python & Git only (no `cargo`, `rustc`, JDK, Gradle, or physical Android device). Full Rust fmt/Clippy/tests, Kotlin Detekt/lint/unit tests, and APK Rust linkage execute cleanly via GitHub Actions CI upon push to `feat/testing-4.0`; physical-device metrics remain `NOT RUN`.
+
+## Consolidated Batch — T44 + T45 (`feat/testing-4.0` from `357b9f5`)
+
+### T44 — GGUF pre-flight and compatibility
+- **Rust validator (`rust/littlebit-core/src/model.rs`):**
+  - `validate_window(bytes, file_size)` keeps the window/real-file distinction: `Incomplete` (-7) when
+    the supplied prefix ends first, `Truncated` (-2) only when the real file ends.
+  - Metadata: bounded strings/keys, unknown value types refused, duplicate keys refused, array counts
+    capped, checked width×count arithmetic.
+  - Tensor table: duplicate names, 0/oversized dims, >8 dims, unknown type ordinal, misaligned offset,
+    `data_start + offset + payload` bounds against the real file, checked arithmetic.
+  - Geometry/metadata captured for architecture, `general.file_type`, tokenizer model, chat template,
+    block/context/head/embedding/key lengths; projector and diffusion detection from architecture and
+    tensor names.
+  - Compatibility policy: blocking bits for projector-as-text, text-as-projector, diffusion-as-text,
+    unsupported quantization (retired slots 4/5/6/33/34/35 refused), missing architecture, unknown
+    tensor type; non-blocking warnings for unknown architecture/quantization, missing tokenizer/chat
+    template, and unchecked custom-quant tensor bounds.
+  - Unit tests cover valid v3, bad magic, versions, counts, truncated vs incomplete, duplicate keys and
+    tensors, zero/oversized dims, out-of-bounds tensor, misalignment, array overflow, geometry,
+    projector/diffusion roles, retired file types and Q1_0 (type 40) bounds policy.
+- **C ABI / JNI (`ffi.rs`, `littlebit_core.h`, `rust_bridge.cpp`, `RustCore.kt`):**
+  - Added `LbGgufReport` and `lb_gguf_inspect(bytes, len, file_size, projector, out)`; error codes
+    `-7..-11`; `lb_gguf_validate` now shares the mapper and sets `status` on a null buffer.
+  - ABI bumped to `0x0004_0200` in Rust, C header and Kotlin (`rust-core 4.2.0`).
+  - `nativeGgufInspect` returns 15 longs; returns null when the core is absent so a check that did not
+    run can never reject a model.
+- **Kotlin policy (`data/ModelValidation.kt`, `ui/ModelApproval.kt`, `ui/ChatViewModel.kt`):**
+  - `ModelValidation.validate(file, fileSize, fd, role)` reads a 4 MiB prefix, duplicates a SAF
+    descriptor (never reopens `/proc/self/fd`), and maps codes/compat bits to actionable messages.
+  - `-7` is inconclusive/pass; `-2` is a broken download. `ROLE_TEXT` and `ROLE_PROJECTOR` are distinct.
+  - Wired before `releaseModel()` in `loadFromFile` (copy, direct SAF and local paths), into
+    `attachProjector`/`registerProjector`, and into `ModelApproval.HeaderSummary` with the real file
+    length so a large tokenizer vocabulary is not mistaken for corruption.
+  - Regression tests: `ModelValidationTest.kt` (10 cases) for valid/incomplete/truncated/structural
+    errors/projector-as-text/text-as-projector/diffusion/quantization/warnings.
+
+### T45 — Memory budgets and lifecycle
+- **Policy (`data/RamBudgetEstimator.kt`):** `Role { TEXT, PREWARM, BENCHMARK, VISION, IMAGE, TTS, ASR }`,
+  per-role native overhead, and pure `admit(...)`. Unknown RAM allows; `lowMemory` denies every role;
+  idle work (prewarm/benchmark, `extraBytes = 0`) needs a 6% free floor; new mappings must fit in
+  reclaimable headroom and keep the projected process footprint under 92% of RAM. A released chat
+  model is credited once, not twice, via `currentlyLoadedBytes`.
+- **Live reader (`engine/MemoryPressure.kt`):** reads `ActivityManager.MemoryInfo` and delegates to the
+  pure policy, so TTS/ASR do not duplicate thresholds.
+- **Wiring:** prewarm (`ChatViewModel.schedulePrewarm`), benchmark (before `claimEngine`, with the
+  backend-touch guard so a denial does not trigger a restore reload), vision projector
+  (`attachProjector`/`registerProjector`), image render (decided before releasing the chat model, so a
+  denial keeps chat usable), TTS (`startNeural` falls back to the device voice) and ASR
+  (`startNeuralOnMain` reports and finishes instead of risking a kill).
+- **Ownership unchanged:** `scheduler::Ownership` behind `lb_owner_*` remains the single authority;
+  `EngineCoordinator`/`claimEngine` still serialize engines and defer releases while a use is open.
+  No unload happens during inference/cancellation, and unreadable native state stays unknown/busy.
+- **Regression tests:** `RamAdmissionTest.kt` (10 cases) for unknown RAM, low memory, prewarm floor,
+  image fit/ceiling/credit, vision, speech overhead and denial.
+
+### Verification run locally
+- `python scripts/verify-jni-exports.py` → `JNI parity OK: 42 declared externals have exports`.
+- `git diff --check` → clean (only Git's LF→CRLF notice for `model.rs`).
+- Offline manifest audit: no INTERNET/ACCESS_NETWORK_STATE permission or networking code added.
+- **Not run locally:** `cargo fmt/clippy/test`, Kotlin compile/JVM tests, APK build. Host has no Rust,
+  JDK, Gradle or Android SDK; CI is the only executor. Physical-device/Vulkan/Mali behaviour remains
+  `NOT RUN`, and the exact pinned Q1_0 ordinal is unconfirmed locally because submodules are not
+  checked out.

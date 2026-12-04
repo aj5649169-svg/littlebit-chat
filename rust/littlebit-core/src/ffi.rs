@@ -198,12 +198,67 @@ pub struct LbGguf {
     pub status: i32,
 }
 
+/// Result of [`lb_gguf_inspect`] (workstream T44).
+///
+/// `flags` mirrors [`model::flags`] and `compat` mirrors
+/// [`model::compatibility`]. `file_type` is `-1` when the header does not
+/// declare one; every other field is 0 when it was not present.
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+pub struct LbGgufReport {
+    /// 0 when the header is structurally valid; negative otherwise.
+    pub status: i32,
+    pub flags: u32,
+    pub compat: u32,
+    pub version: u32,
+    pub tensor_count: u64,
+    pub kv_count: u64,
+    pub tensor_bytes: u64,
+    pub alignment: u32,
+    pub block_count: u32,
+    pub context_length: u32,
+    pub head_count: u32,
+    pub head_count_kv: u32,
+    pub embedding_length: u32,
+    /// `general.file_type`, or `-1` when absent.
+    pub file_type: i32,
+    pub tensor_type_count: u32,
+}
+
 pub const ERR_NULL_POINTER: i32 = -1;
 pub const ERR_TRUNCATED: i32 = -2;
 pub const ERR_BAD_MAGIC: i32 = -3;
 pub const ERR_VERSION: i32 = -4;
 pub const ERR_COUNTS: i32 = -5;
 pub const ERR_METADATA: i32 = -6;
+/// The inspected window ended first; the real file continues (inconclusive).
+pub const ERR_INCOMPLETE: i32 = -7;
+/// Duplicate metadata key or tensor name.
+pub const ERR_DUPLICATE: i32 = -8;
+/// A tensor entry or its payload is structurally invalid.
+pub const ERR_TENSOR: i32 = -9;
+/// A tensor offset is not aligned to `general.alignment`.
+pub const ERR_ALIGNMENT: i32 = -10;
+/// Checked size arithmetic overflowed.
+pub const ERR_OVERFLOW: i32 = -11;
+
+/// Map a validator error onto the stable C error code.
+fn gguf_error_code(error: model::GgufError) -> i32 {
+    match error {
+        model::GgufError::Truncated => ERR_TRUNCATED,
+        model::GgufError::Incomplete => ERR_INCOMPLETE,
+        model::GgufError::BadMagic => ERR_BAD_MAGIC,
+        model::GgufError::UnsupportedVersion(_) => ERR_VERSION,
+        model::GgufError::TooManyTensors(_) | model::GgufError::TooManyMetadata(_) => ERR_COUNTS,
+        model::GgufError::BadString(_)
+        | model::GgufError::UnsupportedValueType(_)
+        | model::GgufError::MetadataOverrun => ERR_METADATA,
+        model::GgufError::DuplicateKey | model::GgufError::DuplicateTensor => ERR_DUPLICATE,
+        model::GgufError::BadTensor(_) | model::GgufError::TensorOutOfBounds => ERR_TENSOR,
+        model::GgufError::BadAlignment(_) => ERR_ALIGNMENT,
+        model::GgufError::Overflow => ERR_OVERFLOW,
+    }
+}
 
 #[no_mangle]
 pub extern "C" fn lb_core_version() -> u32 {
@@ -374,6 +429,7 @@ pub unsafe extern "C" fn lb_gguf_validate(bytes: *const u8, len: usize, out: *mu
     *out = LbGguf::default();
     if bytes.is_null() {
         return if len == 0 {
+            out.status = ERR_TRUNCATED;
             ERR_TRUNCATED
         } else {
             ERR_NULL_POINTER
@@ -390,15 +446,71 @@ pub unsafe extern "C" fn lb_gguf_validate(bytes: *const u8, len: usize, out: *mu
             0
         }
         Err(error) => {
-            let code = match error {
-                model::GgufError::Truncated => ERR_TRUNCATED,
-                model::GgufError::BadMagic => ERR_BAD_MAGIC,
-                model::GgufError::UnsupportedVersion(_) => ERR_VERSION,
-                model::GgufError::TooManyTensors(_) | model::GgufError::TooManyMetadata(_) => {
-                    ERR_COUNTS
-                }
-                _ => ERR_METADATA,
-            };
+            let code = gguf_error_code(error);
+            out.status = code;
+            code
+        }
+    }
+}
+
+/// Inspect a GGUF header window for structure and compatibility (T44).
+///
+/// Unlike [`lb_gguf_validate`], the caller passes the real file size so a
+/// prefix window that ends early is reported as [`ERR_INCOMPLETE`] instead of
+/// [`ERR_TRUNCATED`]. `projector != 0` asks for the vision-projector role.
+///
+/// # Safety
+/// `bytes` must be readable for `len` bytes, and `out` must point to a writable
+/// [`LbGgufReport`] for the duration of the call. `bytes` may be null only when
+/// `len == 0`.
+#[no_mangle]
+pub unsafe extern "C" fn lb_gguf_inspect(
+    bytes: *const u8,
+    len: usize,
+    file_size: u64,
+    projector: u32,
+    out: *mut LbGgufReport,
+) -> i32 {
+    // SAFETY: the caller guarantees `out` is a valid writable LbGgufReport.
+    let Some(out) = (unsafe { out.as_mut() }) else {
+        return ERR_NULL_POINTER;
+    };
+    *out = LbGgufReport::default();
+    if bytes.is_null() {
+        if len == 0 {
+            out.status = ERR_TRUNCATED;
+            return ERR_TRUNCATED;
+        }
+        return ERR_NULL_POINTER;
+    }
+    // SAFETY: the caller guarantees `bytes` is readable for `len` bytes.
+    let slice = unsafe { std::slice::from_raw_parts(bytes, len) };
+    let file_size = if file_size == 0 {
+        len as u64
+    } else {
+        file_size
+    };
+    match model::validate_window(slice, file_size) {
+        Ok(info) => {
+            out.status = 0;
+            out.flags = model::flags(&info);
+            out.compat = model::compatibility(&info, projector != 0);
+            out.version = info.version;
+            out.tensor_count = info.tensor_count;
+            out.kv_count = info.kv_count;
+            out.tensor_bytes = info.tensor_bytes;
+            out.alignment = u32::try_from(info.alignment).unwrap_or(u32::MAX);
+            out.block_count = info.block_count;
+            out.context_length = info.context_length;
+            out.head_count = info.head_count;
+            out.head_count_kv = info.head_count_kv;
+            out.embedding_length = info.embedding_length;
+            out.file_type = info.file_type.map_or(-1, |value| value as i32);
+            out.tensor_type_count = u32::try_from(info.tensor_types.len()).unwrap_or(u32::MAX);
+            0
+        }
+        Err(error) => {
+            let code = gguf_error_code(error);
             out.status = code;
             code
         }
@@ -466,6 +578,71 @@ mod tests {
         let code = unsafe { lb_gguf_validate(bad.as_ptr(), bad.len(), &mut info) };
         assert_eq!(code, ERR_BAD_MAGIC);
         assert_eq!(info.status, ERR_BAD_MAGIC);
+    }
+
+    fn minimal_gguf() -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&model::MAGIC.to_le_bytes());
+        out.extend_from_slice(&3u32.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn gguf_inspect_reports_fields_and_incomplete_window() {
+        let bytes = minimal_gguf();
+        let mut report = LbGgufReport::default();
+        // SAFETY: `bytes` is readable for its length and `report` is live.
+        let code = unsafe {
+            lb_gguf_inspect(bytes.as_ptr(), bytes.len(), bytes.len() as u64, 0, &mut report)
+        };
+        assert_eq!(code, 0);
+        assert_eq!(report.status, 0);
+        assert_eq!(report.version, 3);
+        assert_eq!(report.file_type, -1);
+        assert_eq!(report.compat & model::COMPAT_ERROR_MASK, 0);
+
+        // A header that declares metadata which does not fit in the supplied
+        // window, while the real file continues: incomplete, not corrupt.
+        let mut partial = minimal_gguf();
+        partial[16..24].copy_from_slice(&1u64.to_le_bytes()); // kv_count = 1
+        let key = b"general.architecture";
+        partial.extend_from_slice(&(key.len() as u64).to_le_bytes());
+        partial.extend_from_slice(key);
+        let mut report = LbGgufReport::default();
+        // SAFETY: `partial` is readable for its length and `report` is live.
+        let code = unsafe {
+            lb_gguf_inspect(
+                partial.as_ptr(),
+                partial.len(),
+                partial.len() as u64 + 100,
+                0,
+                &mut report,
+            )
+        };
+        assert_eq!(code, ERR_INCOMPLETE);
+        assert_eq!(report.status, ERR_INCOMPLETE);
+    }
+
+    #[test]
+    fn gguf_inspect_handles_null_and_bad_input() {
+        // SAFETY: a null out pointer is explicitly handled.
+        let code = unsafe {
+            lb_gguf_inspect(std::ptr::null(), 0, 0, 0, std::ptr::null_mut())
+        };
+        assert_eq!(code, ERR_NULL_POINTER);
+
+        let mut report = LbGgufReport::default();
+        // SAFETY: a null bytes pointer with len 0 is explicitly handled.
+        let code = unsafe { lb_gguf_inspect(std::ptr::null(), 0, 0, 0, &mut report) };
+        assert_eq!(code, ERR_TRUNCATED);
+
+        let bad = [0u8; 16];
+        let mut report = LbGgufReport::default();
+        // SAFETY: `bad` is readable for 16 bytes and `report` is live.
+        let code = unsafe { lb_gguf_inspect(bad.as_ptr(), bad.len(), 16, 0, &mut report) };
+        assert_eq!(code, ERR_BAD_MAGIC);
     }
 
     #[test]

@@ -30,6 +30,7 @@ import com.littlebit.chat.data.ContextNote
 import com.littlebit.chat.data.DiffusionModelGuard
 import com.littlebit.chat.data.Diagnostics
 import com.littlebit.chat.data.ModelFiles
+import com.littlebit.chat.data.ModelValidation
 import com.littlebit.chat.character.CharacterCard
 import com.littlebit.chat.character.CharacterJson
 import com.littlebit.chat.character.CharacterStore
@@ -733,6 +734,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         val operation = Diagnostics.startOperation("image")
         imageOperation = operation
+        // T45: capture the bytes this render will map and the chat model it is
+        // about to release, before either field is cleared.
+        val stagedBytes = studioState.stagedFiles().sumOf { it.length() }
+        val freedChatBytes = if (engine.isLoaded) modelInfo?.sizeBytes ?: 0L else 0L
         Diagnostics.record(operation, "IMAGE_GENERATE_TAP", "")
         Diagnostics.record(
             operation,
@@ -890,6 +895,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 cancelPrewarmAndWait()
                 quietSpeechForEngineWork()
+                // T45: decide before the chat model is released, so a denial
+                // keeps the working model instead of leaving the user with
+                // neither chat nor an image. The bytes that will be freed are
+                // credited to the image role.
+                val (imgTotalRam, imgAvailRam, imgLowMemory) = ramInfo()
+                val memory = RamBudgetEstimator.admit(
+                    role = RamBudgetEstimator.Role.IMAGE,
+                    extraBytes = stagedBytes,
+                    totalRamBytes = imgTotalRam,
+                    availRamBytes = imgAvailRam,
+                    lowMemory = imgLowMemory,
+                    residentBytes = residentBytes(),
+                    currentlyLoadedBytes = freedChatBytes,
+                )
+                if (!memory.allowed) {
+                    Diagnostics.record(operation, "MEMORY_DENIED", memory.reason.orEmpty())
+                    ui { studioError = "Image generation needs more memory: ${memory.reason}" }
+                    return@launch
+                }
                 withContext(inference) {
                     engineMutex.withLock {
                         val owner = claimEngine(EngineOwner.MODEL_LOAD)
@@ -2275,9 +2299,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             require(name.endsWith(".gguf", ignoreCase = true)) {
                 "Only .gguf model files can be loaded."
             }
-            require(!ModelFiles.isVisionProjector(file)) {
-                "This GGUF is a CLIP vision projector (mmproj), not a language model. " +
-                    "Attach it to its model from Model Hub → model actions → Import vision projector."
+            // T44: validate the replacement *before* releaseModel() below, so a
+            // broken or wrong file cannot cost the user the model that works.
+            val validationSize = fd?.statSize?.takeIf { it > 0L } ?: file.length()
+            val validation = ModelValidation.validate(
+                file = file,
+                fileSize = validationSize,
+                fd = fd,
+                role = ModelValidation.ROLE_TEXT,
+            )
+            require(validation.ok) {
+                validation.message ?: "This GGUF cannot be loaded as a text model."
             }
 
             // symmetric auto-unload: a running or stalled Image Studio job is
@@ -2473,6 +2505,32 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             ui { chatError = "The vision projector for this model is missing. Import it again in Model Hub." }
             return
         }
+        // T44/T45: a projector is a GGUF with its own role, and it maps beside
+        // the text model, so both the structure and the headroom are checked
+        // before the native context is created.
+        val verdict = ModelValidation.validate(
+            file = projector,
+            fileSize = projector.length(),
+            role = ModelValidation.ROLE_PROJECTOR,
+        )
+        if (!verdict.ok) {
+            settings.setProjectorFor(modelKey, null)
+            ui { chatError = verdict.message ?: "That file is not a vision projector." }
+            return
+        }
+        val (totalRam, availRam, lowMemory) = ramInfo()
+        val admission = RamBudgetEstimator.admit(
+            role = RamBudgetEstimator.Role.VISION,
+            extraBytes = projector.length(),
+            totalRamBytes = totalRam,
+            availRamBytes = availRam,
+            lowMemory = lowMemory,
+            residentBytes = residentBytes(),
+        )
+        if (!admission.allowed) {
+            ui { chatError = "Vision unavailable: ${admission.reason}" }
+            return
+        }
         try {
             kotlinx.coroutines.withContext(inference) {
                 engineMutex.withLock { engine.loadProjector(projector.absolutePath) }
@@ -2526,8 +2584,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun registerProjector(modelKey: String, projectorPath: String) {
         settings.setProjectorFor(modelKey, projectorPath)
-        if (activeModelPath != modelKey) return
         viewModelScope.launch(inference) {
+            val projector = File(projectorPath)
+            // T44: the remembered projector must be a real mmproj, not a text
+            // model that happens to have a .gguf name.
+            val verdict = ModelValidation.validate(
+                file = projector,
+                fileSize = projector.length(),
+                role = ModelValidation.ROLE_PROJECTOR,
+            )
+            if (!verdict.ok) {
+                settings.setProjectorFor(modelKey, null)
+                ui { chatError = verdict.message ?: "That file is not a vision projector." }
+                return@launch
+            }
+            if (activeModelPath != modelKey) return@launch
+            val (totalRam, availRam, lowMemory) = ramInfo()
+            val admission = RamBudgetEstimator.admit(
+                role = RamBudgetEstimator.Role.VISION,
+                extraBytes = projector.length(),
+                totalRamBytes = totalRam,
+                availRamBytes = availRam,
+                lowMemory = lowMemory,
+                residentBytes = residentBytes(),
+            )
+            if (!admission.allowed) {
+                ui { chatError = "Vision unavailable: ${admission.reason}" }
+                return@launch
+            }
             engineMutex.withLock {
                 runCatching { engine.loadProjector(projectorPath) }
                     .onSuccess {
@@ -4630,15 +4714,35 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         foreground("Benchmarking…") { cancelBenchmark() }
         benchmarking = true
         var coroutineCancelled = false
+        // Set only once this run actually owns the engine. A memory or lease
+        // denial must not trigger the restore-reload below: nothing was touched.
+        var engineTouched = false
         viewModelScope.launch(inference) {
             try {
                 cancelPrewarm()
+                // T45: a benchmark reuses or reloads the same model, so it must
+                // not start while the device is already reclaiming memory.
+                val (benchTotalRam, benchAvailRam, benchLowMemory) = ramInfo()
+                val admission = RamBudgetEstimator.admit(
+                    role = RamBudgetEstimator.Role.BENCHMARK,
+                    extraBytes = 0L,
+                    totalRamBytes = benchTotalRam,
+                    availRamBytes = benchAvailRam,
+                    lowMemory = benchLowMemory,
+                    residentBytes = residentBytes(),
+                    currentlyLoadedBytes = modelInfo?.sizeBytes ?: 0L,
+                )
+                if (!admission.allowed) {
+                    ui { chatError = "Benchmark skipped: ${admission.reason}" }
+                    return@launch
+                }
                 engineMutex.withLock {
                     val owner = claimEngine(EngineOwner.BENCHMARK)
                     if (owner == null) {
                         ui { chatError = ENGINE_BUSY }
                         return@withLock
                     }
+                    engineTouched = true
                     try {
                     if (requested != original) {
                         engine.unload()
@@ -4684,7 +4788,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // A message-less failure used to leave the button looking dead.
                 if (!stopRequested) chatError = e.message ?: "Benchmark failed: ${e.javaClass.simpleName}"
             } finally {
-                if (!coroutineCancelled && (requested != original || !engine.isLoaded)) {
+                if (!coroutineCancelled && engineTouched &&
+                    (requested != original || !engine.isLoaded)
+                ) {
                     // Restore the backend the user was chatting on; a failed run must
                     // never leave the app without a usable model.
                     runCatching {
@@ -4724,6 +4830,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } ?: RamBudgetEstimator.FitTier.SMOOTH
             if (!InferencePlanner.allowSpeculativePrewarm(facts, fit != RamBudgetEstimator.FitTier.SMOOTH)) {
                 Diagnostics.record("prewarm", "PREWARM_SKIPPED", "thermal=${facts.thermal} fit=${fit.name}")
+                return@launch
+            }
+            // T45: speculative work reuses the loaded context, so it needs no
+            // new weights, but it must never run while Android is reclaiming.
+            val (totalRam, availRam, lowMemory) = ramInfo()
+            val admission = RamBudgetEstimator.admit(
+                role = RamBudgetEstimator.Role.PREWARM,
+                extraBytes = 0L,
+                totalRamBytes = totalRam,
+                availRamBytes = availRam,
+                lowMemory = lowMemory,
+                residentBytes = residentBytes(),
+            )
+            if (!admission.allowed) {
+                Diagnostics.record("prewarm", "PREWARM_SKIPPED", "memory=${admission.reason}")
                 return@launch
             }
             startPrewarm(text)

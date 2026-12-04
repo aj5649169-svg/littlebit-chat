@@ -12,6 +12,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import com.littlebit.chat.BuildConfig
+import com.littlebit.chat.data.RamBudgetEstimator
 import com.littlebit.chat.engine.speech.MediaPipeAsrEngine
 import com.littlebit.chat.engine.speech.SpeechModelStore
 import com.littlebit.chat.engine.speech.SpeechTaskBusy
@@ -219,6 +220,22 @@ class OfflineAsrController(context: Context) {
         if (preparing) return
         preparing = true
         scope.launch {
+            // T45: Parakeet maps its own bundle beside the chat model. Refuse
+            // the neural path under memory pressure rather than let Android
+            // kill the process while the microphone is open.
+            val bundle = SpeechModelStore.asrFile(appContext)
+            val memory = MemoryPressure.admit(appContext, RamBudgetEstimator.Role.ASR, bundle.length())
+            if (!memory.allowed) {
+                preparing = false
+                if (neural === engine) {
+                    handleNeuralStartFailure(
+                        attempt,
+                        memory.reason ?: "Not enough memory for dictation",
+                        IllegalStateException(memory.reason ?: "Not enough memory for dictation"),
+                    )
+                }
+                return@launch
+            }
             val prepared = engine.prepare()
             if (neural !== engine) return@launch
             preparing = false

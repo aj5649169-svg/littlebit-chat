@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.littlebit.chat.data.GgufHeader
+import com.littlebit.chat.data.ModelValidation
 import com.littlebit.chat.util.catchingCancellation
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.Dispatchers
@@ -49,12 +50,6 @@ private fun Summary(h: GgufHeader, ctx: Int) {
     FitLabel(h.fit(ctx, freeMemory()))
 }
 
-/** `ffi::ERR_TRUNCATED`: the inspected window ended before the structure did. */
-private const val STATUS_WINDOW_ENDED = -2
-
-/** `ffi::ERR_METADATA`: a metadata payload runs past the inspected window. */
-private const val STATUS_METADATA_OVERRUN = -6
-
 /**
  * Reads at most [limit] bytes from a file or a SAF document.
  *
@@ -89,21 +84,35 @@ fun HeaderSummary(vm: ChatViewModel, source: String) {
     LaunchedEffect(source) {
         headerIssue = catchingCancellation {
             withContext(Dispatchers.IO) {
-                val bytes = readPrefix(context, source, 4 shl 20)
+                val bytes = readPrefix(context, source, ModelValidation.PREFIX_BYTES)
                 if (bytes == null) {
                     null
                 } else {
-                    val status = com.littlebit.chat.engine.RustCore.ggufStatus(bytes)
-                    // -2 (the window ended) and -6 (metadata past the window) mean
-                    // the prefix did not reach the end of the metadata block, not
-                    // that the file is broken: a large tokenizer vocabulary can
-                    // legitimately exceed the window. Only a structural error is
-                    // reported, because only that can be a wrong file.
-                    if (status == 0 || status == STATUS_WINDOW_ENDED || status == STATUS_METADATA_OVERRUN) {
+                    // T44: the real file length distinguishes a prefix window
+                    // that ended early (-7, inconclusive) from a file that is
+                    // genuinely truncated (-2, broken download).
+                    val size = if (source.startsWith("content://")) {
+                        context.contentResolver.openFileDescriptor(source.toUri(), "r")
+                            ?.use { it.statSize } ?: -1L
+                    } else {
+                        File(source).length()
+                    }
+                    // A provider that cannot report a length is inconclusive
+                    // unless the whole file fit in the prefix.
+                    val fileSize = when {
+                        size > 0L -> size
+                        bytes.size < ModelValidation.PREFIX_BYTES -> bytes.size.toLong()
+                        else -> -1L
+                    }
+                    if (fileSize <= 0L) {
                         null
                     } else {
-                        "GGUF header check failed (code $status). The file may be truncated " +
-                            "or not a GGUF model."
+                        val verdict = ModelValidation.inspect(
+                            bytes,
+                            fileSize,
+                            ModelValidation.ROLE_TEXT,
+                        )
+                        if (verdict.ok) null else verdict.message
                     }
                 }
             }
