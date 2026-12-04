@@ -13,8 +13,8 @@ package com.littlebit.chat.engine
  * ## One authority, chosen once
  *
  * The rules exist in exactly one place at runtime. When the Rust core is present
- * the [Backend.Rust] implementation forwards every decision to it and this class
- * keeps no ownership state of its own; without the core the [Backend.Kotlin]
+ * the [Native] implementation forwards every decision to it and this class
+ * keeps no ownership state of its own; without the core the [Mirror]
  * mirror is used. The choice is made when the process starts, never per call, so
  * the two implementations can never disagree about who holds an engine.
  *
@@ -96,7 +96,7 @@ class EngineCoordinator internal constructor(private val backend: Backend) {
     fun reset() = backend.reset()
 
     /** True when this process arbitrates inside the Rust core. */
-    val usesNativeAuthority: Boolean get() = backend is Rust
+    val usesNativeAuthority: Boolean get() = backend is Native
 
     companion object {
         /** Process-wide coordinator; one instance by construction. */
@@ -107,7 +107,7 @@ class EngineCoordinator internal constructor(private val backend: Backend) {
 
         private fun defaultBackend(): Backend {
             val handle = RustCore.ownerOpen()
-            return if (handle != 0L) Rust(handle) else Kotlin()
+            return if (handle != 0L) Native(handle) else Mirror()
         }
     }
 
@@ -117,7 +117,7 @@ class EngineCoordinator internal constructor(private val backend: Backend) {
      * Holds no ownership fields: every answer comes from `scheduler::Ownership`,
      * so there is nothing here that can drift out of step with it.
      */
-    internal class Rust(private val handle: Long) : Backend {
+    internal class Native(private val handle: Long) : Backend {
 
         override fun acquire(engine: Engine, token: String): Result =
             when (RustCore.ownerAcquire(handle, engine.ordinal, token)) {
@@ -167,7 +167,7 @@ class EngineCoordinator internal constructor(private val backend: Backend) {
      * The fallback used when the build has no Rust core, with exactly the rules
      * the native authority implements (`scheduler::Ownership`), pinned by tests.
      */
-    internal class Kotlin : Backend {
+    internal class Mirror : Backend {
 
         private var holder: Lease? = null
         private var uses = 0
