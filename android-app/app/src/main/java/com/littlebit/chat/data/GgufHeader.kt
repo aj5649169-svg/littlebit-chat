@@ -19,7 +19,7 @@ data class GgufHeader(val arch: String, val quant: String, val layers: Int, val 
         if (layers <= 0 || kvWidth <= 0 || ctx <= 0) return 0L
         val native = com.littlebit.chat.engine.RustCore.kvBytes(layers, 1, kvWidth, ctx, q8)
         if (native > 0L) return native
-        val perElement = if (q8) 2.25 else 4.0
+        val perElement = if (q8) 2.125 else 4.0
         return (layers.toDouble() * kvWidth * ctx * perElement).toLong()
     }
 

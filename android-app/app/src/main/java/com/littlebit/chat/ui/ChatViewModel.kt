@@ -3697,17 +3697,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 "Tokenizer returned no tokens for this turn. Reload the model, then retry."
             }
             if (size <= budget) {
+                // Measured off the main thread: the window division is a native
+                // call, and it is only needed for the notice text.
+                val replyReserve = com.littlebit.chat.data.PromptBudget.allocation(capacity, size).output
                 ui {
                     contextNotice = when {
                         truncated ->
                             "This message was truncated to fit the $capacity-token context window."
                         // T43: the window division comes from the native planner, so
                         // the number shown is the reserve the turn actually got.
-                        trimmed -> {
-                            val reserve = com.littlebit.chat.data.PromptBudget.allocation(capacity, size).output
+                        trimmed ->
                             "Older turns were trimmed to fit the $capacity-token context window " +
-                                "($reserve tokens reserved for the reply)."
-                        }
+                                "($replyReserve tokens reserved for the reply)."
                         else -> null
                     }
                 }
@@ -3930,6 +3931,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // scan below is used unchanged.
         val segmenter = com.littlebit.chat.engine.StreamSegmenter.open()
         var segmentReasoningStart = 0L
+        // Kept because the native splitter owns the clock on this path: the
+        // tracker is never fed, so finalizeAt would report nothing and the
+        // persisted thinking duration would be lost.
+        var segmentReasoningSeconds: Double? = null
         if (segmenter != null) {
             segmenter.feed(output.toString())
             if (reasoningTracker.thinkingStartedMs > 0L) {
@@ -3963,6 +3968,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     if (segment.reasoningClosed && segmentReasoningStart > 0L) {
                         val seconds = ((now - segmentReasoningStart).coerceAtLeast(100L)) / 1000.0
                         segmentReasoningStart = 0L
+                        segmentReasoningSeconds = seconds
                         ui { lastThinkingSeconds = seconds }
                     }
                 }
@@ -4154,7 +4160,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         )
         if (engine.isLoaded) updateMetrics()
         val finalText = output.toString()
-        val finalThinkingSeconds = reasoningTracker.finalizeAt(finalText, nativeReturnedAt)
+        val finalThinkingSeconds = if (segmenter != null) {
+            segmentReasoningSeconds ?: segmentReasoningStart.takeIf { it > 0L }?.let { started ->
+                ((nativeReturnedAt - started).coerceAtLeast(100L)) / 1000.0
+            }
+        } else {
+            reasoningTracker.finalizeAt(finalText, nativeReturnedAt)
+        }
         coalescer.reset(finalText)
         publishStream(finalText)
         val resident = residentBytes()

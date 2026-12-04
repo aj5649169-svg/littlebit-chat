@@ -191,11 +191,12 @@ Java_com_littlebit_chat_engine_RustCore_nativeStreamFeed(
         raw = env->GetByteArrayElements(input, nullptr);
         if (raw == nullptr) return nullptr;
     }
-    // Worst case one byte per input byte in each segment, plus the header.
-    const jsize capacity = inputLength * 2 + 64;
-    std::vector<jbyte> answer(static_cast<size_t>(inputLength + 8));
-    std::vector<jbyte> reasoning(static_cast<size_t>(inputLength + 8));
-    (void)capacity;
+    // One segment can emit more than the current delta: the splitter holds back
+    // a trailing fragment that could still become a tag and releases it later.
+    // The hold-back is bounded by the longest delimiter (well under 64 bytes),
+    // so input + 256 can never truncate a segment.
+    std::vector<jbyte> answer(static_cast<size_t>(inputLength) + 256);
+    std::vector<jbyte> reasoning(static_cast<size_t>(inputLength) + 256);
     LbChunk chunk{};
     const int32_t rc = lb_stream_feed(
         reinterpret_cast<LbStream *>(handle),
@@ -205,6 +206,13 @@ Java_com_littlebit_chat_engine_RustCore_nativeStreamFeed(
         reinterpret_cast<uint8_t *>(reasoning.data()), reasoning.size(), &chunk);
     if (raw != nullptr) env->ReleaseByteArrayElements(input, raw, JNI_ABORT);
     if (rc != 0) return nullptr;
+    // Defensive: never read past what the core reported as written. A caller
+    // that somehow gets a longer segment than its buffer loses no memory
+    // safety, only that segment.
+    if (static_cast<jsize>(chunk.answer_len) > static_cast<jsize>(answer.size()) ||
+        static_cast<jsize>(chunk.reasoning_len) > static_cast<jsize>(reasoning.size())) {
+        return nullptr;
+    }
 
     const jsize total = 12 + static_cast<jsize>(chunk.answer_len) + static_cast<jsize>(chunk.reasoning_len);
     std::vector<jbyte> packed(static_cast<size_t>(total));

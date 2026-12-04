@@ -30,6 +30,12 @@ class StreamSegmenter private constructor(private val handle: Long) : AutoClosea
      * treated as a dropped token.
      */
     fun feed(delta: String, streaming: Boolean = true): Segment? {
+        // Only a delimiter can open or close a reasoning block, so a piece with
+        // no '<' or '>' cannot change the state. Skipping it avoids two array
+        // allocations and a JNI round trip per decoded token in the hot path.
+        // A tag split across pieces still feeds both halves: the piece holding
+        // the tag's '<' and the piece holding its '>'.
+        if (delta.indexOf('<') < 0 && delta.indexOf('>') < 0) return null
         val chunk = RustCore.streamFeed(handle, delta, streaming) ?: return null
         inReasoning = chunk.inReasoning
         if (chunk.answer.isEmpty() && chunk.reasoning.isEmpty() &&
