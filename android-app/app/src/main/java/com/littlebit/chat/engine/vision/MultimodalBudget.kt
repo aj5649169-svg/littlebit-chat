@@ -1,0 +1,38 @@
+package com.littlebit.chat.engine.vision
+
+/**
+ * Bounded cost for one vision turn (T47).
+ *
+ * A 48 MP photo decoded at full size is several hundred megabytes of ARGB and
+ * can terminate the process before the model ever sees a token. The
+ * preprocessor already downsamples to [VisionImagePreprocessor.DEFAULT_MAX_EDGE];
+ * this object is the explicit budget those numbers are checked against, and the
+ * one place that reports how long the decode actually took, so a slow or
+ * oversized image is visible in diagnostics instead of showing up as a stall.
+ *
+ * Pure Kotlin, unit-testable on the JVM.
+ */
+object MultimodalBudget {
+
+    /** Visual tokens are quadratic in edge length; this is the practical ceiling. */
+    const val MAX_PIXELS = 1_048_576 // 1024 x 1024
+
+    /** Images smaller than this are not worth a separate encode pass. */
+    const val MIN_EDGE = 32
+
+    /** True when an image of this size fits the per-turn visual budget. */
+    fun fits(width: Int, height: Int): Boolean =
+        width >= MIN_EDGE && height >= MIN_EDGE && width.toLong() * height <= MAX_PIXELS
+
+    /**
+     * One-line diagnostic for a prepared image.
+     *
+     * [decodeMs] is wall time spent decoding and converting; it is reported even
+     * when the image is within budget, because a slow decode is the usual cause
+     * of a first-token stall on a vision turn.
+     */
+    fun describe(width: Int, height: Int, decodeMs: Long): String {
+        val verdict = if (fits(width, height)) "ok" else "over-budget"
+        return "decode=${decodeMs}ms px=${width}x$height=${width.toLong() * height} $verdict"
+    }
+}

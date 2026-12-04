@@ -2742,7 +2742,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             }
                             if (!sendCoordinator.advance(tx.id, SendStage.GENERATING)) return@withLock
                             if (calc) {
-                                val answer = com.littlebit.chat.plugins.PluginRegistry.calculator.execute(text)
+                                // T46: every tool call goes through the bounded planner.
+                                // Assistant messages already in this turn are the
+                                // count of tool calls made so far.
+                                val usedCalls = currentMessages
+                                    .takeLastWhile { it.role != "user" }
+                                    .count { it.role == "assistant" }
+                                val decision = com.littlebit.chat.plugins.ToolCallBudget
+                                    .decide("calculator", text, usedCalls)
+                                val answer = when (decision) {
+                                    is com.littlebit.chat.plugins.ToolCallBudget.Decision.Reject ->
+                                        decision.refusal.message
+                                    is com.littlebit.chat.plugins.ToolCallBudget.Decision.Run ->
+                                        com.littlebit.chat.plugins.ToolCallBudget.clampResult(
+                                            com.littlebit.chat.plugins.PluginRegistry.calculator
+                                                .execute(decision.call.input),
+                                        )
+                                }
                                 ui {
                                     currentMessages.add(ChatMessage("assistant", answer))
                                     used = 0
@@ -3685,8 +3701,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     contextNotice = when {
                         truncated ->
                             "This message was truncated to fit the $capacity-token context window."
-                        trimmed ->
-                            "Older turns were trimmed to fit the $capacity-token context window."
+                        // T43: the window division comes from the native planner, so
+                        // the number shown is the reserve the turn actually got.
+                        trimmed -> {
+                            val reserve = com.littlebit.chat.data.PromptBudget.allocation(capacity, size).output
+                            "Older turns were trimmed to fit the $capacity-token context window " +
+                                "($reserve tokens reserved for the reply)."
+                        }
                         else -> null
                     }
                 }
@@ -4009,6 +4030,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val result = try { when {
             visionImage != null -> {
                 ui { visionTurn = true }
+                val visionDecodeStart = android.os.SystemClock.elapsedRealtime()
                 val prepared = AttachmentStore.file(getApplication<Application>(), visionImage)?.let { stored ->
                     runCatching { VisionImagePreprocessor.prepare(stored) }
                         .onFailure { Diagnostics.record("chat", "VISION_IMAGE_FAILED", it.message ?: "decode failed") }
@@ -4022,6 +4044,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     Diagnostics.record(
                         "chat", "VISION_TURN", "tx=$transactionId ${prepared.width}x${prepared.height}",
+                    )
+                    // T47: the decode cost and the visual budget are recorded, so a
+                    // first-token stall on a vision turn has a cause in the log.
+                    Diagnostics.record(
+                        "chat", "VISION_BUDGET", com.littlebit.chat.engine.vision.MultimodalBudget
+                            .describe(
+                                prepared.width,
+                                prepared.height,
+                                android.os.SystemClock.elapsedRealtime() - visionDecodeStart,
+                            ),
                     )
                     engine.generateVision(
                         prompt, prepared.rgb, prepared.width, prepared.height, params, progress, accept,
@@ -4091,6 +4123,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             "NATIVE_RETURNED",
             "tx=$transactionId status=${result.status} tokens=${result.tokens} " +
                 "ms=${nativeReturnedAt - nativeEnteredAt} stop=$stopRequested",
+        )
+        // T48: one comparable profile score per measured turn, so the benchmark
+        // history ranks runs instead of only listing raw numbers.
+        val profileScore = com.littlebit.chat.engine.BenchmarkScore
+            .of(result.tokensPerSec, result.tokens)
+        Diagnostics.record(
+            "bench",
+            "TURN_PROFILE",
+            "tx=$transactionId tps=" +
+                String.format(java.util.Locale.US, "%.2f", result.tokensPerSec) +
+                " tokens=${result.tokens} score=$profileScore" +
+                " class=${com.littlebit.chat.engine.BenchmarkScore.label(profileScore)}",
         )
         if (stopRequested) {
             Diagnostics.record(

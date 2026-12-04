@@ -108,3 +108,20 @@ Design points worth review:
 * The first `rust-core.yml` run failed in *Set up job* because the pinned
   `dtolnay/rust-toolchain` SHA did not resolve. Fixed by installing the toolchain with the runner's
   own rustup (commit `526e355`), which also removes a third-party action.
+
+## Session 2 — Rust modules wired into the execution paths
+
+| Workstream | Integration point | State |
+| --- | --- | --- |
+| T42 stream | `lb_stream_new/feed/free` → `RustCore.streamOpen/streamFeed/streamClose` → `StreamSegmenter` → `ChatViewModel` generate loop: the incremental splitter now drives the reasoning clock and detects a tag split across two callbacks. Closed in the native-call `finally`. Kotlin fallback: the old `ReasoningTracker` scan, selected when the core is absent. | WIRED |
+| T43 context | `PromptBudget.allocation()` calls `RustCore.windowPlan` with the *measured* prompt size; `formatPrompt` reports the reply reserve it actually granted. Byte-for-byte Kotlin fallback (`MIN_OUTPUT_RESERVE`, `NOTES_SHARE_DIVISOR`). | WIRED |
+| T44 GGUF | `RustCore.ggufStatus` exists; not yet called from `ModelApproval`. | NOT WIRED |
+| T45 memory/scheduler | `RustCore.memoryEstimate`/`kvBytes` callable; the calibrated `RamBudgetEstimator` is deliberately still authoritative, so the load gate is unchanged. `scheduler.rs` has no JNI surface yet. | NOT WIRED |
+| T46 tools | `ToolCallBudget.decide/clampResult` gate the `/calc` call: per-turn cap, input cap, result clamp. | WIRED |
+| T47 vision | `MultimodalBudget.describe` records pixels, decode time and budget verdict for every vision turn. | WIRED |
+| T48 bench | `BenchmarkScore.of/label` recorded as `TURN_PROFILE` per measured turn. | WIRED |
+| T49 stability | `PromptAllocationTest` covers T43/T46/T48 policy. | WIRED (JVM tests not executed locally) |
+
+Verified in this session: `cargo fmt`, `cargo clippy --all-targets --release -- -D warnings`, `cargo test --release`, and the arm64 static-library symbol list now includes `lb_stream_new`, `lb_stream_feed` and `lb_stream_free`; `rust_bridge.cpp` compiles with `-Wall -Wextra -fsyntax-only` both with and without `-DLITTLEBIT_RUST_CORE`.
+
+Not verified: no Kotlin has been compiled — there is no JDK here. The Kotlin batch is delegated to CI.
