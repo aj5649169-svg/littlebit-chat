@@ -124,6 +124,26 @@ jobs:
             echo "ANDROID_RELEASE_STORE_FILE=$RUNNER_TEMP/distribution.jks" >> "$GITHUB_ENV"
           fi
 
+      # The policy core is a static library that rust_bridge.cpp links into
+      # libllama_jni.so. CMakeLists.txt only links it when the archive exists, so
+      # building it here is what turns the shipped APK from the Kotlin fallback
+      # into the native policy. rust-toolchain.toml pins 1.83.0 and the
+      # aarch64-linux-android target, so rustup installs exactly that.
+      - name: Build the Rust policy core
+        working-directory: rust/littlebit-core
+        run: |
+          set -euo pipefail
+          cargo build --release --target aarch64-linux-android
+          archive=target/aarch64-linux-android/release/liblittlebit_core.a
+          test -f "$archive"
+          # Fail the build if the ABI Kotlin calls was not actually exported.
+          for symbol in lb_core_version lb_plan lb_memory_estimate lb_kv_bytes \
+                        lb_window_plan lb_gguf_validate lb_stream_new lb_stream_feed; do
+            nm --defined-only "$archive" | grep -q " T $symbol$" \
+              || { echo "missing ABI symbol: $symbol"; exit 1; }
+          done
+          echo "Rust core ready: $(du -h "$archive" | cut -f1)"
+
       - name: Build optimized release APK (full build)
         if: env.FULL_BUILD == 'true'
         working-directory: android-app
