@@ -1181,6 +1181,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val engineLeases = java.util.concurrent.ConcurrentHashMap<Long, EngineCoordinator.Lease>()
 
     /**
+     * Claims whose release a still-open native use refused. They stay recorded so
+     * the next claim retries the hand-back: without that retry one late native
+     * call leaves the LLM lease held for the rest of the process, and every later
+     * turn is refused for a lease nobody is using.
+     */
+    private val deferredLeases = java.util.concurrent.ConcurrentHashMap<Long, EngineCoordinator.Lease>()
+
+    /**
      * Non-fatal notice about prompt trimming or deferred compaction (CTX-01/
      * CTX-03). Rendered as a dismissible pill, never as an error banner.
      */
@@ -2488,6 +2496,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * every call site treats null as "do not start" and reports it.
      */
     private fun claimEngine(owner: EngineOwner): Long? {
+        // A previous turn whose hand-back was refused gets another chance now that
+        // the native call that blocked it has had time to return.
+        retryDeferredReleases()
         val ticket = ++ownerSequence
         return when (val claim = EngineCoordinator.shared.acquire(EngineCoordinator.Engine.LLM, "chat:$ticket")) {
             is EngineCoordinator.Result.Granted -> {
@@ -2520,14 +2531,35 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (lease != null) {
             if (EngineCoordinator.shared.release(lease)) {
                 engineLeases.remove(ticket)
+                deferredLeases.remove(ticket)
             } else {
                 Diagnostics.record("engine", "RELEASE_DEFERRED", "ticket=$ticket engine=${lease.engine}")
+                deferredLeases[ticket] = lease
                 return
             }
         }
         if (activeOwnerTicket == ticket) {
             activeOwnerTicket = 0L
             activeOwner = EngineOwner.NONE
+        }
+    }
+
+    /**
+     * Retries every deferred hand-back. A claim whose native use is still open is
+     * deferred again rather than forced: the coordinator refuses a release while
+     * a use counter is open precisely so memory is never freed under inference.
+     */
+    private fun retryDeferredReleases() {
+        if (deferredLeases.isEmpty()) return
+        for ((ticket, lease) in deferredLeases) {
+            if (!EngineCoordinator.shared.release(lease)) continue
+            deferredLeases.remove(ticket)
+            engineLeases.remove(ticket)
+            if (activeOwnerTicket == ticket) {
+                activeOwnerTicket = 0L
+                activeOwner = EngineOwner.NONE
+            }
+            Diagnostics.record("engine", "RELEASE_RETRIED", "ticket=$ticket engine=${lease.engine}")
         }
     }
 
