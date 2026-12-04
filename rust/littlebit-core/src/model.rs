@@ -166,7 +166,11 @@ impl<'a> Cursor<'a> {
         // A caller that passes a shorter length than the buffer is wrong; the
         // bytes that were actually supplied are authoritative.
         let file_size = file_size.max(bytes.len() as u64);
-        Self { bytes, pos: 0, file_size }
+        Self {
+            bytes,
+            pos: 0,
+            file_size,
+        }
     }
 
     /// The header stopped early. This is only "truncated" when the real file
@@ -526,11 +530,17 @@ pub fn validate_window(bytes: &[u8], file_size: u64) -> Result<GgufInfo, GgufErr
             if end > c.file_size {
                 return Err(GgufError::TensorOutOfBounds);
             }
-            tensor_bytes = tensor_bytes.checked_add(*bytes).ok_or(GgufError::Overflow)?;
+            tensor_bytes = tensor_bytes
+                .checked_add(*bytes)
+                .ok_or(GgufError::Overflow)?;
         }
     }
 
-    if meta.architecture.as_deref().is_some_and(is_diffusion_architecture) {
+    if meta
+        .architecture
+        .as_deref()
+        .is_some_and(is_diffusion_architecture)
+    {
         is_diffusion = true;
     }
 
@@ -716,8 +726,14 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_versions() {
-        assert_eq!(validate(&header(1, 0, 0)), Err(GgufError::UnsupportedVersion(1)));
-        assert_eq!(validate(&header(4, 0, 0)), Err(GgufError::UnsupportedVersion(4)));
+        assert_eq!(
+            validate(&header(1, 0, 0)),
+            Err(GgufError::UnsupportedVersion(1))
+        );
+        assert_eq!(
+            validate(&header(4, 0, 0)),
+            Err(GgufError::UnsupportedVersion(4))
+        );
     }
 
     #[test]
@@ -849,7 +865,10 @@ mod tests {
         bytes.resize(start as usize + 16, 0);
         let info = validate(&bytes).expect("valid projector");
         assert!(info.is_projector);
-        assert_ne!(compatibility(&info, false) & COMPAT_ERR_PROJECTOR_AS_TEXT, 0);
+        assert_ne!(
+            compatibility(&info, false) & COMPAT_ERR_PROJECTOR_AS_TEXT,
+            0
+        );
         assert_eq!(compatibility(&info, true) & COMPAT_ERR_TEXT_AS_PROJECTOR, 0);
     }
 
@@ -868,7 +887,10 @@ mod tests {
         bytes.resize(start as usize + 16, 0);
         let info = validate(&bytes).expect("valid diffusion file");
         assert!(info.is_diffusion);
-        assert_ne!(compatibility(&info, false) & COMPAT_ERR_DIFFUSION_AS_TEXT, 0);
+        assert_ne!(
+            compatibility(&info, false) & COMPAT_ERR_DIFFUSION_AS_TEXT,
+            0
+        );
     }
 
     #[test]
@@ -882,9 +904,15 @@ mod tests {
             tensor_bounds_checked: true,
             ..GgufInfo::default()
         };
-        assert_ne!(compatibility(&info, false) & COMPAT_ERR_UNSUPPORTED_QUANTIZATION, 0);
+        assert_ne!(
+            compatibility(&info, false) & COMPAT_ERR_UNSUPPORTED_QUANTIZATION,
+            0
+        );
         info.file_type = Some(40); // LittleBit Q1_0
-        assert_eq!(compatibility(&info, false) & COMPAT_ERR_UNSUPPORTED_QUANTIZATION, 0);
+        assert_eq!(
+            compatibility(&info, false) & COMPAT_ERR_UNSUPPORTED_QUANTIZATION,
+            0
+        );
         // Retired GGML slots are not silently treated as a known quantization.
         for retired in [4u32, 5, 6, 33, 34, 35] {
             assert!(!file_type_supported(retired), "file_type={retired}");
@@ -899,7 +927,10 @@ mod tests {
         bytes.resize(start as usize + 1, 0);
         let info = validate(&bytes).expect("custom type is allowed");
         assert!(!info.tensor_bounds_checked);
-        assert_ne!(compatibility(&info, false) & COMPAT_WARN_TENSOR_BOUNDS_UNCHECKED, 0);
+        assert_ne!(
+            compatibility(&info, false) & COMPAT_WARN_TENSOR_BOUNDS_UNCHECKED,
+            0
+        );
     }
 
     #[test]

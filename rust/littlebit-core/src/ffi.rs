@@ -595,7 +595,13 @@ mod tests {
         let mut report = LbGgufReport::default();
         // SAFETY: `bytes` is readable for its length and `report` is live.
         let code = unsafe {
-            lb_gguf_inspect(bytes.as_ptr(), bytes.len(), bytes.len() as u64, 0, &mut report)
+            lb_gguf_inspect(
+                bytes.as_ptr(),
+                bytes.len(),
+                bytes.len() as u64,
+                0,
+                &mut report,
+            )
         };
         assert_eq!(code, 0);
         assert_eq!(report.status, 0);
@@ -628,9 +634,7 @@ mod tests {
     #[test]
     fn gguf_inspect_handles_null_and_bad_input() {
         // SAFETY: a null out pointer is explicitly handled.
-        let code = unsafe {
-            lb_gguf_inspect(std::ptr::null(), 0, 0, 0, std::ptr::null_mut())
-        };
+        let code = unsafe { lb_gguf_inspect(std::ptr::null(), 0, 0, 0, std::ptr::null_mut()) };
         assert_eq!(code, ERR_NULL_POINTER);
 
         let mut report = LbGgufReport::default();
