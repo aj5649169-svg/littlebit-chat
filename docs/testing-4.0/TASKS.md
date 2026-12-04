@@ -44,7 +44,7 @@ Status vocabulary (kept distinct on purpose, per contract §7):
 
 | ID | Task | Status | Evidence |
 |---|---|---|---|
-| T41 | Hardware-adaptive inference | `IMPLEMENTED`, `NOT RUN` | Rust `device.rs` (policy + 7 unit tests), Kotlin `HardwareFacts.kt`, `InferencePlanner.kt`, wiring in `LlamaEngine.loadModel` and `ChatViewModel`. JVM test `InferencePlannerTest`. |
+| T41 | Hardware-adaptive inference | `IMPLEMENTED`, Rust part `HOST-VERIFIED`; Kotlin part `NOT RUN` | Rust `device.rs` (policy + 8 unit tests, all passing under `cargo test --release`), Kotlin `HardwareFacts.kt`, `InferencePlanner.kt`, wiring in `LlamaEngine.loadModel` and `ChatViewModel`. JVM test `InferencePlannerTest` written but not executed. |
 | T42 | Intelligent response architecture | `NOT DONE` | Rust `stream.rs` (incremental UTF-8 + tag splitter, 9 unit tests) is written but **not wired** to the Kotlin streaming path yet. Next action in `IMPLEMENTATION_LEDGER.md`. |
 | T43 | Intelligent context management | `NOT DONE` | Rust `context.rs` (window planner, 5 unit tests) written, not wired to `PromptBudget`. Next action recorded. |
 | T44 | Model compatibility and reliability | `NOT DONE` | Rust `model.rs` (bounded GGUF v2/v3 header validator, 8 unit tests) + `lb_gguf_validate` ABI written, not yet called from `ModelApproval`. |
@@ -53,7 +53,7 @@ Status vocabulary (kept distinct on purpose, per contract §7):
 | T47 | Intelligent multimodal processing | `NOT DONE` | Only the EXIF/KTX correctness fixes landed (QD-034…QD-038). |
 | T48 | Automated performance optimization | `NOT DONE` | Rust `bench.rs` (median/p95/scoring, 5 unit tests) written, not wired. |
 | T49 | Production-grade stability | `NOT DONE` | Depends on T41…T48 wiring. |
-| RUST-CORE | Rust crate, C ABI, JNI shim, CMake hook, CI workflow | `IMPLEMENTED`, `NOT RUN` | `rust/littlebit-core/**`, `app/src/main/cpp/rust_bridge.cpp`, `CMakeLists.txt`, `.github/workflows/rust-core.yml`. |
+| RUST-CORE | Rust crate, C ABI, JNI shim, CMake hook, CI workflow | `IMPLEMENTED`, `HOST-VERIFIED` | `rust/littlebit-core/**`, `app/src/main/cpp/rust_bridge.cpp`, `CMakeLists.txt`, `.github/workflows/rust-core.yml`. Verified locally with Rust 1.83.0: `cargo test --release` → **54 passed, 0 failed**; `cargo clippy --all-targets --release -- -D warnings` → clean; `cargo build --release --target aarch64-linux-android` → archive exports all six `lb_*` symbols; `rust_bridge.cpp` compiles with `g++ -fsyntax-only` both with and without `LITTLEBIT_RUST_CORE`. |
 
 ## Skills read and applied
 

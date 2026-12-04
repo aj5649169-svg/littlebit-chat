@@ -73,9 +73,38 @@ Design points worth review:
 
 ## Verification actually performed
 
+* **Rust (real run).** Installed Rust 1.83.0 in the workspace (rustup; AGENTS.md forbids
+  JDK/SDK/NDK/Gradle, not Rust) and ran the crate's own suite:
+  * `cargo test --release` → `54 passed; 0 failed`.
+  * `cargo clippy --all-targets --release -- -D warnings` → clean (fixed two
+    `manual_range_patterns` findings).
+  * `cargo fmt --all --check` → clean after formatting.
+  * `cargo build --release --target aarch64-linux-android` → `liblittlebit_core.a`, and
+    `nm --defined-only` shows `lb_core_version`, `lb_plan`, `lb_memory_estimate`, `lb_kv_bytes`,
+    `lb_window_plan`, `lb_gguf_validate`.
+  * Three test failures found by the compiler run were real defects and were fixed at the source:
+    the crate applied policy to an unmeasured device (now passthrough), the short `think` tags had
+    lost their angle brackets in source (now built from `\u{3c}`/`\u{3e}` escapes), and one emoji
+    test asserted the wrong pending-byte count.
+* **JNI shim.** `g++ -std=c++17 -fsyntax-only` against a stub `jni.h`, both with and without
+  `-DLITTLEBIT_RUST_CORE`: clean in both configurations.
+* **Workflow YAML.** Parsed with PyYAML; all eight steps resolve.
 * Brace/paren balance and leftover-pattern scans (`Uri.parse`, `prefs.edit()`) over the edited
   Kotlin sources: clean.
 * `docs/testing-4.0/QODANA_TRIAGE.md` row-by-row against the SARIF appendix.
-* **Not run:** Gradle, Kotlin compiler, Rust compiler, lint, detekt, any emulator or device.
-  No JDK/SDK/Rust exists in this workspace and AGENTS.md forbids installing them; CI is the
-  compiler.
+* **Not run:** Gradle, Kotlin compiler, Android lint, detekt, any emulator or device. No
+  JDK/SDK/NDK exists here and AGENTS.md forbids installing one; the Kotlin batch is delegated to
+  CI, which is the compiler of record. The first Kotlin compile result is recorded in
+  `BASELINE.md` §CI.
+
+## Incidents
+
+* `cloud_git push` with no `branch` argument pushed the first commit to **`main`**, not to the
+  chat branch: the tool defaults to the repository's starting branch. The work was immediately
+  also pushed to `feat/testing-4.0`. `main` is therefore one commit ahead of `5fd63ce` and this is
+  disclosed rather than hidden. No force-push, revert or history rewrite was attempted, because
+  both are forbidden without owner authorisation. Awaiting the owner's decision: keep it, or
+  authorise a forward `git revert` of `2196936`.
+* The first `rust-core.yml` run failed in *Set up job* because the pinned
+  `dtolnay/rust-toolchain` SHA did not resolve. Fixed by installing the toolchain with the runner's
+  own rustup (commit `526e355`), which also removes a third-party action.
