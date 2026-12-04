@@ -13,6 +13,7 @@ use crate::context;
 use crate::device::{self, DeviceFacts, Requested};
 use crate::memory::{self, KvGeometry};
 use crate::model;
+use crate::scheduler::{Denial, Ownership};
 use crate::stream::TagSplitter;
 
 /// Opaque streaming splitter owned by the caller through [`lb_stream_new`] and
@@ -207,6 +208,7 @@ pub unsafe extern "C" fn lb_plan(
     out: *mut LbPlan,
 ) -> i32 {
     // SAFETY: the caller guarantees `out` is a valid writable LbPlan.
+    // SAFETY: the caller guarantees `out` is writable.
     let Some(out) = (unsafe { out.as_mut() }) else {
         return ERR_NULL_POINTER;
     };
@@ -264,6 +266,7 @@ pub unsafe extern "C" fn lb_memory_estimate(
     out: *mut LbBudget,
 ) -> i32 {
     // SAFETY: the caller guarantees `out` is a valid writable LbBudget.
+    // SAFETY: the caller guarantees `out` is writable.
     let Some(out) = (unsafe { out.as_mut() }) else {
         return ERR_NULL_POINTER;
     };
@@ -316,6 +319,7 @@ pub unsafe extern "C" fn lb_window_plan(
     out: *mut LbWindow,
 ) -> i32 {
     // SAFETY: the caller guarantees `out` is a valid writable LbWindow.
+    // SAFETY: the caller guarantees `out` is writable.
     let Some(out) = (unsafe { out.as_mut() }) else {
         return ERR_NULL_POINTER;
     };
@@ -340,6 +344,7 @@ pub unsafe extern "C" fn lb_window_plan(
 #[no_mangle]
 pub unsafe extern "C" fn lb_gguf_validate(bytes: *const u8, len: usize, out: *mut LbGguf) -> i32 {
     // SAFETY: the caller guarantees `out` is a valid writable LbGguf.
+    // SAFETY: the caller guarantees `out` is writable.
     let Some(out) = (unsafe { out.as_mut() }) else {
         return ERR_NULL_POINTER;
     };
@@ -444,5 +449,317 @@ mod tests {
     fn kv_bytes_abi_matches_module() {
         assert_eq!(lb_kv_bytes(32, 8, 128, 4096, 0), 512 * 1024 * 1024);
         assert_eq!(lb_kv_bytes(0, 0, 0, 0, 0), 0);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ownership (workstream T45): the single authority for who may touch native
+// state. Kotlin holds no copy of these rules; it forwards and reads back.
+// ---------------------------------------------------------------------------
+
+/// Opaque owner state. The caller serializes access (Kotlin synchronizes), so no
+/// lock is taken here.
+#[derive(Debug, Default)]
+pub struct LbOwner {
+    inner: Ownership,
+}
+
+/// Snapshot of the owner state, in a shape the caller can decode.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LbOwnerState {
+    pub has_holder: u32,
+    pub holder_engine: u32,
+    pub uses: u32,
+    pub last_denied: u32,
+}
+
+pub const OWNER_GRANTED: i32 = 0;
+pub const OWNER_BUSY: i32 = 1;
+
+#[no_mangle]
+pub extern "C" fn lb_owner_new() -> *mut LbOwner {
+    Box::into_raw(Box::new(LbOwner::default()))
+}
+
+/// # Safety
+/// `handle` must be null or a pointer from [`lb_owner_new`], freed exactly once.
+#[no_mangle]
+pub unsafe extern "C" fn lb_owner_free(handle: *mut LbOwner) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: caller guarantees the pointer came from `lb_owner_new`.
+    drop(unsafe { Box::from_raw(handle) });
+}
+
+/// Rebuilds a token slice from caller memory. Null with a non-zero length is an
+/// error rather than a panic.
+///
+/// # Safety
+/// `token` must be readable for `token_len` bytes when non-null.
+unsafe fn token_slice<'a>(token: *const u8, token_len: usize) -> Option<&'a [u8]> {
+    if token_len == 0 {
+        return Some(&[]);
+    }
+    if token.is_null() {
+        return None;
+    }
+    // SAFETY: guaranteed by this function's contract.
+    Some(unsafe { std::slice::from_raw_parts(token, token_len) })
+}
+
+/// Returns [`OWNER_GRANTED`], [`OWNER_BUSY`] or [`ERR_NULL_POINTER`].
+///
+/// # Safety
+/// `handle` must come from [`lb_owner_new`]; `token` must be readable.
+#[no_mangle]
+pub unsafe extern "C" fn lb_owner_acquire(
+    handle: *mut LbOwner,
+    engine: u32,
+    token: *const u8,
+    token_len: usize,
+) -> i32 {
+    // SAFETY: the caller guarantees a live handle, as documented on each
+    // function below; a null pointer is checked by `as_mut` itself.
+    let Some(owner) = (unsafe { handle.as_mut() }) else {
+        return ERR_NULL_POINTER;
+    };
+    // SAFETY: the caller guarantees `token` is readable for `token_len` bytes.
+    let Some(token) = (unsafe { token_slice(token, token_len) }) else {
+        return ERR_NULL_POINTER;
+    };
+    match owner.inner.acquire(engine, token) {
+        Ok(()) => OWNER_GRANTED,
+        Err(Denial::Busy) | Err(Denial::InUse) => OWNER_BUSY,
+    }
+}
+
+/// 1 when the lease was released, 0 when it was not (foreign lease or open use).
+///
+/// # Safety
+/// Same as [`lb_owner_acquire`].
+#[no_mangle]
+pub unsafe extern "C" fn lb_owner_release(
+    handle: *mut LbOwner,
+    engine: u32,
+    token: *const u8,
+    token_len: usize,
+) -> i32 {
+    // SAFETY: the caller guarantees a live handle, as documented on each
+    // function below; a null pointer is checked by `as_mut` itself.
+    let Some(owner) = (unsafe { handle.as_mut() }) else {
+        return 0;
+    };
+    // SAFETY: the caller guarantees `token` is readable for `token_len` bytes.
+    let Some(token) = (unsafe { token_slice(token, token_len) }) else {
+        return 0;
+    };
+    i32::from(owner.inner.release(engine, token))
+}
+
+/// # Safety
+/// Same as [`lb_owner_acquire`].
+#[no_mangle]
+pub unsafe extern "C" fn lb_owner_begin_use(
+    handle: *mut LbOwner,
+    engine: u32,
+    token: *const u8,
+    token_len: usize,
+) -> i32 {
+    // SAFETY: the caller guarantees a live handle, as documented on each
+    // function below; a null pointer is checked by `as_mut` itself.
+    let Some(owner) = (unsafe { handle.as_mut() }) else {
+        return 0;
+    };
+    // SAFETY: the caller guarantees `token` is readable for `token_len` bytes.
+    let Some(token) = (unsafe { token_slice(token, token_len) }) else {
+        return 0;
+    };
+    i32::from(owner.inner.begin_use(engine, token))
+}
+
+/// # Safety
+/// Same as [`lb_owner_acquire`].
+#[no_mangle]
+pub unsafe extern "C" fn lb_owner_end_use(
+    handle: *mut LbOwner,
+    engine: u32,
+    token: *const u8,
+    token_len: usize,
+) -> i32 {
+    // SAFETY: the caller guarantees a live handle, as documented on each
+    // function below; a null pointer is checked by `as_mut` itself.
+    let Some(owner) = (unsafe { handle.as_mut() }) else {
+        return 0;
+    };
+    // SAFETY: the caller guarantees `token` is readable for `token_len` bytes.
+    let Some(token) = (unsafe { token_slice(token, token_len) }) else {
+        return 0;
+    };
+    i32::from(owner.inner.end_use(engine, token))
+}
+
+/// # Safety
+/// Same as [`lb_owner_acquire`].
+#[no_mangle]
+pub unsafe extern "C" fn lb_owner_owns(
+    handle: *mut LbOwner,
+    engine: u32,
+    token: *const u8,
+    token_len: usize,
+) -> i32 {
+    // SAFETY: the caller guarantees a live handle, as documented on each
+    // function below; a null pointer is checked by `as_mut` itself.
+    let Some(owner) = (unsafe { handle.as_mut() }) else {
+        return 0;
+    };
+    // SAFETY: the caller guarantees `token` is readable for `token_len` bytes.
+    let Some(token) = (unsafe { token_slice(token, token_len) }) else {
+        return 0;
+    };
+    i32::from(owner.inner.owns(engine, token))
+}
+
+/// # Safety
+/// `handle` must come from [`lb_owner_new`]; `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn lb_owner_state(handle: *mut LbOwner, out: *mut LbOwnerState) -> i32 {
+    // SAFETY: the caller guarantees a live handle, as documented on each
+    // function below; a null pointer is checked by `as_mut` itself.
+    let Some(owner) = (unsafe { handle.as_mut() }) else {
+        return ERR_NULL_POINTER;
+    };
+    // SAFETY: the caller guarantees `out` is writable.
+    let Some(out) = (unsafe { out.as_mut() }) else {
+        return ERR_NULL_POINTER;
+    };
+    let state = owner.inner.state();
+    out.has_holder = u32::from(state.has_holder);
+    out.holder_engine = state.holder_engine;
+    out.uses = state.uses;
+    out.last_denied = state.last_denied;
+    0
+}
+
+/// Copies the current lease token into `buf`. Returns the full length, so a
+/// caller can grow and retry without losing the value.
+///
+/// # Safety
+/// `buf` must be writable for `cap` bytes when non-null.
+#[no_mangle]
+pub unsafe extern "C" fn lb_owner_token(
+    handle: *mut LbOwner,
+    buf: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    // SAFETY: the caller guarantees a live handle, as documented on each
+    // function below; a null pointer is checked by `as_mut` itself.
+    let Some(owner) = (unsafe { handle.as_mut() }) else {
+        return ERR_NULL_POINTER;
+    };
+    // SAFETY: the caller guarantees `out_len` is writable.
+    let Some(out_len) = (unsafe { out_len.as_mut() }) else {
+        return ERR_NULL_POINTER;
+    };
+    let token = owner.inner.token();
+    *out_len = token.len();
+    if buf.is_null() || cap == 0 {
+        return 0;
+    }
+    let copy_len = token.len().min(cap);
+    // SAFETY: `buf` is writable for `cap` bytes by the caller's contract.
+    unsafe { std::ptr::copy_nonoverlapping(token.as_ptr(), buf, copy_len) };
+    0
+}
+
+/// # Safety
+/// `handle` must come from [`lb_owner_new`].
+#[no_mangle]
+pub unsafe extern "C" fn lb_owner_reset(handle: *mut LbOwner) -> i32 {
+    // SAFETY: the caller guarantees a live handle, as documented on each
+    // function below; a null pointer is checked by `as_mut` itself.
+    let Some(owner) = (unsafe { handle.as_mut() }) else {
+        return ERR_NULL_POINTER;
+    };
+    owner.inner.reset();
+    0
+}
+
+#[cfg(test)]
+mod owner_ffi_tests {
+    use super::*;
+
+    #[test]
+    fn the_c_abi_forwards_ownership_exactly() {
+        let handle = lb_owner_new();
+        assert!(!handle.is_null());
+        let token = b"lease-1";
+        // SAFETY: the handle is live and the token outlives every call.
+        unsafe {
+            assert_eq!(
+                lb_owner_acquire(handle, 0, token.as_ptr(), token.len()),
+                OWNER_GRANTED
+            );
+            assert_eq!(
+                lb_owner_acquire(handle, 0, token.as_ptr(), token.len()),
+                OWNER_GRANTED
+            );
+            assert_eq!(
+                lb_owner_acquire(handle, 1, token.as_ptr(), token.len()),
+                OWNER_BUSY
+            );
+            assert_eq!(
+                lb_owner_begin_use(handle, 0, token.as_ptr(), token.len()),
+                1
+            );
+            assert_eq!(lb_owner_release(handle, 0, token.as_ptr(), token.len()), 0);
+            assert_eq!(lb_owner_end_use(handle, 0, token.as_ptr(), token.len()), 1);
+            assert_eq!(lb_owner_owns(handle, 1, token.as_ptr(), token.len()), 0);
+            let mut state = LbOwnerState::default();
+            assert_eq!(lb_owner_state(handle, &mut state), 0);
+            assert_eq!(state.has_holder, 1);
+            assert_eq!(state.holder_engine, 0);
+            assert_eq!(state.uses, 0);
+            assert_eq!(state.last_denied, 1);
+            let mut length = 0usize;
+            assert_eq!(
+                lb_owner_token(handle, std::ptr::null_mut(), 0, &mut length),
+                0
+            );
+            assert_eq!(length, token.len());
+            let mut buffer = vec![0u8; length];
+            assert_eq!(
+                lb_owner_token(handle, buffer.as_mut_ptr(), buffer.len(), &mut length),
+                0
+            );
+            assert_eq!(&buffer[..], token);
+            assert_eq!(lb_owner_release(handle, 0, token.as_ptr(), token.len()), 1);
+            assert_eq!(lb_owner_state(handle, &mut state), 0);
+            assert_eq!(state.has_holder, 0);
+            lb_owner_free(handle);
+        }
+    }
+
+    #[test]
+    fn null_handles_are_rejected_instead_of_dereferenced() {
+        let token = b"x";
+        // SAFETY: null handles are documented to be rejected.
+        unsafe {
+            assert_eq!(
+                lb_owner_acquire(std::ptr::null_mut(), 0, token.as_ptr(), token.len()),
+                ERR_NULL_POINTER
+            );
+            assert_eq!(
+                lb_owner_release(std::ptr::null_mut(), 0, token.as_ptr(), token.len()),
+                0
+            );
+            assert_eq!(
+                lb_owner_state(std::ptr::null_mut(), std::ptr::null_mut()),
+                ERR_NULL_POINTER
+            );
+            lb_owner_free(std::ptr::null_mut());
+        }
     }
 }

@@ -247,6 +247,140 @@ Java_com_littlebit_chat_engine_RustCore_nativeStreamFeed(
 #endif
 }
 
+// ---------------------------------------------------------------------------
+// Ownership (T45). The Rust core is the single authority; these are pure
+// forwards. Tokens cross as UTF-8 byte arrays because a lease token is opaque.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct TokenRef {
+    jbyteArray array = nullptr;
+    jbyte * bytes = nullptr;
+    jsize length = 0;
+
+    TokenRef(JNIEnv * env, jbyteArray value) : array(value) {
+        if (array != nullptr) {
+            length = env->GetArrayLength(array);
+            if (length > 0) bytes = env->GetByteArrayElements(array, nullptr);
+        }
+    }
+    ~TokenRef() = default;
+    TokenRef(const TokenRef &) = delete;
+    TokenRef & operator=(const TokenRef &) = delete;
+
+    void release(JNIEnv * env) {
+        if (bytes != nullptr) {
+            env->ReleaseByteArrayElements(array, bytes, JNI_ABORT);
+            bytes = nullptr;
+        }
+    }
+    const uint8_t * data() const { return reinterpret_cast<const uint8_t *>(bytes); }
+    size_t size() const { return static_cast<size_t>(length); }
+    bool valid() const { return length == 0 || bytes != nullptr; }
+};
+
+}  // namespace
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_littlebit_chat_engine_RustCore_nativeOwnerNew(JNIEnv *, jobject) {
+#if LB_HAS_CORE
+    return reinterpret_cast<jlong>(lb_owner_new());
+#else
+    return 0;
+#endif
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_littlebit_chat_engine_RustCore_nativeOwnerFree(JNIEnv *, jobject, jlong handle) {
+#if LB_HAS_CORE
+    if (handle != 0) lb_owner_free(reinterpret_cast<LbOwner *>(handle));
+#else
+    (void)handle;
+#endif
+}
+
+#if LB_HAS_CORE
+#define LB_OWNER_IMPL(fn, call)                                                        \
+    extern "C" JNIEXPORT jint JNICALL                                                  \
+        Java_com_littlebit_chat_engine_RustCore_##fn(                                   \
+            JNIEnv * env, jobject, jlong handle, jint engine, jbyteArray token) {       \
+        if (handle == 0) return -1;                                                    \
+        TokenRef ref(env, token);                                                      \
+        if (!ref.valid()) return -1;                                                   \
+        const jint result = call(reinterpret_cast<LbOwner *>(handle),                   \
+                                 static_cast<uint32_t>(engine), ref.data(), ref.size()); \
+        ref.release(env);                                                              \
+        return result;                                                                 \
+    }
+#else
+#define LB_OWNER_IMPL(fn, call)                                                        \
+    extern "C" JNIEXPORT jint JNICALL                                                  \
+        Java_com_littlebit_chat_engine_RustCore_##fn(                                   \
+            JNIEnv * env, jobject, jlong handle, jint engine, jbyteArray token) {       \
+        (void)env; (void)handle; (void)engine; (void)token;                            \
+        return 0;                                                                      \
+    }
+#endif
+
+LB_OWNER_IMPL(nativeOwnerAcquire, lb_owner_acquire)
+LB_OWNER_IMPL(nativeOwnerRelease, lb_owner_release)
+LB_OWNER_IMPL(nativeOwnerBeginUse, lb_owner_begin_use)
+LB_OWNER_IMPL(nativeOwnerEndUse, lb_owner_end_use)
+LB_OWNER_IMPL(nativeOwnerOwns, lb_owner_owns)
+
+// Returns {hasHolder, holderEngine, uses, lastDenied} or null.
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_littlebit_chat_engine_RustCore_nativeOwnerState(JNIEnv * env, jobject, jlong handle) {
+#if LB_HAS_CORE
+    if (handle == 0) return nullptr;
+    LbOwnerState state{};
+    if (lb_owner_state(reinterpret_cast<LbOwner *>(handle), &state) != 0) return nullptr;
+    const jint values[4] = {
+        static_cast<jint>(state.has_holder),
+        static_cast<jint>(state.holder_engine),
+        static_cast<jint>(state.uses),
+        static_cast<jint>(state.last_denied),
+    };
+    return to_int_array(env, values, 4);
+#else
+    (void)env; (void)handle;
+    return nullptr;
+#endif
+}
+
+// Current lease token, or null when the engine is free / the core is absent.
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_littlebit_chat_engine_RustCore_nativeOwnerToken(JNIEnv * env, jobject, jlong handle) {
+#if LB_HAS_CORE
+    if (handle == 0) return nullptr;
+    size_t needed = 0;
+    if (lb_owner_token(reinterpret_cast<LbOwner *>(handle), nullptr, 0, &needed) != 0) return nullptr;
+    if (needed == 0) return nullptr;
+    std::vector<jbyte> buffer(needed + 1);
+    if (lb_owner_token(reinterpret_cast<LbOwner *>(handle), reinterpret_cast<uint8_t *>(buffer.data()),
+                       buffer.size(), &needed) != 0) {
+        return nullptr;
+    }
+    jbyteArray result = env->NewByteArray(static_cast<jsize>(needed));
+    if (result == nullptr) return nullptr;
+    env->SetByteArrayRegion(result, 0, static_cast<jsize>(needed), buffer.data());
+    return result;
+#else
+    (void)env; (void)handle;
+    return nullptr;
+#endif
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_littlebit_chat_engine_RustCore_nativeOwnerReset(JNIEnv *, jobject, jlong handle) {
+#if LB_HAS_CORE
+    if (handle != 0) lb_owner_reset(reinterpret_cast<LbOwner *>(handle));
+#else
+    (void)handle;
+#endif
+}
+
 // Returns {prompt, notes, history, output, overflow, used} or null.
 extern "C" JNIEXPORT jintArray JNICALL
 Java_com_littlebit_chat_engine_RustCore_nativeWindowPlan(

@@ -158,6 +158,92 @@ internal object RustCore {
         val reasoningOpened: Boolean,
     )
 
+    // ---------------------------------------------------------------- ownership
+
+    /** Rust replied "granted" to an ownership request. */
+    const val OWNER_GRANTED = 0
+
+    /** Rust replied "another lease owns the engine". */
+    const val OWNER_BUSY = 1
+
+    /** `null` engine ordinal reported by the core (no holder). */
+    const val OWNER_NO_ENGINE = 0xFFFF
+
+    /** Opens the process-wide ownership state, or 0 when the core is absent. */
+    fun ownerOpen(): Long {
+        if (!isAvailable) return 0L
+        return runCatching { nativeOwnerNew() }.getOrDefault(0L)
+    }
+
+    fun ownerClose(handle: Long) {
+        if (handle == 0L) return
+        runCatching { nativeOwnerFree(handle) }
+    }
+
+    /** [OWNER_GRANTED], [OWNER_BUSY], or -1 when the bridge is unavailable. */
+    fun ownerAcquire(handle: Long, engine: Int, token: String): Int =
+        ownerCall(handle, engine, token) { h, e, t -> nativeOwnerAcquire(h, e, t) }
+
+    fun ownerRelease(handle: Long, engine: Int, token: String): Boolean =
+        ownerCall(handle, engine, token) { h, e, t -> nativeOwnerRelease(h, e, t) } != 0
+
+    fun ownerBeginUse(handle: Long, engine: Int, token: String): Boolean =
+        ownerCall(handle, engine, token) { h, e, t -> nativeOwnerBeginUse(h, e, t) } != 0
+
+    fun ownerEndUse(handle: Long, engine: Int, token: String): Boolean =
+        ownerCall(handle, engine, token) { h, e, t -> nativeOwnerEndUse(h, e, t) } != 0
+
+    fun ownerOwns(handle: Long, engine: Int, token: String): Boolean =
+        ownerCall(handle, engine, token) { h, e, t -> nativeOwnerOwns(h, e, t) } != 0
+
+    private inline fun ownerCall(
+        handle: Long,
+        engine: Int,
+        token: String,
+        call: (Long, Int, ByteArray) -> Int,
+    ): Int {
+        if (handle == 0L) return -1
+        return runCatching { call(handle, engine, token.toByteArray(Charsets.UTF_8)) }.getOrDefault(-1)
+    }
+
+    /** `{hasHolder, holderEngine, uses, lastDenied}`, or null when unavailable. */
+    fun ownerState(handle: Long): IntArray? {
+        if (handle == 0L) return null
+        return runCatching { nativeOwnerState(handle) }.getOrNull()
+    }
+
+    /** The current lease token, or null when the engine is free. */
+    fun ownerToken(handle: Long): String? {
+        if (handle == 0L) return null
+        val bytes = runCatching { nativeOwnerToken(handle) }.getOrNull() ?: return null
+        return if (bytes.isEmpty()) null else String(bytes, Charsets.UTF_8)
+    }
+
+    fun ownerReset(handle: Long) {
+        if (handle == 0L) return
+        runCatching { nativeOwnerReset(handle) }
+    }
+
+    private external fun nativeOwnerNew(): Long
+
+    private external fun nativeOwnerFree(handle: Long)
+
+    private external fun nativeOwnerAcquire(handle: Long, engine: Int, token: ByteArray): Int
+
+    private external fun nativeOwnerRelease(handle: Long, engine: Int, token: ByteArray): Int
+
+    private external fun nativeOwnerBeginUse(handle: Long, engine: Int, token: ByteArray): Int
+
+    private external fun nativeOwnerEndUse(handle: Long, engine: Int, token: ByteArray): Int
+
+    private external fun nativeOwnerOwns(handle: Long, engine: Int, token: ByteArray): Int
+
+    private external fun nativeOwnerState(handle: Long): IntArray?
+
+    private external fun nativeOwnerToken(handle: Long): ByteArray?
+
+    private external fun nativeOwnerReset(handle: Long)
+
     private external fun nativeStreamNew(): Long
 
     private external fun nativeStreamFree(handle: Long)

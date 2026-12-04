@@ -75,6 +75,26 @@ uint32_t lb_core_version(void);
 
 LbStream *lb_stream_new(void);
 void lb_stream_free(LbStream *handle);
+typedef struct LbOwner LbOwner;
+
+typedef struct LbOwnerState {
+    uint32_t has_holder;
+    uint32_t holder_engine;
+    uint32_t uses;
+    uint32_t last_denied;
+} LbOwnerState;
+
+LbOwner *lb_owner_new(void);
+void lb_owner_free(LbOwner *handle);
+int32_t lb_owner_acquire(LbOwner *handle, uint32_t engine, const uint8_t *token, size_t token_len);
+int32_t lb_owner_release(LbOwner *handle, uint32_t engine, const uint8_t *token, size_t token_len);
+int32_t lb_owner_begin_use(LbOwner *handle, uint32_t engine, const uint8_t *token, size_t token_len);
+int32_t lb_owner_end_use(LbOwner *handle, uint32_t engine, const uint8_t *token, size_t token_len);
+int32_t lb_owner_owns(LbOwner *handle, uint32_t engine, const uint8_t *token, size_t token_len);
+int32_t lb_owner_state(LbOwner *handle, LbOwnerState *out);
+int32_t lb_owner_token(LbOwner *handle, uint8_t *buf, size_t cap, size_t *out_len);
+int32_t lb_owner_reset(LbOwner *handle);
+
 int32_t lb_stream_feed(LbStream *handle, const uint8_t *input, size_t input_len,
                        uint32_t streaming, uint8_t *answer, size_t answer_cap,
                        uint8_t *reasoning, size_t reasoning_cap, LbChunk *out);

@@ -138,7 +138,8 @@ jobs:
           test -f "$archive"
           # Fail the build if the ABI Kotlin calls was not actually exported.
           for symbol in lb_core_version lb_plan lb_memory_estimate lb_kv_bytes \
-                        lb_window_plan lb_gguf_validate lb_stream_new lb_stream_feed; do
+                        lb_window_plan lb_gguf_validate lb_stream_new lb_stream_feed \
+                        lb_owner_new lb_owner_acquire lb_owner_release lb_owner_state; do
             nm --defined-only "$archive" | grep -q " T $symbol$" \
               || { echo "missing ABI symbol: $symbol"; exit 1; }
           done
