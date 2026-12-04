@@ -107,6 +107,63 @@ internal object RustCore {
         return runCatching { nativeWindowPlan(window, prompt, notes, reserve, history) }.getOrNull()
     }
 
+    /**
+     * Opens a native streaming splitter. Returns 0 when the core is absent, so a
+     * caller keeps its own parser instead of reconstructing the algorithm here.
+     */
+    fun streamOpen(): Long {
+        if (!isAvailable) return 0L
+        return runCatching { nativeStreamNew() }.getOrDefault(0L)
+    }
+
+    fun streamClose(handle: Long) {
+        if (handle == 0L) return
+        runCatching { nativeStreamFree(handle) }
+    }
+
+    /**
+     * Feeds one delta, returning `answer`, `reasoning` and the splitter state, or
+     * null when the core is absent.
+     */
+    fun streamFeed(handle: Long, delta: String, streaming: Boolean): StreamChunk? {
+        if (handle == 0L || delta.isEmpty()) return null
+        val packed = runCatching { nativeStreamFeed(handle, delta.toByteArray(Charsets.UTF_8), streaming) }
+            .getOrNull() ?: return null
+        if (packed.size < 12) return null
+        fun intAt(index: Int): Int =
+            ((packed[index].toInt() and 0xFF) shl 24) or
+                ((packed[index + 1].toInt() and 0xFF) shl 16) or
+                ((packed[index + 2].toInt() and 0xFF) shl 8) or
+                (packed[index + 3].toInt() and 0xFF)
+        val answerLength = intAt(0)
+        val reasoningLength = intAt(4)
+        if (answerLength < 0 || reasoningLength < 0) return null
+        if (12 + answerLength + reasoningLength > packed.size) return null
+        val flags = packed[8].toInt()
+        return StreamChunk(
+            answer = String(packed, 12, answerLength, Charsets.UTF_8),
+            reasoning = String(packed, 12 + answerLength, reasoningLength, Charsets.UTF_8),
+            inReasoning = flags and 1 != 0,
+            reasoningClosed = flags and 2 != 0,
+            reasoningOpened = flags and 4 != 0,
+        )
+    }
+
+    /** One segment of a streamed reply, split into visible answer and reasoning. */
+    data class StreamChunk(
+        val answer: String,
+        val reasoning: String,
+        val inReasoning: Boolean,
+        val reasoningClosed: Boolean,
+        val reasoningOpened: Boolean,
+    )
+
+    private external fun nativeStreamNew(): Long
+
+    private external fun nativeStreamFree(handle: Long)
+
+    private external fun nativeStreamFeed(handle: Long, delta: ByteArray, streaming: Boolean): ByteArray?
+
     private external fun nativeAbiVersion(): Int
 
     private external fun nativePlan(

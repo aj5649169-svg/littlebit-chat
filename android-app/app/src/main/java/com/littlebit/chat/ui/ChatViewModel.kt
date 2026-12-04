@@ -3902,6 +3902,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 completedSeconds?.let { elapsed -> ui { lastThinkingSeconds = elapsed } }
             }
         }
+        // T42: when this build carries the Rust core, the incremental native
+        // splitter is the authority for the reasoning clock, so a control tag
+        // split across two callback pieces is detected once instead of being
+        // re-scanned from the whole buffer. Without the core the accumulated
+        // scan below is used unchanged.
+        val segmenter = com.littlebit.chat.engine.StreamSegmenter.open()
+        var segmentReasoningStart = 0L
+        if (segmenter != null) {
+            segmenter.feed(output.toString())
+            if (reasoningTracker.thinkingStartedMs > 0L) {
+                segmentReasoningStart = reasoningTracker.thinkingStartedMs
+            }
+        }
         val maxDelimLen = maxOf(
             ThinkBlocks.SHORT_OPEN.length,
             ThinkBlocks.SHORT_CLOSE.length,
@@ -3917,17 +3930,32 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         var pieces = 0
         val accept: (String) -> Unit = { piece ->
             if (stopRequested) engine.stop()
-            val scanStart = (output.length - maxDelimLen).coerceAtLeast(0)
             output.append(piece)
             val now = android.os.SystemClock.elapsedRealtime()
-            val prevStarted = reasoningTracker.thinkingStartedMs
-            val completed = reasoningTracker.onAccumulated(output, scanStart, now)
-            if (prevStarted == 0L && reasoningTracker.thinkingStartedMs > 0L) {
-                val started = reasoningTracker.thinkingStartedMs
-                ui { thinkingStartMs = started }
-            }
-            if (completed != null) {
-                ui { lastThinkingSeconds = completed }
+            if (segmenter != null) {
+                val segment = segmenter.feed(piece)
+                if (segment != null) {
+                    if (segment.reasoningOpened && segmentReasoningStart == 0L) {
+                        segmentReasoningStart = now
+                        ui { thinkingStartMs = now }
+                    }
+                    if (segment.reasoningClosed && segmentReasoningStart > 0L) {
+                        val seconds = ((now - segmentReasoningStart).coerceAtLeast(100L)) / 1000.0
+                        segmentReasoningStart = 0L
+                        ui { lastThinkingSeconds = seconds }
+                    }
+                }
+            } else {
+                val scanStart = (output.length - piece.length - maxDelimLen).coerceAtLeast(0)
+                val prevStarted = reasoningTracker.thinkingStartedMs
+                val completed = reasoningTracker.onAccumulated(output, scanStart, now)
+                if (prevStarted == 0L && reasoningTracker.thinkingStartedMs > 0L) {
+                    val started = reasoningTracker.thinkingStartedMs
+                    ui { thinkingStartMs = started }
+                }
+                if (completed != null) {
+                    ui { lastThinkingSeconds = completed }
+                }
             }
             // At most one Compose update per 32 ms window; the final text is
             // flushed immediately after the native call returns.
@@ -4051,6 +4079,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         } finally {
             if (guardArmed) VulkanCrashGuard.clear(getApplication<Application>().filesDir)
             nativeCallActive = false
+            segmenter?.close()
         }
         val nativeReturnedAt = android.os.SystemClock.elapsedRealtime()
         nativeReturnedAtMs = nativeReturnedAt

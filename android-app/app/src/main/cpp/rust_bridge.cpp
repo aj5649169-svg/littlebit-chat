@@ -11,6 +11,7 @@
 #include <jni.h>
 
 #include <cstdint>
+#include <vector>
 
 #ifdef LITTLEBIT_RUST_CORE
 #include "littlebit_core.h"
@@ -149,6 +150,92 @@ Java_com_littlebit_chat_engine_RustCore_nativeKvBytes(
 #else
     (void)layers; (void)kvHeads; (void)headDim; (void)context; (void)q8;
     return 0;
+#endif
+}
+
+// Streaming splitter handle, or 0 when the core is absent.
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_littlebit_chat_engine_RustCore_nativeStreamNew(JNIEnv *, jobject) {
+#if LB_HAS_CORE
+    return reinterpret_cast<jlong>(lb_stream_new());
+#else
+    return 0;
+#endif
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_littlebit_chat_engine_RustCore_nativeStreamFree(JNIEnv *, jobject, jlong handle) {
+#if LB_HAS_CORE
+    if (handle != 0) lb_stream_free(reinterpret_cast<LbStream *>(handle));
+#else
+    (void)handle;
+#endif
+}
+
+// Feeds one delta and returns a single byte array so no text can be lost to a
+// small caller buffer:
+//   [0..3]   answer byte length, big endian
+//   [4..7]   reasoning byte length, big endian
+//   [8]      flags: bit 0 = in reasoning, bit 1 = reasoning closed, bit 2 = opened
+//   [12..]   answer bytes, then reasoning bytes, both UTF-8
+// Returns null when the core is absent or the handle is invalid; the caller then
+// keeps its own parser.
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_littlebit_chat_engine_RustCore_nativeStreamFeed(
+    JNIEnv * env, jobject, jlong handle, jbyteArray input, jboolean streaming) {
+#if LB_HAS_CORE
+    if (handle == 0) return nullptr;
+    const jsize inputLength = input == nullptr ? 0 : env->GetArrayLength(input);
+    jbyte * raw = nullptr;
+    if (inputLength > 0) {
+        raw = env->GetByteArrayElements(input, nullptr);
+        if (raw == nullptr) return nullptr;
+    }
+    // Worst case one byte per input byte in each segment, plus the header.
+    const jsize capacity = inputLength * 2 + 64;
+    std::vector<jbyte> answer(static_cast<size_t>(inputLength + 8));
+    std::vector<jbyte> reasoning(static_cast<size_t>(inputLength + 8));
+    (void)capacity;
+    LbChunk chunk{};
+    const int32_t rc = lb_stream_feed(
+        reinterpret_cast<LbStream *>(handle),
+        reinterpret_cast<const uint8_t *>(raw), static_cast<size_t>(inputLength),
+        streaming == JNI_TRUE ? 1u : 0u,
+        reinterpret_cast<uint8_t *>(answer.data()), answer.size(),
+        reinterpret_cast<uint8_t *>(reasoning.data()), reasoning.size(), &chunk);
+    if (raw != nullptr) env->ReleaseByteArrayElements(input, raw, JNI_ABORT);
+    if (rc != 0) return nullptr;
+
+    const jsize total = 12 + static_cast<jsize>(chunk.answer_len) + static_cast<jsize>(chunk.reasoning_len);
+    std::vector<jbyte> packed(static_cast<size_t>(total));
+    packed[0] = static_cast<jbyte>((chunk.answer_len >> 24) & 0xFF);
+    packed[1] = static_cast<jbyte>((chunk.answer_len >> 16) & 0xFF);
+    packed[2] = static_cast<jbyte>((chunk.answer_len >> 8) & 0xFF);
+    packed[3] = static_cast<jbyte>(chunk.answer_len & 0xFF);
+    packed[4] = static_cast<jbyte>((chunk.reasoning_len >> 24) & 0xFF);
+    packed[5] = static_cast<jbyte>((chunk.reasoning_len >> 16) & 0xFF);
+    packed[6] = static_cast<jbyte>((chunk.reasoning_len >> 8) & 0xFF);
+    packed[7] = static_cast<jbyte>(chunk.reasoning_len & 0xFF);
+    packed[8] = static_cast<jbyte>(
+        (chunk.in_reasoning != 0 ? 1 : 0) |
+        (chunk.reasoning_closed != 0 ? 2 : 0) |
+        (chunk.reasoning_opened != 0 ? 4 : 0));
+    packed[9] = 0;
+    packed[10] = 0;
+    packed[11] = 0;
+    for (jsize i = 0; i < static_cast<jsize>(chunk.answer_len); ++i) {
+        packed[12 + i] = answer[static_cast<size_t>(i)];
+    }
+    for (jsize i = 0; i < static_cast<jsize>(chunk.reasoning_len); ++i) {
+        packed[12 + static_cast<jsize>(chunk.answer_len) + i] = reasoning[static_cast<size_t>(i)];
+    }
+    jbyteArray result = env->NewByteArray(total);
+    if (result == nullptr) return nullptr;
+    env->SetByteArrayRegion(result, 0, total, packed.data());
+    return result;
+#else
+    (void)env; (void)handle; (void)input; (void)streaming;
+    return nullptr;
 #endif
 }
 

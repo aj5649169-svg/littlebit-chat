@@ -61,7 +61,23 @@ typedef struct LbGguf {
     int32_t status;
 } LbGguf;
 
+typedef struct LbStream LbStream;
+
+typedef struct LbChunk {
+    uint32_t answer_len;
+    uint32_t reasoning_len;
+    uint32_t in_reasoning;
+    uint32_t reasoning_closed;
+    uint32_t reasoning_opened;
+} LbChunk;
+
 uint32_t lb_core_version(void);
+
+LbStream *lb_stream_new(void);
+void lb_stream_free(LbStream *handle);
+int32_t lb_stream_feed(LbStream *handle, const uint8_t *input, size_t input_len,
+                       uint32_t streaming, uint8_t *answer, size_t answer_cap,
+                       uint8_t *reasoning, size_t reasoning_cap, LbChunk *out);
 
 int32_t lb_plan(uint32_t big_cores, uint32_t little_cores,
                 uint64_t total_ram_mib, uint64_t available_ram_mib,

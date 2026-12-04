@@ -13,6 +13,116 @@ use crate::context;
 use crate::device::{self, DeviceFacts, Requested};
 use crate::memory::{self, KvGeometry};
 use crate::model;
+use crate::stream::TagSplitter;
+
+/// Opaque streaming splitter owned by the caller through [`lb_stream_new`] and
+/// [`lb_stream_free`]. Never dereferenced by Kotlin; it only holds a token.
+#[derive(Debug, Default)]
+pub struct LbStream {
+    splitter: TagSplitter,
+}
+
+/// One feed result, copied into caller-provided buffers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct LbChunk {
+    pub answer_len: u32,
+    pub reasoning_len: u32,
+    /// 1 when the splitter is inside a reasoning block after this chunk.
+    pub in_reasoning: u32,
+    /// 1 when a reasoning block ended during this chunk.
+    pub reasoning_closed: u32,
+    /// 1 when a reasoning block started during this chunk.
+    pub reasoning_opened: u32,
+}
+
+/// Allocate a streaming splitter. Returns null only when allocation fails.
+#[no_mangle]
+pub extern "C" fn lb_stream_new() -> *mut LbStream {
+    Box::into_raw(Box::new(LbStream::default()))
+}
+
+/// Free a splitter created by [`lb_stream_new`]. Null is a no-op.
+///
+/// # Safety
+/// `handle` must be null or a pointer returned by [`lb_stream_new`] that has not
+/// already been freed.
+#[no_mangle]
+pub unsafe extern "C" fn lb_stream_free(handle: *mut LbStream) {
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: the caller guarantees the pointer came from `lb_stream_new` and is
+    // freed exactly once.
+    drop(unsafe { Box::from_raw(handle) });
+}
+
+/// Feed UTF-8 bytes and copy the resulting segments into the caller's buffers.
+///
+/// Returns 0 on success or a negative error code. Buffers that are too small are
+/// filled with `needed - 1` bytes and the call still returns 0 with the real
+/// length in `LbChunk`, so a caller can grow and retry without losing text.
+///
+/// # Safety
+/// `handle` must come from [`lb_stream_new`]. `input` must be readable for
+/// `input_len` bytes. `answer`/`reasoning` must be writable for their capacities.
+#[no_mangle]
+pub unsafe extern "C" fn lb_stream_feed(
+    handle: *mut LbStream,
+    input: *const u8,
+    input_len: usize,
+    streaming: u32,
+    answer: *mut u8,
+    answer_cap: usize,
+    reasoning: *mut u8,
+    reasoning_cap: usize,
+    out: *mut LbChunk,
+) -> i32 {
+    if handle.is_null() || out.is_null() {
+        return ERR_NULL_POINTER;
+    }
+    // SAFETY: the caller guarantees `handle` points to a live LbStream.
+    let stream = unsafe { &mut *handle };
+    // SAFETY: the caller guarantees `out` is writable.
+    let out = unsafe { &mut *out };
+    *out = LbChunk::default();
+
+    let text = if input.is_null() || input_len == 0 {
+        String::new()
+    } else {
+        // SAFETY: the caller guarantees `input` is readable for `input_len`.
+        let bytes = unsafe { std::slice::from_raw_parts(input, input_len) };
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+
+    let was_reasoning = stream.splitter.in_reasoning();
+    let delta = stream.splitter.feed(&text, streaming != 0);
+    let now_reasoning = stream.splitter.in_reasoning();
+    out.in_reasoning = u32::from(now_reasoning);
+    out.reasoning_opened = u32::from(!was_reasoning && now_reasoning);
+    out.reasoning_closed = u32::from(was_reasoning && !now_reasoning);
+
+    // SAFETY: the buffers are caller-owned and each copy is bounded by its
+    // capacity; `copy_from_slice` cannot overrun.
+    out.answer_len = copy_out(delta.answer.as_bytes(), answer, answer_cap) as u32;
+    out.reasoning_len = copy_out(delta.reasoning.as_bytes(), reasoning, reasoning_cap) as u32;
+    0
+}
+
+/// Copy as much of `source` as fits, always NUL-terminating when capacity > 0.
+fn copy_out(source: &[u8], destination: *mut u8, capacity: usize) -> usize {
+    if destination.is_null() || capacity == 0 {
+        return source.len();
+    }
+    let copy_len = source.len().min(capacity.saturating_sub(1));
+    // SAFETY: `destination` is writable for `capacity` bytes by the caller's
+    // contract, and `copy_len < capacity` leaves room for the terminator.
+    unsafe {
+        std::ptr::copy_nonoverlapping(source.as_ptr(), destination, copy_len);
+        *destination.add(copy_len) = 0;
+    }
+    source.len()
+}
 
 /// Result of [`lb_plan`].
 #[derive(Clone, Copy, Debug, Default)]
