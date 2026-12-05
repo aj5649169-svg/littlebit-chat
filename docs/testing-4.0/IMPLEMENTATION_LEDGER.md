@@ -513,7 +513,7 @@ Not verified: Kotlin unit tests (`ToolOrchestratorTest`, `MultimodalBudgetTest`,
   was transient. Follow-up CI for the repair is tracked by its pushed SHA.
 - **NOT RUN:** release APKs, real model smoke tests, and physical-device memory, SAF and GPU tests.
 
-## T46–T49 completion batch (unpushed at the time of writing)
+## T46–T49 completion batch (pushed as `fb20ab4`, corrected by `9fc5e40`)
 
 ### T46 — model-driven tool invocation and result integration
 - `plugins/ToolProtocol.kt` (new): the only model-facing contract. One fenced
@@ -597,3 +597,26 @@ Not verified: Kotlin unit tests (`ToolOrchestratorTest`, `MultimodalBudgetTest`,
   `liveSafety = null` for the "measurement wins" case and leaves clamping to the dedicated test.
 - The `ifEmpty`/`takeIf` tidy and the `MeasuredProfile.record` KDoc correction ride with that fix;
   neither changes behaviour.
+
+### CI on `9fc5e40` (the corrective push)
+- Build Android APK `47492504006`, job `145588202090`: **success** (07:08:28–07:16:07).
+  `Test and build debug APK (fast PR checks)` passed (07:10:31–07:15:41): both editions' JVM
+  unit-test tasks, both debug compiles and both debug APKs. `Verify the native build linked the
+  Rust core`, `Verify permissions and JNI exports in both APKs`, `Archive native symbols with
+  Build IDs` and `Upload debug APK artifact` all succeeded. `Build optimized release APK`,
+  release-APK verification and the release artifact upload were skipped because the `full-build`
+  label is absent, which is the workflow's documented behaviour.
+- Remaining analyzers on this SHA are recorded in "Final CI state on `9fc5e40`" below.
+
+### Final CI state on `9fc5e40` — all five PR workflows
+| Workflow | Run / job | Conclusion | What the result proves |
+|---|---|---|---|
+| Rust policy core | `47492503963` | success (07:08:25–07:09:02) | `cargo fmt --check`, `clippy -D warnings`, `cargo test` and the C-ABI harness on the pushed tree |
+| Static analysis | `47492503994` | success | Detekt (job `145588202427`, 07:08:28–07:08:39) and `Run lint for both flavors` (job `145588202559`) |
+| Qodana | `47492503962` | success (07:08:25–07:15:58) | JVM inspection gate |
+| CodeQL Advanced | `47492504026` | success | actions / python / java-kotlin (both editions compiled 07:11:06–07:14:33) / c-cpp (07:09:03–07:24:05) all success |
+| Build Android APK | `47492504006` | success | debug: `testOfflineDebugUnitTest` + `testStandardDebugUnitTest`, both compiles, both debug APKs, native-link and JNI-export verification, debug artifact upload; release path skipped (`full-build` label absent) |
+
+Status vocabulary for this batch: **IMPLEMENTED** (T46–T49 source), **HOST-VERIFIED** (Rust/C-ABI
+harness only), **CI-VERIFIED** (the five runs above), **DEVICE-VERIFIED** — *none*, **NOT RUN**
+(tokens/s, TTFT, thermal, on-device ASR latency, cross-device matrix).
