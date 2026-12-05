@@ -205,6 +205,11 @@ class OfflineAsrController(context: Context) {
                     _message.value = text
                 }
             }
+            // T47: one stage line per session, so a slow transcription is
+            // visible in diagnostics instead of only as a late transcript.
+            created.onStages = { _, line ->
+                com.littlebit.chat.data.Diagnostics.record("asr", "ASR_STAGES", line)
+            }
             created.onStopped = { id ->
                 onMain {
                     if (stale(created, id)) return@onMain

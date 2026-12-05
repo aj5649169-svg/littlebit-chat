@@ -159,27 +159,47 @@ object VisionImagePreprocessor {
         return applyOrientation(sampled, readOrientation(file), maxEdge)
     }
 
+    /**
+     * Source size that, once [orientation] is applied, produces exactly the
+     * fitted display size. Pure integer maths, so the scale-before-rotate order
+     * is unit-tested without a device.
+     */
+    fun preRotationSize(
+        width: Int,
+        height: Int,
+        orientation: Int,
+        maxEdge: Int = DEFAULT_MAX_EDGE,
+    ): Pair<Int, Int> {
+        val swap = swapsAxes(orientation)
+        val (targetWidth, targetHeight) = fitWithin(
+            if (swap) height else width,
+            if (swap) width else height,
+            maxEdge,
+        )
+        return if (swap) targetHeight to targetWidth else targetWidth to targetHeight
+    }
+
     /** Rotates, optionally mirrors, and scales to the long-edge cap. */
     fun applyOrientation(bitmap: Bitmap, orientation: Int, maxEdge: Int = DEFAULT_MAX_EDGE): Bitmap {
         // The cap applies to the image as displayed, so the orientation is
         // resolved first and the aspect ratio is fitted afterwards. Scaling
         // before a 90°/270° rotation used to squeeze portrait photos back into
         // their unrotated aspect ratio.
-        val swap = swapsAxes(orientation)
-        val orientedWidth = if (swap) bitmap.height else bitmap.width
-        val orientedHeight = if (swap) bitmap.width else bitmap.height
-        val (targetWidth, targetHeight) = fitWithin(orientedWidth, orientedHeight, maxEdge)
+        // T47: scale to the pre-rotation size *before* applying the matrix. The
+        // previous order rotated the sampled bitmap first, allocating a second
+        // full-size frame (a 4000x3000 capture is 48 MB) before scaling it down;
+        // on a memory-tight device that is the difference between a decode and a
+        // kill. The matrix still produces exactly the fitted, oriented size.
+        val (preWidth, preHeight) = preRotationSize(bitmap.width, bitmap.height, orientation, maxEdge)
+        var source = bitmap
+        if (source.width != preWidth || source.height != preHeight) {
+            source = source.scale(preWidth, preHeight, true)
+            if (source !== bitmap) bitmap.recycle()
+        }
         val matrix = orientationMatrix(orientation)
-        if (matrix.isIdentity && targetWidth == bitmap.width && targetHeight == bitmap.height) {
-            return bitmap
-        }
-        val result = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-        if (result !== bitmap) bitmap.recycle()
-        if (result.width != targetWidth || result.height != targetHeight) {
-            val exact = result.scale(targetWidth, targetHeight, true)
-            if (exact !== result) result.recycle()
-            return exact
-        }
+        if (matrix.isIdentity) return source
+        val result = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        if (result !== source) source.recycle()
         return result
     }
 

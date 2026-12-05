@@ -202,6 +202,13 @@ class SettingsStore(context: Context) {
     /** Lorebook applied to new turns, blank for none. */
     var activeLorebookId by label("active_lorebook", "")
     var benchmarkHistory by label("benchmarks", "[]")
+
+    /**
+     * Model-driven tool use (T46). On by default: the system prompt offers the
+     * calculator protocol and one bounded tool round may run per turn. Off
+     * leaves every prompt byte-identical to the pre-T46 build.
+     */
+    var toolUse by flag("tool_use", true)
     var customPrompt by label("custom_prompt", systemPrompt)
     var persona by label("persona", if (systemPrompt == DEFAULT_SYSTEM_PROMPT) "Concise" else "Custom")
 

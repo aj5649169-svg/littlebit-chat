@@ -512,3 +512,71 @@ Not verified: Kotlin unit tests (`ToolOrchestratorTest`, `MultimodalBudgetTest`,
   that job once on the same commit. Attempt 2 passed all four CodeQL jobs, confirming the failure
   was transient. Follow-up CI for the repair is tracked by its pushed SHA.
 - **NOT RUN:** release APKs, real model smoke tests, and physical-device memory, SAF and GPU tests.
+
+## T46–T49 completion batch (unpushed at the time of writing)
+
+### T46 — model-driven tool invocation and result integration
+- `plugins/ToolProtocol.kt` (new): the only model-facing contract. One fenced
+  `littlebit-tool` block; `extract` refuses a truncated, empty or doubled block, `strip` removes
+  blocks from a reply (and drops the remainder of an unterminated fence), `observation` formats the
+  real result/refusal and clamps it with `ToolCallBudget.clampResult`. `MAX_ROUNDS = 1`.
+- `ui/ChatViewModel.kt`: `assembleForTurn(..., offerTools)` adds the hint to the *assembled system
+  prompt*, so the KV hash, the speculative-draft hash and the token budget all see identical text;
+  `formatPrompt(..., offerTools)` forwards it and forces tools off on grounded search turns; the
+  send path passes `offerTools = mediaName == null && query.isEmpty()` so vision and search turns
+  keep their own contracts. `generateReply(..., allowToolBlocks)` keeps a request only for the
+  caller that runs a round and strips it everywhere else (regenerate, continue). The send path runs
+  the round under the engine lease: reads the committed reply on Main, strips the block, runs
+  `ToolOrchestrator.runTurn` with a deny-all approver and `isCancelled = stopRequested || !active`,
+  appends the observation as the next user turn, re-assembles the prompt on the inference
+  dispatcher and regenerates. A refusal-only round stays visible instead of being dropped.
+- `SettingsStore.toolUse` (`tool_use`, default true): off makes every prompt byte-identical to the
+  pre-T46 build. No UI toggle was added (not assigned).
+- Tests: `ToolProtocolTest.kt` (11) plus the existing `ToolOrchestratorTest.kt` (11).
+- Not claimed: tool selection quality on a real model, and whether a given GGUF follows the
+  protocol — that needs device/model runs.
+
+### T47 — ASR instrumentation and multimodal optimisation
+- `engine/speech/MediaPipeAsrEngine.kt`: `onStages` callback; `transcribe` (per chunk), `flush` and
+  `prewarm` timed on the worker and reported as one `MultimodalBudget.describeStages("asr", …)`
+  line through `Log.d` and `onStages`; the warm-up inference is skipped for a cancelled session,
+  which had no successor to keep warm.
+- `engine/OfflineAsrController.kt`: records that line as `ASR_STAGES` in diagnostics.
+- `engine/vision/VisionImagePreprocessor.kt`: `preRotationSize` (pure, unit-tested) and
+  scale-before-rotate in `applyOrientation`. The old order allocated a second full-size frame
+  before downscaling; a 4000×3000 capture is 48 MB. Fitted geometry is unchanged for all eight EXIF
+  orientations.
+- Tests: new pre-rotation case in `VisionImagePreprocessorTest.kt`; `MultimodalBudgetTest.kt` (6)
+  still covers the stage formatter.
+- **NOT RUN:** latency/quality on a device or real audio/image; the numbers are not claimed.
+
+### T48 — measured presets, persistence, hardware-aware tuning
+- `engine/MeasuredProfile.kt` (new): `PresetMeasurement` (preset, tokens/s, prefill/s, TTFT,
+  tokens, threads, GPU layers, timestamp) with `BenchmarkScore`; `MeasuredProfileCodec` (version 1,
+  Base64url keys, drops any record that does not decode exactly or is not finite/positive);
+  `PresetAutotuner.select` and `record`; `MeasuredProfileStore` in its own prefs file.
+- `ui/ChatViewModel.kt`: `load` caches the preset identity and consults the measured profile before
+  the heuristic (`clampToSafety` still caps it); `benchmark` writes the measured run for the preset
+  it actually used. Nothing is applied to the running engine mid-benchmark; the selection takes
+  effect on the next load, which is stated in the diagnostics event.
+- Tests: `PresetAutotunerTest.kt` (8) plus `PresetRecommenderTest.kt` (12).
+- **NOT RUN:** real benchmark numbers, and therefore any speed claim. The autotuner orders measured
+  runs; it does not assert that a preset is faster on a given device.
+
+### T49 — lifecycle, cancellation, memory, compatibility, regression
+- Cancellation: the tool round checks the stop flag and transaction ownership before every step and
+  before the follow-up prefill; `CancellationException` still propagates through `ToolOrchestrator`.
+- Memory: `onSystemMemoryPressure` unchanged (speech bundles first, then an idle engine); the vision
+  change removes one full-size frame per oversized attachment.
+- Compatibility: all eight EXIF orientations remain covered; preset/measurement identity includes
+  GPU family, backend tag, config tag and engine build, so another device's profile is dropped.
+- Regression: 30 new JVM tests across the three new/extended suites; Rust and C-ABI fixtures are
+  unchanged by this batch.
+- **NOT RUN:** device lifecycle stress (rotation, backgrounding, low-memory kill), cross-device
+  matrix, and instrumentation tests.
+
+### Verification for this batch
+- Local: `git diff --check`; static review of every changed Kotlin file. No JDK/Gradle/NDK here, so
+  Kotlin was **not** compiled locally; CI is the compiler.
+- **NOT RUN locally:** Kotlin compile, JVM unit tests, Detekt, both APK builds, Rust, CodeQL, Qodana.
+- **DEVICE-VERIFIED:** none.

@@ -147,6 +147,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile
     private var activePreset: CandidatePreset? = null
 
+    /** Identity of the loaded model for preset/measurement records (T48). */
+    private var activePresetHardware: String? = null
+    private var activePresetModel: String? = null
+
     private val engine: LlamaEngine = LlamaEngine(diagnosticFile.path).also { engine ->
         // T41: probe native CPU/Vulkan capabilities and initial topology/RAM/thermal;
         // dynamic RAM and thermal measurements are refreshed at execution boundaries.
@@ -2358,11 +2362,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 configTag = presetConfigTag,
                 engineVersion = presetEngineVersion,
             )
+            activePresetHardware = presetHardware
+            activePresetModel = presetModel
             val presetStore = PresetProfileStore(getApplication<Application>())
             val storedPreset = presetStore.load(presetHardware, presetModel)?.preset
-            val preset = PresetRecommender.clampToSafety(storedPreset, livePreset)
-            if (storedPreset == null && livePreset != null) {
+            // T48: a measured benchmark for this exact hardware/model/backend
+            // outranks the heuristic. Live RAM/thermal safety still has the last
+            // word, so a measurement from a cool run can never over-cap a
+            // throttling device.
+            val measuredProfiles = MeasuredProfileStore(getApplication<Application>())
+            val measured = measuredProfiles.load(presetHardware, presetModel)
+            val measuredPreset = PresetAutotuner.select(measured, presetHardware, presetModel, livePreset)
+            val preset = PresetRecommender.clampToSafety(measuredPreset ?: storedPreset, livePreset)
+            if (storedPreset == null && measuredPreset == null && livePreset != null) {
                 presetStore.save(PresetProfile(PresetProfileCodec.VERSION, presetHardware, presetModel, livePreset))
+            }
+            if (measured != null) {
+                Diagnostics.record("preset", "MEASURED_PROFILE", measured.best.describe())
             }
             activePreset = preset
             val gpuLayers = PresetRecommender.applyGpuGate(requestedGpu, preset)
@@ -2984,6 +3000,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             val prompt = if (calc) "" else draft?.formatted ?: formatPrompt(
                                 promptText, prior, searchResults = results,
                                 onSourcesUsed = { includedResults = it },
+                                // Vision and search turns have their own
+                                // contracts; offer tools only to plain text.
+                                offerTools = mediaName == null && query.isEmpty(),
                             )
                             Diagnostics.record("chat", "TEMPLATE_COMPLETED", "tx=${tx.id} chars=${prompt.length}")
                             if (!calc) {
@@ -3024,6 +3043,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 syncActiveToStore()
                                 sendCoordinator.conclude(tx.id, SendStage.COMPLETED)
                             } else {
+                                var beforeCount = 0
+                                uiNow { beforeCount = currentMessages.size }
                                 result = generateReply(
                                     prompt = prompt,
                                     draft = draft,
@@ -3033,7 +3054,87 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                     sourceTitles = includedResults.associate { it.url to it.title },
                                     searched = query,
                                     visionImage = mediaName,
+                                    allowToolBlocks = true,
                                 )
+                                // T46: model-driven tool round. The model asks in
+                                // a fenced block; the app runs it through the
+                                // bounded orchestrator and feeds the *real*
+                                // result back as the next user turn, so the final
+                                // answer is generated from the observation rather
+                                // than from anything the model wrote. Bounded by
+                                // ToolProtocol.MAX_ROUNDS, the stop flag and the
+                                // transaction's ownership.
+                                var round = 0
+                                while (
+                                    round < com.littlebit.chat.plugins.ToolProtocol.MAX_ROUNDS &&
+                                    settings.toolUse && mediaName == null && !stopRequested &&
+                                    (result?.status ?: -1) >= 0
+                                ) {
+                                    var reply: ChatMessage? = null
+                                    uiNow {
+                                        reply = currentMessages.drop(beforeCount)
+                                            .lastOrNull { it.role == "assistant" }
+                                    }
+                                    val message = reply ?: break
+                                    val request = com.littlebit.chat.plugins.ToolProtocol
+                                        .extract(message.content) ?: break
+                                    val cleaned = com.littlebit.chat.plugins.ToolProtocol
+                                        .strip(message.content)
+                                    // Structural edits stay on Main and happen
+                                    // before the next read of the list.
+                                    uiNow {
+                                        val index = currentMessages.indexOfFirst { it.id == message.id }
+                                        if (index >= 0) {
+                                            if (cleaned.isEmpty()) currentMessages.removeAt(index)
+                                            else currentMessages[index] = currentMessages[index].copy(content = cleaned)
+                                        }
+                                    }
+                                    syncActiveToStore()
+                                    val trace = com.littlebit.chat.plugins.ToolOrchestrator.runTurn(
+                                        requests = listOf(request),
+                                        tools = com.littlebit.chat.plugins.ToolOrchestrator.builtinTools,
+                                        approver = com.littlebit.chat.plugins.ToolOrchestrator.ToolApprover { _, _ -> false },
+                                        isCancelled = { stopRequested || !sendCoordinator.isActive(tx.id) },
+                                    )
+                                    val ran = trace.steps.count {
+                                        it is com.littlebit.chat.plugins.ToolOrchestrator.Step.Ran
+                                    }
+                                    Diagnostics.record(
+                                        "tools", "TOOL_TURN",
+                                        "tx=${tx.id} round=${round + 1} steps=${trace.steps.size} " +
+                                            "ran=$ran cancelled=${trace.cancelled}",
+                                    )
+                                    val observation = com.littlebit.chat.plugins.ToolProtocol
+                                        .observation(trace.steps)
+                                    if (ran == 0) {
+                                        // Nothing executed: keep the reason visible
+                                        // instead of silently dropping the turn.
+                                        uiNow { currentMessages.add(ChatMessage("assistant", observation)) }
+                                        syncActiveToStore()
+                                        break
+                                    }
+                                    uiNow { currentMessages.add(ChatMessage("user", observation)) }
+                                    syncActiveToStore()
+                                    round++
+                                    if (trace.cancelled || stopRequested) break
+                                    // Reading the list happens on Main; assembling
+                                    // the prompt (which counts native tokens) stays
+                                    // on the inference dispatcher.
+                                    var priorForRound: List<ChatMessage> = emptyList()
+                                    uiNow {
+                                        priorForRound = currentMessages.dropLast(1).toList()
+                                        beforeCount = currentMessages.size
+                                    }
+                                    result = generateReply(
+                                        prompt = formatPrompt(observation, priorForRound),
+                                        draft = null,
+                                        targetSessionId = session.id,
+                                        transactionId = tx.id,
+                                        sources = includedResults.map { it.url },
+                                        sourceTitles = includedResults.associate { it.url to it.title },
+                                        searched = query,
+                                    )
+                                }
                             }
                         } finally {
                             releaseEngine(owner)
@@ -3933,6 +4034,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         tail: String = "",
         searchResults: List<SearchResult> = emptyList(),
         onSourcesUsed: (List<SearchResult>) -> Unit = {},
+        offerTools: Boolean = settings.toolUse,
     ): String {
         var includedResults = searchResults
         var workingPrior = prior.toMutableList()
@@ -3949,6 +4051,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 fast = fast,
                 grounded = includedResults.isNotEmpty(),
                 includeRetrieval = includeRetrieval,
+                // A grounded search turn has its own result contract; keep the
+                // tool protocol off it.
+                offerTools = offerTools && includedResults.isEmpty(),
                 useEngineTokenizer = !nativeCallActive,
                 onPlanned = { lastPlanned = it },
                 modelDefaultRenderer = { sys, turns ->
@@ -4177,6 +4282,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         transactionId: Long? = null,
         /** Stored attachment name for a multimodal turn; null keeps the text path. */
         visionImage: String? = null,
+        /**
+         * T46: keep a tool block in the committed text so the caller can run the
+         * bounded tool round. Every other path strips it, because a request is
+         * never a user-facing answer.
+         */
+        allowToolBlocks: Boolean = false,
     ) = kotlinx.coroutines.coroutineScope {
         val seedText = seed + (draft?.buffer?.toString() ?: "")
         coalescer.reset(seedText)
@@ -4472,12 +4583,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (engine.isLoaded) updateMetrics()
         val rawOutput = output.toString()
         val hasSegmentedReasoning = reasoningBuf.any { !it.isWhitespace() }
-        val finalText = if (promptOpensReasoning && hasSegmentedReasoning &&
+        val rawFinal = if (promptOpensReasoning && hasSegmentedReasoning &&
             !ThinkBlocks.hasMeaningfulReasoning(rawOutput)
         ) {
             "${ThinkBlocks.SHORT_OPEN}$reasoningBuf${ThinkBlocks.SHORT_CLOSE}$answerBuf"
         } else {
             rawOutput
+        }
+        // T46: only the send path runs a tool round; regenerate and continue
+        // would otherwise show the raw request as the answer.
+        val finalText = if (!allowToolBlocks &&
+            com.littlebit.chat.plugins.ToolProtocol.hasRequest(rawFinal)
+        ) {
+            com.littlebit.chat.plugins.ToolProtocol.strip(rawFinal)
+        } else {
+            rawFinal
         }
         val finalThinkingSeconds = if (hasSegmentedReasoning) {
             liveThinkingSeconds
@@ -4764,6 +4884,37 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         )
                         check(result.status == 0) { result.error ?: "Benchmark interrupted" }
                         val m = bench.metrics()
+                        // T48: link the measured run to the preset it actually
+                        // used. A later load selects the best measured preset
+                        // for this exact hardware/model/backend, clamped by live
+                        // safety; nothing is applied to the running engine here.
+                        val measuredHardware = activePresetHardware
+                        val measuredModel = activePresetModel
+                        if (measuredHardware != null && measuredModel != null) {
+                            val measurement = PresetMeasurement(
+                                preset = activePreset ?: CandidatePreset.BALANCED,
+                                tokensPerSec = result.tokensPerSec,
+                                prefillPerSec = m[1],
+                                ttftMs = m[0],
+                                tokens = result.tokens,
+                                threads = threads,
+                                gpuLayers = requested,
+                                measuredAtEpochMs = System.currentTimeMillis(),
+                            )
+                            val measuredStore = MeasuredProfileStore(getApplication<Application>())
+                            val updated = PresetAutotuner.record(
+                                stored = measuredStore.load(measuredHardware, measuredModel),
+                                hardwareKey = measuredHardware,
+                                modelKey = measuredModel,
+                                measurement = measurement,
+                            )
+                            if (updated != null) {
+                                measuredStore.save(updated)
+                                Diagnostics.record("preset", "MEASURED_SAVED", updated.best.describe())
+                            } else {
+                                Diagnostics.record("preset", "MEASURED_REJECTED", measurement.describe())
+                            }
+                        }
                         val row = "%s · %s · %d threads · %d GPU layers\n%.1f p/s · %.1f t/s · %.0f ms TTFT (%d tokens)".format(
                             modelName, label, threads, requested, m[1], result.tokensPerSec, m[0], result.tokens)
                         val old = org.json.JSONArray(settings.benchmarkHistory)
@@ -5251,6 +5402,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         prior: List<ChatMessage>,
         fast: Boolean = fastMode || settings.thinkingBudget == "Off",
         grounded: Boolean = false,
+        /** T46: advertise the tool protocol on this turn. */
+        offerTools: Boolean = settings.toolUse,
         includeCurrentUserInLore: Boolean = true,
         includeRetrieval: Boolean = true,
         useEngineTokenizer: Boolean = !nativeCallActive && !isGenerating,
@@ -5259,7 +5412,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     ): AssembledPrompt {
         val session = currentSession
         val noteLines = Notes.contextLines(notes, session?.id)
-        val baseModeSystem = SearchPrompts.forMode(settings.systemPrompt, grounded)
+        val personaSystem = SearchPrompts.forMode(settings.systemPrompt, grounded)
+        // T46: the tool contract is part of the assembled system prompt, so the
+        // KV hash, the speculative-draft hash and the token budget all see the
+        // same text. It is offered only on turns that can actually run a round.
+        val toolHint = if (offerTools) {
+            com.littlebit.chat.plugins.ToolProtocol.systemHint(
+                com.littlebit.chat.plugins.ToolOrchestrator.builtinTools.values.map { it.spec },
+            )
+        } else {
+            ""
+        }
+        val baseModeSystem = when {
+            toolHint.isEmpty() -> personaSystem
+            personaSystem.isBlank() -> toolHint
+            else -> "$personaSystem\n\n$toolHint"
+        }
         val baseWithClock = if (settings.clock) {
             val timeLine = com.littlebit.chat.plugins.PluginRegistry.timeContext()
             if (baseModeSystem.isBlank()) timeLine else "$baseModeSystem\n$timeLine"
