@@ -794,3 +794,15 @@ or instrumentation result at commit time.
   also reported Android SDK/manifest resolution and cascades of unreachable
   code in untouched image-staging and screens code. Android Lint passed on
   both flavors on the same first batch (run `47507639499`).
+
+The second APK run `47509417709` compiled both unit-test variants, then ran
+818 Offline JVM tests. Its only failure was the existing
+`ToolProtocolTest.strip keeps the prose around the block` assertion at line
+72. The new fence scanner had collapsed a paragraph boundary into a single
+newline. It now preserves the Markdown separator when a control block is
+removed. The assertion and all other tests remain in the suite.
+
+The second Qodana artifact `15928725588` contains 52 SARIF results: 42 Android
+vector-attribute reports, two Standard flavor resource/activity resolution
+reports, and eight AGP/Gradle incubation notices. The benchmark cancellation
+finding is absent.

@@ -47,8 +47,13 @@ object ToolProtocol {
                     visible += line
                 }
             } else if (run != null && run.first() == open.first() && run.length >= open.length && info.isNullOrEmpty()) {
-                if (payload == null) visible += line
-                else requests += payload.joinToString("\n").trim().takeIf { run == FENCE_CLOSE }
+                if (payload == null) {
+                    visible += line
+                } else {
+                    requests += payload.joinToString("\n").trim().takeIf { run == FENCE_CLOSE }
+                    // A removed control block still separated the surrounding Markdown blocks.
+                    visible += ""
+                }
                 payload = null
                 marker = null
             } else if (payload != null) {
