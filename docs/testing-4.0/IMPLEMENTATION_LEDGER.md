@@ -688,14 +688,20 @@ persisted. Device measurement still `NOT RUN`.
 **Branch/head at entry:** `feat/testing-4.0` @ `3ef5941`; working tree carried the
 uncommitted helper rename described below.
 
-**Confirmed root cause of the red build on `3ef5941`.** `ChatViewModel.load()`
-contained `val presetBackendTag = presetBackendTag(presetFacts, requestedGpu)`:
-the local `val` shadows the private helper of the same name, so the initializer
-resolved to a `String` property and failed to type-check. Kotlin compilation
-aborted, which is why the APK step, Android Lint (no `lint-results-*` written at
-all) and CodeQL `java-kotlin` all failed on the same commit. Fixed by renaming
-the helper to `buildPresetBackendTag()` (declaration + both call sites), matching
-`buildPresetConfigTag()` / `buildPresetEngineVersion()`.
+**Compiler diagnosis for `3ef5941` and `a0f045b`.** The complete APK job log
+(`145608895042`) shows two errors in `ChatViewModel.kt` for both flavors:
+`4789:37 Unresolved reference 'gpuLayers_t'.` and `4917:63 Expression 'length'
+of type 'kotlin.Int' cannot be invoked as a function. Function 'invoke()' is not
+found.` The helper rename in `a0f045b` left both errors in place. The repair
+delimits `${gpuLayers}` in `buildPresetConfigTag` and uses the loaded model's
+`ModelInfo.sizeBytes` for `RamBudgetEstimator.deviceFit` in `benchmark`. This
+keeps the RAM check in bytes for both filesystem and SAF-backed models.
+The Android Lint Gradle log (`15923449494`) and CodeQL Java/Kotlin job
+(`145608895327`) show the same compilation errors. CodeQL C/C++ runs
+`assembleOfflineDebug` and also failed at Kotlin compilation on both checkpoints
+(`145603897631` and `145608895326`). Android Lint could not upload reports after
+compilation stopped.
+Verification of the repair runs in GitHub Actions.
 
 **Added: T49-PROP.** `rust/littlebit-core/tests/property.rs`, six deterministic
 property tests with a seeded xorshift generator and no third-party crates:
@@ -706,8 +712,8 @@ GGUF validator fuzz-lite (random bytes plus plausible `GGUF` v2 prefixes),
 `Arbiter` open-operation/idle-phase invariants over 20 000 random operations,
 `Ownership` mutual-exclusion and `has_holder` agreement over 20 000 operations,
 and percentile/median bounds, monotonicity and score ordering.
-Status: `IMPLEMENTED`, executed by `cargo test --release` in `rust-core.yml`
-(CI pending). No local Rust toolchain in this workspace.
+Status: `CI-VERIFIED` on `a0f045b` (run `47499121310`). `cargo test --release`
+reported 88 passing unit tests and seven passing cases in `tests/property.rs`.
 
 **T45 wording corrected.** "prewarm/benchmark arbitration NOT DONE" was stale:
 `ChatViewModel.benchmark` cancels the speculative draft at line 4844 before it

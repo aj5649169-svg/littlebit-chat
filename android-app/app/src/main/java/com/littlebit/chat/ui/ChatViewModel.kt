@@ -4786,7 +4786,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** T48 identity inputs, shared by load and benchmark so they cannot drift. */
     private fun buildPresetConfigTag(gpuLayers: Int): String =
-        "c${settings.contextSize}_g$gpuLayers_t${settings.threads}_b${settings.batch}_f${if (settings.flash) 1 else 0}"
+        "c${settings.contextSize}_g${gpuLayers}_t${settings.threads}_b${settings.batch}_f${if (settings.flash) 1 else 0}"
 
     private fun buildPresetBackendTag(facts: DeviceFacts, gpuLayers: Int): String =
         if (gpuLayers > 0 && facts.vulkan) "vk_${facts.gpuFamily.label}" else "cpu"
@@ -4874,6 +4874,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             benchBatch, settings.flash)
                         capacity = engine.metrics()[3].toInt()
                     }
+                    val modelBytes = checkNotNull(modelInfo) { "Benchmark model metadata is unavailable" }.sizeBytes
                     val bench = engine.benchmarkContext()
                     activeBenchmark = bench
                     try {
@@ -4914,7 +4915,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         // evidence; it must never become a persisted decision.
                         val benchLive = PresetRecommender.recommend(
                             measuredFacts,
-                            RamBudgetEstimator.deviceFit(path.length(), benchTotalRam.coerceAtLeast(1L)).tier,
+                            RamBudgetEstimator.deviceFit(modelBytes, benchTotalRam.coerceAtLeast(1L)).tier,
                         )
                         val activeForBench = activePreset
                         val thermalBlocked = activeForBench != null && benchLive != null &&
