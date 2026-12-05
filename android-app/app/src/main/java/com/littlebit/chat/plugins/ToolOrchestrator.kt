@@ -106,7 +106,7 @@ object ToolOrchestrator {
     val builtinTools: Map<String, Tool> = mapOf(
         "calculator" to Tool(
             ToolSpec("calculator", listOf(Param("expression", Kind.STRING))),
-            { args -> PluginRegistry.calculator.execute(args.string("expression")) },
+            { args -> evaluateArithmetic(args.string("expression")) },
         ),
     )
 
@@ -121,8 +121,9 @@ object ToolOrchestrator {
 
     fun parseRequest(request: String, tools: Map<String, Tool>): Parsed {
         if (request.length > MAX_REQUEST_CHARS) return Parsed.Bad(Refusal.TOO_LARGE, null)
-        val obj = MiniJson.parse(request.trim()) as? Map<*, *>
+        val obj = MiniJson.parse(request.trim(), rejectDuplicateKeys = true) as? Map<*, *>
             ?: return Parsed.Bad(Refusal.MALFORMED, null)
+        if (obj.keys != setOf("tool", "args")) return Parsed.Bad(Refusal.MALFORMED, null)
         val id = obj["tool"] as? String ?: return Parsed.Bad(Refusal.MALFORMED, null)
         val tool = tools[id] ?: return Parsed.Bad(Refusal.UNKNOWN_TOOL, id)
         val argsObj = obj["args"] as? Map<*, *> ?: return Parsed.Bad(Refusal.BAD_ARGUMENTS, id)
@@ -142,7 +143,7 @@ object ToolOrchestrator {
         for (param in spec.params) {
             val raw = args[param.name]
             if (raw == null) {
-                if (param.required) return null
+                if (param.required || args.containsKey(param.name)) return null
                 continue
             }
             val typed: Any = when (param.kind) {

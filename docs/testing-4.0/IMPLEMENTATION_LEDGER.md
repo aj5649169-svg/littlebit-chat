@@ -743,3 +743,39 @@ workflow, no KVM runner).
 **Verification available here:** `git diff --check` clean; brace/paren balance of
 the new Rust file checked; docs cross-read against `ChatViewModel.kt` line
 numbers. Kotlin compilation and `cargo test/fmt/clippy` run only in CI.
+
+## Functional repair batch — owner Android 16 regression report
+
+Baseline `e070919`, draft PR #39. The owner's Realme P3 Ultra 5G report verified
+improved responsiveness and reproduced the three T46 failures on the earlier
+APK. It is historical device evidence. The repair below has no physical-device
+or instrumentation result at commit time.
+
+| Area | Implementation and evidence at commit time |
+|---|---|
+| T46 request → reply | `plugins/LocalToolTurn.kt:21–77` gates model calculator access on validated user arithmetic, requires the same expression in the standalone control block, and chooses a private bounded follow-up or a direct reply. `ui/ChatViewModel.kt:2996–3045, 4217–4696` rebuilds from the original user message and prior transcript, includes the observation only in the second system prompt, validates the transaction at generation and commit, and commits only a displayable reply. A changed system signature invalidates incompatible KV; the normal speculative/KV path remains available for ordinary turns. Offline handles obvious live-data requests locally and carries an explicit offline system instruction. `LocalToolTurnTest` covers the three device prompts, code, conversation, valid arithmetic, mismatches, malformed and quoted fences, visible reply selection, and cancellation. |
+| T49 lifecycle and persistence | `ChatViewModel.kt:1769–1935, 2645–2680, 3220–3279, 3405–3465, 3875–3945, 5193–5239` guards pending-send cancellation versus native start, Retry/Regenerate use the same local policy, Continue keeps its existing answer when no new text survives, active transcript edits are gated during inference, and late storage/UI callbacks cannot replace another session. Unload clears prompt-cache identity, and teardown waits for the active native owners before disposing their resources. `scripts/verify-jni-exports.py` passed with all 42 declared exports. |
+| T410 links and viewer | `ui/rich/MarkdownLinks.kt` and `ui/v4/V4Markdown.kt:652–945` attach tap handlers to HTTPS links, preserve destinations, and render up to two deduplicated standard website cards per completed answer. Remaining links stay inline and actionable. Offline taps copy without networking. `ui/rich/RichMapTarget.kt` recognizes supported OSM and Google coordinate URLs and constructs the official bounded OSM embed. The standard-only viewer enables scripts for that embed, checks main-frame destinations and resource URLs, disables file/content access, blocks mixed content and third-party cookies, and uses a single WebView disposal path. Direct HTTPS checks returned the OSM embed HTML with its script, showed the Mapnik tile origin in the served script, and downloaded a 256×256 Mapnik PNG. Android touch, redirects, and map interaction still need device coverage. |
+| T410 charts, math, Unicode | `ui/rich/ChartGeometry.kt`, `RichCards.kt`, and `ui/v4/V4Markdown.kt:292–645` share drawing and hit-test coordinates, use a signed zero baseline, normalize before summing extreme pie data, and reject invalid datasets. Ordered markers are normalized across blank lines and streamed chunks. Supported math commands use exact command matching, unsupported expressions preserve their source, and ordinary fenced code bypasses math and link formatting. `RichRenderingPipelineTest` exercises Markdown → clickable annotations, map URL → embed policy, chart → hit geometry, malformed blocks, ordered lists, code, and multilingual text. |
+| T48 measured selection | `ui/ChatViewModel.kt:4802–5037`, `engine/MeasuredProfile.kt:115–179`, and `llama_jni.cpp:2332–2350` compare safe distinct thread pools on the existing Quick/Current action, using an isolated context, a warm-up and five samples per candidate. Only candidates sharing the actual loaded batch and backend are comparable. Selection requires complete like-for-like samples, reports effective configuration, keeps CPU/Vulkan records distinct, and rejects incomplete, stopped, or thermally changed comparisons. The benchmark restores the original load request and reconnects the projector after an explicit backend switch. Benchmarks for Standard/Stress or a selected alternate backend are reporting runs. Physical timing, cross-backend candidate tuning that requires reloading weights, and stress evidence remain unverified. |
+
+### Review evidence before CI
+
+- Read the full `qodana.sarif.json` from artifact `15925185124` on run
+  `47500574572`. It contained 13 results. The stale rich-protocol KDoc link
+  and two redundant reasoning string conversions were addressed. The two
+  Android DOM findings point to the present standard-only manifest resource and
+  activity. The eight AGP/Gradle incubation notices describe APIs already in use.
+- Reviewed all 26 inline threads with the GitHub PR review-thread API. The nine
+  CodeRabbit threads were already outdated and were cross-checked against the
+  current buffer sizing, Q8 estimate, splitter cleanup/timing/transactional
+  retry and GGUF window handling. CodeQL PR threads 70–85 were resolved. The
+  live viewer finding, CodeQL #86, was addressed at the WebView configuration
+  and request boundary. The separate code-scanning alerts REST endpoint returned
+  HTTP 403 for this integration. The PR inline threads were the available
+  current CodeQL findings.
+- `git diff --check` and JNI export parity passed before submission. Rust,
+  pinned engine sources, patches, the Offline manifest, and all workflow
+  definitions were checked against `e070919`. No local Android toolchain was
+  invoked. The repair's compile, JVM suites, lint, and scan evidence comes from
+  the [PR branch Actions runs](https://github.com/aj5649169-svg/littlebit-chat/actions?query=branch%3Afeat%2Ftesting-4.0).

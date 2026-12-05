@@ -19,6 +19,7 @@ data class PresetMeasurement(
     val threads: Int,
     val gpuLayers: Int,
     val measuredAtEpochMs: Long,
+    val effectiveConfiguration: String = "",
 ) {
     /** Comparable 0..100 score; see [BenchmarkScore]. */
     val score: Int get() = BenchmarkScore.of(tokensPerSec, tokens)
@@ -34,7 +35,7 @@ data class PresetMeasurement(
         String.format(java.util.Locale.US, "%.2f", tokensPerSec) +
         " pps=" + String.format(java.util.Locale.US, "%.1f", prefillPerSec) +
         " ttft=" + String.format(java.util.Locale.US, "%.0f", ttftMs) +
-        "ms tokens=$tokens threads=$threads gpu=$gpuLayers score=$score"
+        "ms tokens=$tokens threads=$threads gpu=$gpuLayers score=$score effective=$effectiveConfiguration"
 }
 
 /**
@@ -57,9 +58,9 @@ data class MeasuredProfile(
  */
 object MeasuredProfileCodec {
 
-    const val VERSION = 1
+    const val VERSION = 2
 
-    private const val FIELD_COUNT = 11
+    private const val FIELD_COUNT = 12
     private const val SEPARATOR = "|"
 
     fun encode(profile: MeasuredProfile): String = listOf(
@@ -74,6 +75,7 @@ object MeasuredProfileCodec {
         profile.best.threads.toString(),
         profile.best.gpuLayers.toString(),
         profile.best.measuredAtEpochMs.toString(),
+        PresetProfileCodec.encodeField(profile.best.effectiveConfiguration),
     ).joinToString(SEPARATOR)
 
     fun decode(line: String?): MeasuredProfile? {
@@ -93,6 +95,7 @@ object MeasuredProfileCodec {
             threads = parts[8].toIntOrNull() ?: return null,
             gpuLayers = parts[9].toIntOrNull() ?: return null,
             measuredAtEpochMs = parts[10].toLongOrNull() ?: return null,
+            effectiveConfiguration = PresetProfileCodec.decodeField(parts[11]) ?: return null,
         )
         if (!measurement.isUsable()) return null
         return MeasuredProfile(VERSION, hardware, model, measurement)
@@ -109,6 +112,27 @@ object MeasuredProfileCodec {
  * cool device can never raise caps while the device is throttling.
  */
 object PresetAutotuner {
+
+    const val BENCHMARK_SAMPLES = 5
+
+    /** Require a full set of comparable, complete samples and use the median decode run. */
+    fun representative(samples: List<PresetMeasurement>): PresetMeasurement? {
+        if (samples.size != BENCHMARK_SAMPLES || samples.any { !it.isUsable() || it.tokens < 16 }) return null
+        val first = samples.first()
+        if (first.effectiveConfiguration.isEmpty() || samples.any {
+                it.preset != first.preset || it.effectiveConfiguration != first.effectiveConfiguration ||
+                    it.tokens != first.tokens
+            }
+        ) return null
+        return samples.sortedWith(compareBy<PresetMeasurement> { it.tokensPerSec }.thenByDescending { it.ttftMs })[samples.size / 2]
+    }
+
+    /** Compare only complete candidates for the same workload; prefer lower latency when rates agree. */
+    fun winner(candidates: List<PresetMeasurement>): PresetMeasurement? =
+        candidates.filter(PresetMeasurement::isUsable).maxWithOrNull(
+            compareBy<PresetMeasurement> { it.tokensPerSec }.thenByDescending { it.ttftMs }
+                .thenByDescending { it.preset.ordinal },
+        )
 
     /**
      * The preset to use, or null when there is no usable measurement for this
@@ -143,19 +167,17 @@ object PresetAutotuner {
         val current = stored?.takeIf {
             it.hardwareKey == hardwareKey && it.modelKey == modelKey && it.best.isUsable()
         }
-        val best = if (current != null && current.best.score > measurement.score) {
-            current.best
-        } else {
-            measurement
-        }
+        // A fresh matched comparison supersedes earlier measurements of a different
+        // winner. Single-run legacy callers still use the historical score ordering.
+        val best = if (measurement.effectiveConfiguration.isNotEmpty()) measurement else
+            current?.best?.takeIf { it.score > measurement.score } ?: measurement
         return MeasuredProfile(MeasuredProfileCodec.VERSION, hardwareKey, modelKey, best)
     }
 }
 
 /**
- * SharedPreferences store for [MeasuredProfile]s, one per model. [load] returns
- * a record only when it was measured for the current identity; a stale record is
- * removed so it cannot be re-read after a downgrade.
+ * SharedPreferences store for [MeasuredProfile]s, keyed by requested configuration
+ * and model so a CPU measurement cannot overwrite the Vulkan profile.
  */
 class MeasuredProfileStore(context: Context) {
 
@@ -165,23 +187,18 @@ class MeasuredProfileStore(context: Context) {
     )
 
     fun load(hardwareKey: String, modelKey: String): MeasuredProfile? {
-        val profile = MeasuredProfileCodec.decode(prefs.getString(slot(modelKey), null)) ?: return null
-        if (profile.hardwareKey == hardwareKey && profile.modelKey == modelKey) return profile
-        invalidate(modelKey)
-        return null
+        val profile = MeasuredProfileCodec.decode(prefs.getString(slot(hardwareKey, modelKey), null)) ?: return null
+        return profile.takeIf { it.hardwareKey == hardwareKey && it.modelKey == modelKey }
     }
 
     fun save(profile: MeasuredProfile) {
-        prefs.edit { putString(slot(profile.modelKey), MeasuredProfileCodec.encode(profile)) }
-    }
-
-    fun invalidate(modelKey: String) {
-        prefs.edit { remove(slot(modelKey)) }
+        prefs.edit { putString(slot(profile.hardwareKey, profile.modelKey), MeasuredProfileCodec.encode(profile)) }
     }
 
     fun clearAll() {
         prefs.edit { clear() }
     }
 
-    private fun slot(modelKey: String): String = "m_" + PresetProfileCodec.encodeField(modelKey)
+    private fun slot(hardwareKey: String, modelKey: String): String =
+        "m_" + PresetProfileCodec.encodeField(hardwareKey) + "." + PresetProfileCodec.encodeField(modelKey)
 }

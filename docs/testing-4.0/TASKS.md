@@ -80,3 +80,11 @@ Local toolchain limits: this host has Python and Git only. No JDK, Android SDK, 
 - Google Drive reference folder: no credential.
 - CodeQL `.cxx` exclusion: needs a `codeql.yml` edit, a protected path that needs owner approval.
 - Qodana per-problem list for the 1124 CI findings: not in the repository.
+
+## Functional repair batch following the owner's Realme P3 Ultra 5G test
+
+The [functional repair entry](IMPLEMENTATION_LEDGER.md#functional-repair-batch--owner-android-16-regression-report)
+supersedes the earlier T46 and T410 wiring descriptions. It records the T49
+lifecycle changes, the feasible T48 candidate comparison, current review
+findings, and the regression suites. Earlier CI and device findings remain
+historical evidence. This repair has no new physical-device evidence.

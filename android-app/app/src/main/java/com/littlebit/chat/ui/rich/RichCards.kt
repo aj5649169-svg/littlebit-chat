@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.littlebit.chat.BuildConfig
 import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Type
 import java.util.Locale
@@ -100,7 +101,7 @@ fun RichLinkCard(spec: RichSpec.Link) {
             )
         }
         Spacer(Modifier.width(8.dp))
-        Text("OPEN", style = V4Type.control.copy(fontSize = 9.sp), color = p.primary)
+        Text(if (BuildConfig.OFFLINE) "COPY" else "OPEN", style = V4Type.control.copy(fontSize = 9.sp), color = p.primary)
     }
 }
 
@@ -156,13 +157,14 @@ fun RichMapCard(spec: RichSpec.Map) {
                 color = p.onSurfaceVariant,
             )
         }
-        Text("MAP", style = V4Type.control.copy(fontSize = 9.sp), color = p.primary)
+        Text(if (BuildConfig.OFFLINE) "COPY" else "MAP", style = V4Type.control.copy(fontSize = 9.sp), color = p.primary)
     }
 }
 
 /** Bar, line and pie with value inspection: tap a point, bar or slice. */
 @Composable
 fun RichChartCard(spec: RichSpec.Chart) {
+    if (!spec.isValid()) return
     val p = LocalV4Palette.current
     var selected by remember(spec) { mutableStateOf<Int?>(null) }
     val selectedPoint = selected?.let { spec.points.getOrNull(it) }
@@ -206,9 +208,9 @@ fun RichChartCard(spec: RichSpec.Chart) {
 @Composable
 private fun BarChart(spec: RichSpec.Chart, selected: Int?, onSelect: (Int?) -> Unit) {
     val p = LocalV4Palette.current
-    val maxValue = remember(spec) { maxOf(spec.maxValue, 1e-6) }
+    val axis = remember(spec) { ChartGeometry.axis(spec.points.map { it.value }) }
     spec.points.forEachIndexed { index, point ->
-        val fraction = (kotlin.math.abs(point.value) / maxValue).toFloat().coerceIn(0f, 1f)
+        val fraction = axis.fraction(point.value)
         val active = selected == index
         Row(
             Modifier
@@ -228,13 +230,16 @@ private fun BarChart(spec: RichSpec.Chart, selected: Int?, onSelect: (Int?) -> U
             )
             Canvas(Modifier.weight(1f).height(12.dp).padding(horizontal = 6.dp)) {
                 drawRoundRect(p.surfaceHigh, cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f))
-                if (fraction > 0f) {
-                    drawRoundRect(
-                        color = p.primary,
-                        size = Size(size.width * fraction, size.height),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f),
+                val zero = axis.fraction(0.0) * size.width
+                val value = fraction * size.width
+                if (value != zero) {
+                    drawRect(
+                        color = if (point.value < 0.0) p.primary.copy(alpha = 0.58f) else p.primary,
+                        topLeft = Offset(minOf(zero, value), 0f),
+                        size = Size(kotlin.math.abs(value - zero), size.height),
                     )
                 }
+                drawLine(p.onSurfaceVariant, Offset(zero, 0f), Offset(zero, size.height), 1f)
             }
             Text(
                 text = formatValue(point.value, spec.unit),
@@ -248,39 +253,43 @@ private fun BarChart(spec: RichSpec.Chart, selected: Int?, onSelect: (Int?) -> U
 @Composable
 private fun LineChart(spec: RichSpec.Chart, selected: Int?, onSelect: (Int?) -> Unit) {
     val p = LocalV4Palette.current
-    val maxValue = remember(spec) { maxOf(spec.maxValue, 1e-6) }
-    val minValue = remember(spec) { minOf(spec.points.minOf { it.value }, 0.0) }
-    val span = remember(spec, maxValue, minValue) { maxOf(maxValue - minValue, 1e-6) }
+    val axis = remember(spec) { ChartGeometry.axis(spec.points.map { it.value }) }
+    fun x(index: Int, width: Float): Float {
+        val inset = minOf(width / 2f, 4f)
+        return inset + (width - 2f * inset) * index / (spec.points.size - 1)
+    }
+    fun y(value: Double, height: Float): Float {
+        val inset = minOf(height / 2f, 6f)
+        return height - inset - axis.fraction(value) * (height - 2f * inset)
+    }
     Canvas(
         Modifier
             .fillMaxWidth()
             .height(112.dp)
-            .pointerInput(spec.points) {
+            .pointerInput(spec, selected) {
                 detectTapGestures { offset ->
-                    val index = ((offset.x / size.width) * (spec.points.size - 1))
-                        .toInt().coerceIn(0, spec.points.size - 1)
-                    onSelect(if (selected == index) null else index)
+                    val index = ChartGeometry.nearest(
+                        spec.points.size, offset.x, offset.y,
+                        { x(it, size.width.toFloat()) },
+                        { y(spec.points[it].value, size.height.toFloat()) },
+                    )
+                    onSelect(index.takeUnless { it == selected })
                 }
             },
     ) {
-        val left = 4f
-        val right = size.width - 4f
-        val top = 6f
-        val bottom = size.height - 6f
-        val stepX = if (spec.points.size > 1) (right - left) / (spec.points.size - 1) else 0f
-        fun x(i: Int) = left + stepX * i
-        fun y(v: Double) = bottom - ((v - minValue) / span * (bottom - top)).toFloat()
-
-        drawLine(p.outlineVariant, Offset(left, bottom), Offset(right, bottom), 1f)
+        val top = minOf(size.height / 2f, 6f)
+        val bottom = size.height - top
+        val baseline = y(0.0, size.height)
+        drawLine(p.outlineVariant, Offset(0f, baseline), Offset(size.width, baseline), 1f)
         val path = Path()
         spec.points.forEachIndexed { i, point ->
-            val px = x(i)
-            val py = y(point.value)
+            val px = x(i, size.width)
+            val py = y(point.value, size.height)
             if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
         }
         drawPath(path, p.primary, style = Stroke(width = 2.5f))
         spec.points.forEachIndexed { i, point ->
-            val center = Offset(x(i), y(point.value))
+            val center = Offset(x(i, size.width), y(point.value, size.height))
             drawCircle(p.primary, radius = if (selected == i) 5f else 3f, center = center)
             if (selected == i) {
                 drawLine(
@@ -298,13 +307,23 @@ private fun LineChart(spec: RichSpec.Chart, selected: Int?, onSelect: (Int?) -> 
 @Composable
 private fun PieChart(spec: RichSpec.Chart, selected: Int?, onSelect: (Int?) -> Unit) {
     val p = LocalV4Palette.current
-    val total = remember(spec) { spec.sum.takeIf { it > 0.0 } ?: 1.0 }
+    val fractions = remember(spec) { ChartGeometry.pieFractions(spec.points.map { it.value }) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(104.dp), contentAlignment = Alignment.Center) {
-            Canvas(Modifier.fillMaxSize().padding(4.dp)) {
+            Canvas(
+                Modifier.fillMaxSize().padding(4.dp).pointerInput(spec, selected) {
+                    detectTapGestures { offset ->
+                        val index = ChartGeometry.pieIndex(
+                            fractions, offset.x - size.width / 2f, offset.y - size.height / 2f,
+                            minOf(size.width, size.height) / 2f,
+                        )
+                        if (index != null) onSelect(index.takeUnless { it == selected })
+                    }
+                },
+            ) {
                 var start = -90f
-                spec.points.forEachIndexed { index, point ->
-                    val sweep = (point.value / total * 360.0).toFloat()
+                fractions.forEachIndexed { index, fraction ->
+                    val sweep = (fraction * 360.0).toFloat()
                     drawArc(
                         color = sliceColor(p.primary, index, selected == index),
                         startAngle = start,
@@ -315,10 +334,10 @@ private fun PieChart(spec: RichSpec.Chart, selected: Int?, onSelect: (Int?) -> U
                 }
                 drawCircle(p.surfaceLow, radius = size.minDimension * 0.26f)
             }
-            val current = selected?.let { spec.points.getOrNull(it) }
-            if (current != null) {
+            val fraction = selected?.let { fractions.getOrNull(it) }
+            if (fraction != null) {
                 Text(
-                    text = String.format(Locale.ROOT, "%.0f%%", current.value / total * 100.0),
+                    text = String.format(Locale.ROOT, "%.0f%%", fraction * 100.0),
                     style = V4Type.control.copy(fontSize = 12.sp),
                     color = p.onSurface,
                 )
@@ -383,10 +402,12 @@ private fun sliceColor(primary: Color, index: Int, active: Boolean): Color {
 }
 
 internal fun formatValue(value: Double, unit: String): String {
-    val number = if (value % 1.0 == 0.0) {
-        value.toLong().toString()
-    } else {
-        String.format(Locale.ROOT, "%.2f", value)
+    val magnitude = kotlin.math.abs(value)
+    val number = when {
+        magnitude == 0.0 -> "0"
+        magnitude < 0.01 || magnitude >= 1e12 -> String.format(Locale.ROOT, "%.3g", value)
+        value % 1.0 == 0.0 -> value.toLong().toString()
+        else -> String.format(Locale.ROOT, "%.2f", value)
     }
     return if (unit.isEmpty()) number else "$number $unit"
 }

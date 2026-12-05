@@ -1,28 +1,21 @@
 package com.littlebit.chat.ui.rich
 
-/**
- * T410: the system-prompt contract for structured visual output.
- *
- * Kept separate from [ToolProtocol] because a visual card is *presentation*, not
- * a tool call: nothing runs, nothing is fetched, and the surrounding text is
- * still ordinary Markdown. A malformed block renders as a code block, so the
- * model never gains a way to inject UI it was not granted.
- */
+/** Optional presentation instructions for requests that explicitly ask for a visual. */
 object RichProtocol {
+    private val chart = Regex("""\b(?:chart|graph|plot|visuali[sz]e)\b""", RegexOption.IGNORE_CASE)
+    private val map = Regex("""\b(?:map|latitude|longitude|coordinates)\b""", RegexOption.IGNORE_CASE)
+    private val code = Regex("""\b(?:code|program|script|implement|python|kotlin|javascript|function)\b|\bc\+\+""", RegexOption.IGNORE_CASE)
 
-    /**
-     * Appended to the assembled system prompt for every reply. Short on purpose:
-     * the token budget sees this text on every turn.
-     */
-    val systemHint: String = buildString {
-        append("Visual cards: to show a website, a place or a chart, write one fenced block ")
-        append("```littlebit-rich on its own lines. Nothing is fetched; a card opens ")
-        append("in-app only when the user taps it. Supported forms:\n")
-        append("type: link\\nurl: https://host/path\\ntitle: <short>\\n")
-        append("type: map\\nlat: <number>\\nlon: <number>\\nlabel: <short>\\n")
-        append("type: chart\\nkind: bar|line|pie\\ntitle: <short>\\n<label> | <number> (2-24 rows)\\n")
-        append("type: math\\n<tex>\\n")
-        append("Use a card only when it is clearer than text. Never put more than one ")
-        append("card in a block, never invent a URL, and keep the answer itself in Markdown.")
+    fun systemHint(userText: String, offline: Boolean): String {
+        if (code.containsMatchIn(userText)) return ""
+        return when {
+            chart.containsMatchIn(userText) ->
+                "If the user supplied numeric data, use ordinary Markdown plus a ```chart fence: " +
+                    "kind: bar, line or pie, then one label | number per line. Close the fence."
+            map.containsMatchIn(userText) && !offline ->
+                "Use an ordinary HTTPS map link when known, or a ```littlebit-rich fence with separate " +
+                    "type: map, lat: number, lon: number and label: name lines. Close the fence. Never guess coordinates."
+            else -> ""
+        }
     }
 }

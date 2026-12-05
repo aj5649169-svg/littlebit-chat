@@ -31,6 +31,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -41,7 +45,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.littlebit.chat.BuildConfig
+import com.littlebit.chat.character.MiniJson
 import com.littlebit.chat.ui.MarkdownParser
+import com.littlebit.chat.ui.rich.MarkdownLinks
+import com.littlebit.chat.ui.rich.RichLinkCard
+import com.littlebit.chat.ui.rich.RichPreview
 import com.littlebit.chat.ui.rich.RichBlock
 import com.littlebit.chat.ui.rich.RichChartCard
 import com.littlebit.chat.ui.rich.RichSpec
@@ -51,8 +60,6 @@ import com.littlebit.chat.ui.theme.V4Type
 import com.littlebit.chat.ui.v4.motion.v4StaggerEnter
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
-import org.json.JSONArray
-import org.json.JSONObject
 
 /**
  * Message-body renderer for the v4 slab geometry.
@@ -81,6 +88,7 @@ internal sealed interface MdBlock {
         val title: String,
         val bars: List<ChartBar>,
         val kind: RichSpec.Chart.Kind = RichSpec.Chart.Kind.BAR,
+        val unit: String = "",
     ) : MdBlock
     data class Rich(val spec: RichSpec) : MdBlock
     data object Rule : MdBlock
@@ -108,7 +116,6 @@ internal object MdParser {
         var language = ""
         var inMath = false
         var mathClose = "$$"
-        var orderedIndex = 0
 
         fun flushParagraph() {
             if (paragraph.isNotEmpty()) {
@@ -170,7 +177,7 @@ internal object MdParser {
                 code.append(rawLine).append('\n')
                 continue
             }
-            if (fence != null && (fence.first != '`' || !trimmed.drop(fence.second).contains('`'))) {
+            if (indentSpaces <= 3 && fence != null && (fence.first != '`' || !trimmed.drop(fence.second).contains('`'))) {
                 flushQuote()
                 flushTable()
                 flushParagraph()
@@ -228,7 +235,6 @@ internal object MdParser {
             when {
                 line.isBlank() -> {
                     flushParagraph()
-                    orderedIndex = 0
                 }
                 headingHashes > 0 -> {
                     flushParagraph()
@@ -255,12 +261,11 @@ internal object MdParser {
                 }
                 orderedMatch != null -> {
                     flushParagraph()
-                    orderedIndex += 1
                     val rawItem = trimmed.substring(orderedMatch.range.last + 1).trim()
                     val (checked, itemText) = extractTaskCheck(rawItem)
                     blocks += MdBlock.Bullet(
                         ordered = true,
-                        index = orderedIndex,
+                        index = orderedMatch.value.substringBefore('.').toInt(),
                         text = itemText,
                         indent = (indentSpaces / 2).coerceIn(0, 3),
                         checked = checked,
@@ -280,7 +285,28 @@ internal object MdParser {
         flushQuote()
         flushTable()
         flushParagraph()
-        return blocks
+        return numberLists(blocks)
+    }
+
+    /** Normalizes ordered markers across blank lines, nested lists and streamed chunks. */
+    fun numberLists(blocks: List<MdBlock>): List<MdBlock> {
+        val counters = arrayOfNulls<Int>(4)
+        return blocks.map { block ->
+            if (block !is MdBlock.Bullet) {
+                counters.fill(null)
+                block
+            } else {
+                for (level in block.indent + 1 until counters.size) counters[level] = null
+                if (!block.ordered) {
+                    counters[block.indent] = null
+                    block
+                } else {
+                    val index = counters[block.indent]?.plus(1) ?: block.index
+                    counters[block.indent] = index
+                    if (index == block.index) block else block.copy(index = index)
+                }
+            }
+        }
     }
 
     private fun emitCodeOrStructured(blocks: MutableList<MdBlock>, language: String, body: String) {
@@ -310,6 +336,7 @@ internal object MdParser {
                         title = spec.title,
                         bars = spec.points.map { ChartBar(it.label, it.value) },
                         kind = spec.kind,
+                        unit = spec.unit,
                     )
                     return
                 }
@@ -359,59 +386,55 @@ internal object MdParser {
 
     internal fun parseChartSpec(body: String): MdBlock.Chart? {
         val trimmed = body.trim()
-        if (trimmed.isEmpty()) return null
-        val bars = ArrayList<ChartBar>()
+        if (trimmed.isEmpty() || trimmed.length > RichSpecParser.MAX_BODY_CHARS) return null
         var title = "Chart"
         var kind = RichSpec.Chart.Kind.BAR
-        if (trimmed.startsWith("{")) {
-            val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
-            title = obj.optString("title", "Chart").ifBlank { "Chart" }
-            kind = when (obj.optString("kind", "bar").lowercase()) {
-                "line" -> RichSpec.Chart.Kind.LINE
-                "pie" -> RichSpec.Chart.Kind.PIE
-                else -> RichSpec.Chart.Kind.BAR
+        val points = if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            val parsed = MiniJson.parse(trimmed, rejectDuplicateKeys = true)
+            val items = when (parsed) {
+                is Map<*, *> -> {
+                    if (parsed.keys.any { it !in setOf("title", "kind", "data", "bars") }) return null
+                    if (parsed.containsKey("data") && parsed.containsKey("bars")) return null
+                    if ("title" in parsed) title = (parsed["title"] as? String)?.takeIf { it.isNotBlank() } ?: return null
+                    if ("kind" in parsed) kind = chartKind(parsed["kind"] as? String ?: return null) ?: return null
+                    (parsed["data"] ?: parsed["bars"]) as? List<*> ?: return null
+                }
+                is List<*> -> parsed
+                else -> return null
             }
-            val items = obj.optJSONArray("data") ?: obj.optJSONArray("bars") ?: return null
-            for (i in 0 until items.length()) {
-                val entry = items.optJSONObject(i) ?: continue
-                val label = entry.optString("label", "").trim()
-                val value = entry.optDouble("value", Double.NaN)
-                if (label.isNotEmpty() && value.isFinite()) bars += ChartBar(label, value)
-            }
-        } else if (trimmed.startsWith("[")) {
-            val arr = runCatching { JSONArray(trimmed) }.getOrNull() ?: return null
-            for (i in 0 until arr.length()) {
-                val entry = arr.optJSONObject(i) ?: continue
-                val label = entry.optString("label", "").trim()
-                val value = entry.optDouble("value", Double.NaN)
-                if (label.isNotEmpty() && value.isFinite()) bars += ChartBar(label, value)
+            if (items.size !in 2..RichSpecParser.MAX_POINTS) return null
+            items.map { item ->
+                val entry = item as? Map<*, *> ?: return null
+                if (entry.keys != setOf("label", "value")) return null
+                val label = (entry["label"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+                val value = (entry["value"] as? Number)?.toDouble() ?: return null
+                RichSpec.Chart.Point(label.take(RichSpecParser.MAX_LABEL_CHARS), value)
             }
         } else {
-            for (raw in trimmed.lines()) {
-                val line = raw.trim()
-                if (line.isEmpty()) continue
-                val sep = line.indexOf(':').takeIf { it > 0 } ?: line.indexOf(',').takeIf { it > 0 } ?: continue
-                val label = line.substring(0, sep).trim()
-                val rawValue = line.substring(sep + 1).trim()
-                val value = rawValue.toDoubleOrNull()
-                if (label.equals("title", ignoreCase = true) && value == null && rawValue.isNotEmpty()) {
-                    title = rawValue
-                    continue
+            val data = ArrayList<RichSpec.Chart.Point>()
+            val headers = HashSet<String>()
+            for (line in trimmed.lineSequence().map(String::trim).filter(String::isNotEmpty)) {
+                val colon = line.indexOf(':')
+                val key = if (colon > 0) line.substring(0, colon).trim().lowercase() else ""
+                if (key == "title" || key == "kind") {
+                    if (!headers.add(key)) return null
+                    val value = line.substring(colon + 1).trim()
+                    if (key == "title") title = value.takeIf(String::isNotEmpty) ?: return null
+                    else kind = chartKind(value) ?: return null
+                } else {
+                    val row = if ('|' !in line && ':' !in line) line.replaceFirst(',', '|') else line
+                    data += RichSpecParser.parsePoint(row) ?: return null
                 }
-                if (label.equals("kind", ignoreCase = true) && value == null) {
-                    kind = when (rawValue.lowercase()) {
-                        "line" -> RichSpec.Chart.Kind.LINE
-                        "pie" -> RichSpec.Chart.Kind.PIE
-                        else -> RichSpec.Chart.Kind.BAR
-                    }
-                    continue
-                }
-                if (value != null && label.isNotEmpty() && value.isFinite()) bars += ChartBar(label, value)
             }
+            data
         }
-        if (kind == RichSpec.Chart.Kind.PIE && bars.any { it.value <= 0.0 }) return null
-        return if (bars.size >= 2) MdBlock.Chart(title, bars.take(16), kind) else null
+        val chart = RichSpec.Chart(title.take(RichSpecParser.MAX_TITLE_CHARS), kind, points, "")
+        if (!chart.isValid()) return null
+        return MdBlock.Chart(chart.title, points.map { ChartBar(it.label, it.value) }, chart.kind)
     }
+
+    private fun chartKind(value: String): RichSpec.Chart.Kind? =
+        RichSpec.Chart.Kind.entries.firstOrNull { it.name.equals(value, ignoreCase = true) }
 
     private fun extractTaskCheck(item: String): Pair<Boolean?, String> = when {
         item.startsWith("[ ] ") -> false to item.drop(4).trimStart()
@@ -543,8 +566,20 @@ internal object MathFormatter {
     private val ROOT = Regex("\\\\sqrt\\{([^{}]*)\\}")
     private val SCIENTIFIC = Regex("(?<![A-Za-z0-9.])(\\d+(?:\\.\\d+)?)[eE]([+-]?\\d{1,3})")
 
+    private val COMMAND = Regex("""\\[A-Za-z]+""")
+    private val knownCommands = SYMBOLS.map { it.first }.toSet() +
+        setOf("\\frac", "\\left", "\\right", "\\text", "\\mathrm", "\\mathbf")
+    private val symbolFor = SYMBOLS.toMap()
+
     fun format(rawTex: String): String {
         var s = rawTex.trim()
+        if (COMMAND.findAll(s).any { it.value !in knownCommands }) return s
+        var braces = 0
+        for (character in s) {
+            if (character == '{') braces++
+            if (character == '}' && --braces < 0) return s
+        }
+        if (braces != 0) return s
         s = ROOT_INDEX.replace(s) { "(${it.groupValues[1]})√(${it.groupValues[2]})" }
         s = ROOT.replace(s) { "√(${it.groupValues[1]})" }
         // Convert simple \frac{a}{b} iteratively.
@@ -559,9 +594,7 @@ internal object MathFormatter {
         s = s.replace("\\left", "").replace("\\right", "")
             .replace("\\,", " ").replace("\\;", " ").replace("\\!", "")
             .replace("\\text{", "{").replace("\\mathrm{", "{").replace("\\mathbf{", "{")
-        for ((cmd, sym) in SYMBOLS) {
-            s = s.replace(cmd, sym)
-        }
+        s = COMMAND.replace(s) { symbolFor[it.value] ?: it.value }
         val out = StringBuilder(s.length)
         var i = 0
         while (i < s.length) {
@@ -600,7 +633,7 @@ internal object MathFormatter {
         val collapsed = normalized.replace(Regex(" {2,}"), " ").trim()
         // A command we do not know would otherwise render as stray backslashes
         // with its braces stripped. Keep the source readable instead.
-        return if (Regex("\\\\[A-Za-z]").containsMatchIn(collapsed)) rawTex.trim() else collapsed
+        return if (COMMAND.containsMatchIn(collapsed)) rawTex.trim() else collapsed
     }
 
     private fun extractBraceGroup(s: String, openIndex: Int): Pair<String, Int>? {
@@ -625,16 +658,33 @@ internal object MathFormatter {
  * Inline spans: `**bold**`, `__bold__`, `*italic*`, `_italic_`, `~~strike~~`,
  * backtick code, inline math `$...$` / `\(...\)`, Markdown links and URLs.
  */
-internal fun inlineSpans(text: String, codeColor: Color): AnnotatedString = buildAnnotatedString {
+internal fun inlineSpans(
+    text: String,
+    codeColor: Color,
+    onLink: ((RichSpec.Link) -> Unit)? = null,
+    collectLink: ((RichSpec.Link) -> Unit)? = null,
+): AnnotatedString = buildAnnotatedString {
     var i = 0
     while (i < text.length) {
         val ch = text[i]
+        val link = if (ch == '[' || ch == '<' || ch == 'h' || ch == 'H') MarkdownLinks.at(text, i) else null
         when {
+            link != null -> {
+                collectLink?.invoke(link.link)
+                val style = SpanStyle(color = codeColor, textDecoration = TextDecoration.Underline)
+                if (onLink == null) withStyle(style) { append(link.link.title) }
+                else withLink(LinkAnnotation.Clickable(
+                    tag = link.link.url,
+                    styles = TextLinkStyles(style = style),
+                    linkInteractionListener = { onLink(link.link) },
+                )) { append(link.link.title) }
+                i = link.end
+            }
             text.startsWith("**", i) -> {
                 val end = text.indexOf("**", i + 2)
                 if (end > i + 2) {
                     withStyle(SpanStyle(fontWeight = FontWeight.W700)) {
-                        append(text.substring(i + 2, end))
+                        append(inlineSpans(text.substring(i + 2, end), codeColor, onLink, collectLink))
                     }
                     i = end + 2
                 } else {
@@ -646,7 +696,7 @@ internal fun inlineSpans(text: String, codeColor: Color): AnnotatedString = buil
                 val end = text.indexOf("__", i + 2)
                 if (end > i + 2) {
                     withStyle(SpanStyle(fontWeight = FontWeight.W700)) {
-                        append(text.substring(i + 2, end))
+                        append(inlineSpans(text.substring(i + 2, end), codeColor, onLink, collectLink))
                     }
                     i = end + 2
                 } else {
@@ -658,7 +708,7 @@ internal fun inlineSpans(text: String, codeColor: Color): AnnotatedString = buil
                 val end = text.indexOf("~~", i + 2)
                 if (end > i + 2) {
                     withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                        append(text.substring(i + 2, end))
+                        append(inlineSpans(text.substring(i + 2, end), codeColor, onLink, collectLink))
                     }
                     i = end + 2
                 } else {
@@ -730,41 +780,11 @@ internal fun inlineSpans(text: String, codeColor: Color): AnnotatedString = buil
                     i += 1
                 }
             }
-            ch == '[' -> {
-                val closeBracket = text.indexOf(']', i + 1)
-                if (closeBracket > i + 1 && closeBracket + 1 < text.length && text[closeBracket + 1] == '(') {
-                    val closeParen = text.indexOf(')', closeBracket + 2)
-                    if (closeParen > closeBracket + 2) {
-                        val label = text.substring(i + 1, closeBracket)
-                        val url = text.substring(closeBracket + 2, closeParen).trim()
-                        if (url.isNotEmpty() && !url.contains('\n')) {
-                            withStyle(
-                                SpanStyle(
-                                    color = codeColor,
-                                    textDecoration = TextDecoration.Underline,
-                                ),
-                            ) {
-                                append(label)
-                            }
-                            i = closeParen + 1
-                        } else {
-                            append(ch)
-                            i += 1
-                        }
-                    } else {
-                        append(ch)
-                        i += 1
-                    }
-                } else {
-                    append(ch)
-                    i += 1
-                }
-            }
             ch == '*' && i + 1 < text.length && text[i + 1] != '*' -> {
                 val end = text.indexOf('*', i + 1)
                 if (end > i + 1) {
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        append(text.substring(i + 1, end))
+                        append(inlineSpans(text.substring(i + 1, end), codeColor, onLink, collectLink))
                     }
                     i = end + 1
                 } else {
@@ -777,7 +797,7 @@ internal fun inlineSpans(text: String, codeColor: Color): AnnotatedString = buil
                 val end = text.indexOf('_', i + 1)
                 if (end > i + 1 && (end + 1 >= text.length || !text[end + 1].isLetterOrDigit())) {
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        append(text.substring(i + 1, end))
+                        append(inlineSpans(text.substring(i + 1, end), codeColor, onLink, collectLink))
                     }
                     i = end + 1
                 } else {
@@ -822,21 +842,47 @@ fun V4Markdown(
     val streamMemo = remember { HashMap<String, List<MdBlock>>() }
     val blocks = remember(content, streaming) {
         if (streaming) {
-            MarkdownParser.parseStream(content, streamMemo) { MdParser.parse(it) }
+            MdParser.numberLists(MarkdownParser.parseStream(content, streamMemo) { MdParser.parse(it) })
         } else {
             MdParser.parse(content)
+        }
+    }
+    val context = LocalContext.current
+    val openLink: (RichSpec.Link) -> Unit = remember(context) { { spec -> RichPreview.openLink(context, spec) } }
+    val previews = remember(blocks, streaming, p.primary) {
+        if (streaming || BuildConfig.OFFLINE) emptyList() else buildList<RichSpec.Link> {
+            val seen = blocks.mapNotNull { (it as? MdBlock.Rich)?.spec as? RichSpec.Link }
+                .mapTo(HashSet()) { it.url }
+            fun collect(text: String) {
+                if (size >= 2) return
+                inlineSpans(text, p.primary, collectLink = { link ->
+                    if (size < 2 && seen.add(link.url)) {
+                        add(link.copy(title = link.title.take(RichSpecParser.MAX_TITLE_CHARS)))
+                    }
+                })
+            }
+            for (block in blocks) {
+                when (block) {
+                    is MdBlock.Paragraph -> collect(block.text)
+                    is MdBlock.Heading -> collect(block.text)
+                    is MdBlock.Bullet -> collect(block.text)
+                    is MdBlock.Quote -> collect(block.text)
+                    is MdBlock.Table -> block.rows.forEach { row -> row.forEach(::collect) }
+                    else -> Unit
+                }
+            }
         }
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)) {
         for (block in blocks) {
             when (block) {
                 is MdBlock.Paragraph -> Text(
-                    text = inlineSpans(block.text, p.primary),
+                    text = inlineSpans(block.text, p.primary, if (streaming) null else openLink),
                     style = bodyStyle,
                     color = bodyColor,
                 )
                 is MdBlock.Heading -> Text(
-                    text = inlineSpans(block.text, p.primary),
+                    text = inlineSpans(block.text, p.primary, if (streaming) null else openLink),
                     style = when (block.level) {
                         1 -> V4Type.headlineMd
                         2 -> V4Type.titleMd
@@ -861,7 +907,7 @@ fun V4Markdown(
                         modifier = Modifier.width(if (block.checked != null) 34.dp else 24.dp),
                     )
                     Text(
-                        text = inlineSpans(block.text, p.primary),
+                        text = inlineSpans(block.text, p.primary, if (streaming) null else openLink),
                         style = bulletStyle,
                         color = bodyColor,
                         modifier = Modifier.weight(1f),
@@ -877,19 +923,20 @@ fun V4Markdown(
                     Box(Modifier.width(2.dp).fillMaxHeight().background(p.primary))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = inlineSpans(block.text, p.primary),
+                        text = inlineSpans(block.text, p.primary, if (streaming) null else openLink),
                         style = V4Type.bodyMd,
                         color = p.onSurfaceVariant,
                     )
                 }
                 is MdBlock.Math -> V4MathBlock(block.tex)
-                is MdBlock.Chart -> V4ChartBlock(block.title, block.bars, block.kind)
+                is MdBlock.Chart -> V4ChartBlock(block.title, block.bars, block.kind, block.unit)
                 is MdBlock.Rich -> RichBlock(block.spec)
                 is MdBlock.Code -> V4CodeBlock(block.language, block.body)
-                is MdBlock.Table -> V4MdTable(block.rows, streaming = streaming)
+                is MdBlock.Table -> V4MdTable(block.rows, streaming = streaming, onLink = if (streaming) null else openLink)
                 MdBlock.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(p.outlineVariant))
             }
         }
+        previews.forEach { RichLinkCard(it) }
     }
 }
 
@@ -917,7 +964,8 @@ private fun V4MathBlock(tex: String) {
 private fun V4ChartBlock(
     title: String,
     bars: List<ChartBar>,
-    kind: RichSpec.Chart.Kind = RichSpec.Chart.Kind.BAR,
+    kind: RichSpec.Chart.Kind,
+    unit: String,
 ) {
     // One renderer for every source: ```chart JSON/CSV and ```littlebit-rich.
     RichChartCard(
@@ -925,7 +973,7 @@ private fun V4ChartBlock(
             title = title,
             kind = kind,
             points = bars.map { RichSpec.Chart.Point(it.label, it.value) },
-            unit = "",
+            unit = unit,
         ),
     )
 }
@@ -935,7 +983,11 @@ private fun V4ChartBlock(
  * instead of crushing columns, and streaming mode avoids per-row animations.
  */
 @Composable
-private fun V4MdTable(rows: List<List<String>>, streaming: Boolean = false) {
+private fun V4MdTable(
+    rows: List<List<String>>,
+    streaming: Boolean,
+    onLink: ((RichSpec.Link) -> Unit)?,
+) {
     val p = LocalV4Palette.current
     if (rows.isEmpty()) return
     val columns = rows.maxOf { it.size }
@@ -960,7 +1012,7 @@ private fun V4MdTable(rows: List<List<String>>, streaming: Boolean = false) {
                         Modifier.weight(1f).padding(end = 8.dp)
                     }
                     Text(
-                        text = inlineSpans(row.getOrElse(column) { "" }, p.primary),
+                        text = inlineSpans(row.getOrElse(column) { "" }, p.primary, onLink),
                         style = if (rowIndex == 0) V4Type.control.copy(fontSize = 10.sp) else V4Type.bodyMd,
                         color = if (rowIndex == 0) p.onSurfaceVariant else p.onSurface,
                         modifier = cellMod,

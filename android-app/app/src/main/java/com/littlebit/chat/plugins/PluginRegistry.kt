@@ -11,7 +11,7 @@ object PluginRegistry {
         override val description = "Type /calc followed by arithmetic, including parentheses."
         override val isEnabled = true
         override suspend fun execute(input: String): String = runCatching {
-            Arithmetic(input.removePrefix("/calc")).evaluate()
+            evaluateArithmetic(input.removePrefix("/calc"))
         }.getOrElse { "Calculator: ${it.message ?: "Invalid expression"}" }
     }
     val clock = object : AppPlugin {
@@ -26,6 +26,8 @@ object PluginRegistry {
 
     val plugins: List<AppPlugin> = listOf(calculator, clock)
 }
+
+internal fun evaluateArithmetic(expression: String): String = Arithmetic(expression).evaluate()
 
 private class Arithmetic(source: String) {
     private val text = source.trim()

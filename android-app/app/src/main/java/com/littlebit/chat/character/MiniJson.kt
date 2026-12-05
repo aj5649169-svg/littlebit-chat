@@ -16,8 +16,8 @@ internal object MiniJson {
      * or has trailing content. A partial parse must never look like a card:
      * that is how a truncated export silently erases a stored card's fields.
      */
-    fun parse(text: String): Any? {
-        val reader = Reader(text)
+    fun parse(text: String, rejectDuplicateKeys: Boolean = false): Any? {
+        val reader = Reader(text, rejectDuplicateKeys)
         val value = reader.readValue(DEPTH_ROOT) ?: return null
         reader.skipWhitespace()
         return if (reader.atEnd()) denull(value) else null
@@ -53,7 +53,7 @@ internal object MiniJson {
     private const val MAX_DEPTH = 64
     private const val DEPTH_ROOT = 0
 
-    private class Reader(private val text: String) {
+    private class Reader(private val text: String, private val rejectDuplicateKeys: Boolean) {
         private var index = 0
 
         fun atEnd(): Boolean = index >= text.length
@@ -104,6 +104,7 @@ internal object MiniJson {
                 val value = readValue(depth + 1)
                 // A value that consumed nothing means the document ended here.
                 if (value == null && index == before) return null
+                if (rejectDuplicateKeys && out.containsKey(key)) return null
                 out[key] = value
                 skipWhitespace()
                 if (index < text.length && text[index] == ',') {

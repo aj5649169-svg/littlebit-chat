@@ -2,6 +2,9 @@ package com.littlebit.chat.ui.rich
 
 import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
+import com.littlebit.chat.BuildConfig
 import android.content.Intent
 import android.widget.Toast
 
@@ -32,21 +35,35 @@ object RichPreview {
 
     fun openLink(context: Context, spec: RichSpec.Link): Boolean {
         val url = RichSpecParser.safeHttpsUrl(spec.url) ?: return false
+        if (BuildConfig.OFFLINE) return copy(context, url)
+        val map = RichMapTarget.fromLink(spec)
+        if (map != null) return openMap(context, map, originalUrl = url)
         return launch(
             context,
             Intent().putExtra(EXTRA_MODE, MODE_LINK).putExtra(EXTRA_URL, url).putExtra(EXTRA_LABEL, spec.title),
         )
     }
 
-    fun openMap(context: Context, spec: RichSpec.Map, label: String = spec.label): Boolean = launch(
-        context,
-        Intent()
-            .putExtra(EXTRA_MODE, MODE_MAP)
-            .putExtra(EXTRA_LAT, spec.latitude)
-            .putExtra(EXTRA_LON, spec.longitude)
-            .putExtra(EXTRA_LABEL, label)
-            .putExtra(EXTRA_ZOOM, spec.zoom),
-    )
+    fun openMap(context: Context, spec: RichSpec.Map, originalUrl: String? = null): Boolean {
+        val coordinates = "${spec.latitude}, ${spec.longitude}"
+        if (BuildConfig.OFFLINE) return copy(context, coordinates)
+        return launch(
+            context,
+            Intent()
+                .putExtra(EXTRA_MODE, MODE_MAP)
+                .putExtra(EXTRA_URL, originalUrl)
+                .putExtra(EXTRA_LAT, spec.latitude)
+                .putExtra(EXTRA_LON, spec.longitude)
+                .putExtra(EXTRA_LABEL, spec.label)
+                .putExtra(EXTRA_ZOOM, spec.zoom),
+        )
+    }
+
+    private fun copy(context: Context, text: String): Boolean {
+        val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
+        clipboard.setPrimaryClip(ClipData.newPlainText("LittleBit Chat", text))
+        return true
+    }
 
     private fun launch(context: Context, intent: Intent): Boolean {
         intent.setClassName(context.packageName, VIEWER_CLASS)

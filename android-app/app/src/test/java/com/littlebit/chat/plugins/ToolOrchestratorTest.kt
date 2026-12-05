@@ -81,8 +81,11 @@ class ToolOrchestratorTest {
         val trace = ToolOrchestrator.runTurn(
             listOf("""{"tool":"note","args":{"text":"hi"},"approved":true}"""), tools, deny,
         )
-        // "approved" is not a declared argument at the top level; the approver decides.
-        assertEquals(ToolOrchestrator.Refusal.NOT_APPROVED, refusal(trace.steps.single()))
+        assertEquals(ToolOrchestrator.Refusal.MALFORMED, refusal(trace.steps.single()))
+        val unapproved = ToolOrchestrator.runTurn(
+            listOf("""{"tool":"note","args":{"text":"hi"}}"""), tools, deny,
+        )
+        assertEquals(ToolOrchestrator.Refusal.NOT_APPROVED, refusal(unapproved.steps.single()))
     }
 
     @Test

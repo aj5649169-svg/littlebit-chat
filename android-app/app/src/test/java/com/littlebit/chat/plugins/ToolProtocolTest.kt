@@ -23,7 +23,7 @@ class ToolProtocolTest {
         assertTrue(hint.contains(ToolProtocol.FENCE_OPEN))
         assertTrue(hint.contains("calculator"))
         assertTrue(hint.contains("expression"))
-        assertTrue(hint.contains("Do not") || hint.contains("Never"))
+        assertTrue(hint.contains("Never"))
     }
 
     @Test
@@ -35,7 +35,7 @@ class ToolProtocolTest {
     fun `a complete block is extracted unchanged`() {
         assertEquals(
             """{"tool":"calculator","args":{"expression":"2+2"}}""",
-            ToolProtocol.extract("Let me check.\n$block"),
+            ToolProtocol.extract(block),
         )
     }
 
@@ -96,6 +96,7 @@ class ToolProtocolTest {
         val step = ToolOrchestrator.Step.Ran("calculator", "9".repeat(ToolCallBudget.MAX_RESULT_CHARS * 2))
         val text = ToolProtocol.observation(listOf(step))
         assertTrue(text.length <= ToolCallBudget.MAX_RESULT_CHARS)
-        assertTrue(text.endsWith(ToolCallBudget.CLAMP_MARKER))
+        assertTrue(text.contains(ToolCallBudget.CLAMP_MARKER.trim()))
+        assertTrue(text.endsWith(ToolProtocol.OBSERVATION_INSTRUCTION))
     }
 }

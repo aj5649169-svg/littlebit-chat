@@ -719,7 +719,7 @@ private fun AssistantTurn(
     var copied by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     val split = remember(message.visibleContent) { ThinkBlocks.split(message.visibleContent) }
-    val hasReasoning = !split.think.isNullOrBlank()
+    val reasoning = split.think?.takeIf { it.isNotBlank() }
     // A35: the policy is captured during composition. A CompositionLocal may not
     // be read from a remember factory or from the LaunchedEffect coroutine.
     val motion = LocalV4Motion.current
@@ -823,7 +823,7 @@ private fun AssistantTurn(
             }
         }
 
-        if (hasReasoning) {
+        if (reasoning != null) {
             val label = if (thinkingSeconds != null && thinkingSeconds > 0.0) {
                 "REASONING · ${String.format(java.util.Locale.getDefault(), "%.1f", thinkingSeconds)}s"
             } else {
@@ -852,7 +852,7 @@ private fun AssistantTurn(
             }
             if (reasoningOpen) {
                 Text(
-                    split.think.orEmpty(),
+                    reasoning,
                     style = V4Type.monoSm,
                     color = palette.onSurfaceVariant,
                     modifier = Modifier
@@ -884,7 +884,7 @@ private fun AssistantTurn(
         Spacer(Modifier.height(4.dp))
         if (split.answer.isNotEmpty()) {
             V4Markdown(split.answer, bodySize = bodySize)
-        } else if (hasReasoning) {
+        } else if (reasoning != null) {
             Text(
                 "Reasoning captured above; no final answer text emitted.",
                 style = V4Type.bodySm,
@@ -936,7 +936,7 @@ private fun StreamingTurn(
     } else {
         remember(text) { ThinkBlocks.split(text, streaming = true) }
     }
-    val hasReasoning = !split.think.isNullOrBlank()
+    val reasoning = split.think?.takeIf { it.isNotBlank() }
     var reasoningExpanded by remember { mutableStateOf(false) }
     // One-shot entrance only: never flash whole-message alpha on every token delta.
     val reveal = remember { Animatable(if (motion.reduced) 1f else 0f) }
@@ -960,7 +960,7 @@ private fun StreamingTurn(
             Text(
                 when {
                     cancelling -> "CANCELLING"
-                    split.answer.isEmpty() && hasReasoning -> "REASONING"
+                    split.answer.isEmpty() && reasoning != null -> "REASONING"
                     else -> "STREAMING"
                 },
                 style = V4Type.control.copy(fontSize = 9.sp, letterSpacing = 1.sp),
@@ -971,7 +971,7 @@ private fun StreamingTurn(
             Spacer(Modifier.weight(1f))
             Text("${elapsedSeconds}s", style = V4Type.monoSm.copy(fontSize = 9.sp), color = palette.onSurfaceVariant)
         }
-        if (hasReasoning) {
+        if (reasoning != null) {
             Spacer(Modifier.height(6.dp))
             Row(
                 Modifier
@@ -995,7 +995,7 @@ private fun StreamingTurn(
             }
             if (reasoningExpanded || split.answer.isEmpty()) {
                 Text(
-                    text = split.think.orEmpty(),
+                    text = reasoning,
                     style = V4Type.monoSm,
                     color = palette.onSurfaceVariant,
                     maxLines = if (reasoningExpanded) Int.MAX_VALUE else 6,

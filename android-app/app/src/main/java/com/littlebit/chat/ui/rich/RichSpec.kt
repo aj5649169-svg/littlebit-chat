@@ -46,8 +46,9 @@ sealed interface RichSpec {
 
         enum class Kind { LINE, BAR, PIE }
 
-        val maxValue: Double get() = points.maxOfOrNull { kotlin.math.abs(it.value) } ?: 0.0
-        val sum: Double get() = points.sumOf { kotlin.math.abs(it.value) }
+        fun isValid(): Boolean = points.size in 2..RichSpecParser.MAX_POINTS && points.all {
+            it.label.isNotBlank() && it.value.isFinite() && (kind != Kind.PIE || it.value > 0.0)
+        }
     }
 
     data class Math(val tex: String) : RichSpec
@@ -93,15 +94,19 @@ object RichSpecParser {
         }
 
         return when (headers["type"]?.lowercase()) {
-            "link" -> parseLink(headers)
-            "map" -> parseMap(headers)
-            "chart" -> parseChart(headers, data)
-            "math" -> parseMath(data, headers)
+            "link" -> if (data.isEmpty() && headers.keys.all { it in LINK_KEYS }) parseLink(headers) else null
+            "map" -> if (data.isEmpty() && headers.keys.all { it in MAP_KEYS }) parseMap(headers) else null
+            "chart" -> if (headers.keys.all { it in CHART_KEYS }) parseChart(headers, data) else null
+            "math" -> if (headers.keys.all { it in MATH_KEYS }) parseMath(data, headers) else null
             else -> null
         }
     }
 
-    private val HEADER_KEYS = setOf("type", "url", "title", "description", "lat", "lon", "lng", "longitude", "label", "zoom", "kind", "unit", "tex")
+    private val LINK_KEYS = setOf("type", "url", "title", "description")
+    private val MAP_KEYS = setOf("type", "lat", "lon", "lng", "longitude", "label", "zoom")
+    private val CHART_KEYS = setOf("type", "title", "kind", "unit")
+    private val MATH_KEYS = setOf("type", "tex")
+    private val HEADER_KEYS = LINK_KEYS + MAP_KEYS + CHART_KEYS + MATH_KEYS
 
     private fun parseLink(headers: Map<String, String>): RichSpec.Link? {
         val url = safeHttpsUrl(headers["url"] ?: return null) ?: return null
@@ -112,10 +117,10 @@ object RichSpecParser {
 
     private fun parseMap(headers: Map<String, String>): RichSpec.Map? {
         val lat = headers["lat"]?.toDoubleOrNull()?.takeIf { it.isFinite() && it in -90.0..90.0 } ?: return null
-        val lon = (headers["lon"] ?: headers["lng"] ?: headers["longitude"])
+        val lon = listOfNotNull(headers["lon"], headers["lng"], headers["longitude"]).singleOrNull()
             ?.toDoubleOrNull()?.takeIf { it.isFinite() && it in -180.0..180.0 } ?: return null
         val label = clean(headers["label"], MAX_TITLE_CHARS).ifBlank { "Location" }
-        val zoom = headers["zoom"]?.toIntOrNull()?.coerceIn(1, 19) ?: 12
+        val zoom = headers["zoom"]?.let { it.toIntOrNull()?.coerceIn(1, 19) ?: return null } ?: 12
         return RichSpec.Map(lat, lon, label, zoom)
     }
 
@@ -140,6 +145,7 @@ object RichSpecParser {
     }
 
     private fun parseMath(data: List<String>, headers: Map<String, String>): RichSpec.Math? {
+        if ("tex" in headers && data.isNotEmpty()) return null
         val tex = (headers["tex"]?.let { listOf(it) } ?: data).joinToString("\n").trim()
         if (tex.isEmpty() || tex.length > MAX_MATH_CHARS) return null
         return RichSpec.Math(tex)
@@ -197,7 +203,7 @@ object RichSpecParser {
 
 
     fun hostOf(url: String): String =
-        url.substringAfter("https://", "").substringBefore('/').substringBefore(':').removePrefix("www.")
+        runCatching { java.net.URI(url).host }.getOrNull().orEmpty().lowercase().removePrefix("www.")
 
     private fun clean(raw: String?, max: Int): String =
         raw.orEmpty().replace(Regex("\\s+"), " ").trim().take(max)

@@ -122,7 +122,7 @@ class PresetAutotunerTest {
         )
         assertNull(MeasuredProfileCodec.decode(null))
         assertNull(MeasuredProfileCodec.decode(""))
-        assertNull(MeasuredProfileCodec.decode("2" + good.substring(good.indexOf('|'))))
+        assertNull(MeasuredProfileCodec.decode("1" + good.substring(good.indexOf('|'))))
         assertNull(MeasuredProfileCodec.decode(good + "|extra"))
         assertNull(MeasuredProfileCodec.decode(good.replace("balanced", "turbo")))
         // A record carrying a non-finite rate is rejected on read, not trusted.
@@ -147,4 +147,19 @@ class PresetAutotunerTest {
         assertEquals(0, measurement(CandidatePreset.LOW_POWER, 0.0).score)
         assertTrue(measurement(CandidatePreset.BALANCED, 12.0).describe().contains("score="))
     }
+    @Test
+    fun `median sample and effective identity prevent a fast outlier from winning`() {
+        val samples = listOf(4.0, 6.0, 7.0, 8.0, 100.0).map {
+            measurement(CandidatePreset.BALANCED, it).copy(effectiveConfiguration = "ctx=512;threads=4")
+        }
+        val representative = requireNotNull(PresetAutotuner.representative(samples))
+        assertEquals(7.0, representative.tokensPerSec, 0.0)
+        assertNull(PresetAutotuner.representative(samples.dropLast(1)))
+        assertNull(PresetAutotuner.representative(samples.dropLast(1) + samples.last().copy(tokens = 120)))
+        assertNull(PresetAutotuner.representative(samples.dropLast(1) +
+            samples.last().copy(effectiveConfiguration = "ctx=512;threads=2")))
+        val other = representative.copy(preset = CandidatePreset.LOW_POWER, tokensPerSec = 7.7)
+        assertEquals(other, PresetAutotuner.winner(listOf(representative, other)))
+    }
+
 }

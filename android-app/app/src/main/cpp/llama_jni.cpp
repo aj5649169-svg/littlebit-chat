@@ -2341,6 +2341,9 @@ Java_com_littlebit_chat_engine_LlamaJni_nativeBenchmarkContext(JNIEnv *env, jobj
         auto params = parent->params;
         params.n_ctx = std::min(params.n_ctx, 512u);
         if (params.abort_callback) params.abort_callback_data = isolated.get();
+        isolated->params = params;
+        isolated->use_mmap = parent->use_mmap;
+        isolated->kv_cache_mode = parent->kv_cache_mode;
         isolated->ctx = llama_init_from_model(parent->model, params);
         if (!isolated->ctx) throw std::runtime_error("Insufficient memory for benchmark context");
         return reinterpret_cast<jlong>(isolated.release());
