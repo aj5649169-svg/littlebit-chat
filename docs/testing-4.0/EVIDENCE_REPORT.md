@@ -40,12 +40,12 @@ Limit: Kotlin cannot be compiled locally. All JVM tests above run in CI only and
 | T43 KV cache | PARTIAL | disk persistence manual-only; restore fails closed (`tryWarmKvCache` ~5130) |
 | T44 model/projector compatibility | PARTIAL | see `COMPATIBILITY.md` |
 | T45 memory arbitration | PARTIAL | Rust ownership authority; prewarm/benchmark memory arbitration NOT DONE |
-| T46 bounded tool orchestration | PARTIAL (source; CI-unverified) | `plugins/ToolOrchestrator.kt` (strict JSON, typed specs, approver gate, MAX_STEPS=4, 10 s turn timeout, 1024-char request cap); `/calc` routed via `ChatViewModel.kt` ~3003–3018 with deny-all approver; `ToolOrchestratorTest.kt` 11 tests. Only the calculator is registered; no other tools added. Kotlin not compiled locally. |
-| T47 multimodal buffers and stage timing | PARTIAL (source; CI-unverified) | `VisionImagePreprocessor.kt` `scratchFor`, `decodeMs`/`convertMs`; `MultimodalBudget.describeStages`; TTS synth/play timing in `MediaPipeTtsBackend.speak` ~147–190; `MultimodalBudgetTest.kt` 6 tests. ASR stage metrics: NOT DONE (`MediaPipeAsrEngine.workerLoop` has no stage hook). |
+| T46 bounded tool orchestration | PARTIAL (source; CI static analysis green on `7788eb7`, run 47487065823; Kotlin unit tests not in CI workflows) | `plugins/ToolOrchestrator.kt` (strict JSON, typed specs, approver gate, MAX_STEPS=4, 10 s turn timeout, 1024-char request cap); `/calc` routed via `ChatViewModel.kt` ~3003–3018 with deny-all approver; `ToolOrchestratorTest.kt` 11 tests. Only the calculator is registered; no other tools added. Kotlin not compiled locally. |
+| T47 multimodal buffers and stage timing | PARTIAL (source; CI static analysis green on `7788eb7`; Kotlin unit tests not in CI workflows) | `VisionImagePreprocessor.kt` `scratchFor`, `decodeMs`/`convertMs`; `MultimodalBudget.describeStages`; TTS synth/play timing in `MediaPipeTtsBackend.speak` ~147–190; `MultimodalBudgetTest.kt` 6 tests. ASR stage metrics: NOT DONE (`MediaPipeAsrEngine.workerLoop` has no stage hook). |
 | T47 device timing | NOT RUN | needs hardware |
 | T48 preset selection, persistence, invalidation | PARTIAL (source, CI tests) — heuristic presets only; measured-benchmark autotuning NOT DONE (`PresetProfileStore` saves only `livePreset`; `vm.benchmark` ~4683 never writes a profile) | `PresetRecommender.kt`, `PresetProfile.kt`, `ChatViewModel.kt` ~2266–2280; `PresetRecommenderTest.kt` |
 | T48 store invalidation on device | NOT RUN | needs Android `Context` |
-| T49 regression and stability | PARTIAL | Rust 64 tests + C harness PASS; Kotlin tests CI only; device stability NOT RUN |
+| T49 regression and stability | PARTIAL (Rust, Static analysis, Qodana, CodeQL green on `7788eb7`; see `IMPLEMENTATION_LEDGER.md` CI section) | Rust 64 tests + C harness PASS; Kotlin tests CI only; device stability NOT RUN |
 
 ## 4. Security and Qodana
 - Qodana: 88 SARIF results reconciled by category (`QODANA_TRIAGE.md`). CI run 47317134728 (1124 problems) reconciled by category only; per-problem list not in the repository → NOT DONE for per-item closure.

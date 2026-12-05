@@ -357,6 +357,23 @@ Deferred recovery: `claimEngine` (~2532), `releaseEngine` (~2562) and the image 
 
 CI success here means the Rust and static-analysis workflows compiled and passed. It does not prove that the Kotlin unit tests ran on this exact commit or that any behaviour works on a device.
 
+## CI for T46–T49 batch (`7d8d68c` failed Static analysis; fixed in `7788eb7`)
+
+| Commit | Workflow | Run | Result |
+|---|---|---|---|
+| `7d8d68c` | Rust policy core | 47486417295 | success |
+| `7d8d68c` | Static analysis (Detekt + Android Lint) | 47486417375 | **failure**: Detekt `SwallowedException` at `ToolOrchestrator.kt:195` (1 weighted issue, exit 2; report artifact `detekt-report` 15918576899). Android Lint job 145569005483 is part of this run. |
+| `7d8d68c` | Qodana | 47486417297 | success |
+| `7d8d68c` | CodeQL Advanced | 47486417310 | **not green**: `Analyze (c-cpp)` job 145569005618 **cancelled** in `Build native sources` after ~7 min; actions, python and java-kotlin succeeded |
+| `7788eb7` | Rust policy core | 47487065863 | success |
+| `7788eb7` | Static analysis | 47487065823 | success |
+| `7788eb7` | Qodana | 47487065884 | success |
+| `7788eb7` | CodeQL Advanced | 47487065883 | success (`Analyze` actions, python, java-kotlin, c-cpp all success) |
+
+Fix: the catch in `ToolOrchestrator.runStep` now keeps the caught exception in `Step.Refused.cause` and still returns the user-facing `Refusal.FAILED` text. No Detekt suppression or threshold change was added. The `7d8d68c` CodeQL cancellation was not diagnosed; it is not a verified failure in the code, and the `7788eb7` run on the same workflow passed.
+
+Not verified: Kotlin unit tests (`ToolOrchestratorTest`, `MultimodalBudgetTest`, `PresetRecommenderTest`) do not appear in any of these workflows; the APK workflow that runs them was excluded by policy. Device metrics: `NOT RUN`.
+
 ## Consolidated Batch — T41, T42, T43 Completion (`feat/testing-4.0` from `3eaa726`)
 
 ### T41 — Hardware-Adaptive Inference
