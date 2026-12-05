@@ -5423,10 +5423,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             ""
         }
+        // T410: the visual-card contract rides with the same prompt text, so the
+        // KV hash, draft hash and budget all cover it.
+        val promptHints = listOf(toolHint, com.littlebit.chat.ui.rich.RichProtocol.systemHint)
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
         val baseModeSystem = when {
-            toolHint.isEmpty() -> personaSystem
-            personaSystem.isBlank() -> toolHint
-            else -> "$personaSystem\n\n$toolHint"
+            promptHints.isEmpty() -> personaSystem
+            personaSystem.isBlank() -> promptHints
+            else -> "$personaSystem\n\n$promptHints"
         }
         val baseWithClock = if (settings.clock) {
             val timeLine = com.littlebit.chat.plugins.PluginRegistry.timeContext()

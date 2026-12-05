@@ -645,3 +645,28 @@ the Qodana artifact `qodana-report` (id `15920862958`, run `47492503962`) whose
 - Files touched: `engine/RustCore.kt`, `data/prompt/ContextRetriever.kt`,
   `data/prompt/ContextPlanner.kt`, `data/ChatSummary.kt`,
   `plugins/ToolOrchestrator.kt`, `ui/ChatViewModel.kt`.
+
+## T410 — rich interactive response rendering (2026-12-05)
+
+Extends the T42 renderer; no new Gradle dependency, no WebView outside the
+standard source set, no new permission.
+
+- **Wire format:** one fenced `littlebit-rich` block, `type:` header plus data
+  lines. `RichSpecParser` validates every field and returns null on anything
+  unexpected, which lands on the existing `MdBlock.Code` path — malformed or
+  unsupported output is ordinary Markdown, as required.
+- **Components:** link card (compact, tap opens the viewer), map card (drawn
+  preview + coordinates, tap opens the viewer), charts (bar/line/pie with value
+  inspection), math (grouped roots, `^(…)` fallback, `1.5 × 10⁻⁵`, extra
+  symbols). `V4ChartBlock` delegates to `RichChartCard`, so `chart`/`lb-chart`
+  JSON and CSV and `littlebit-rich` all share one renderer.
+- **Isolation:** `RichViewerActivity` lives in `src/standard/` only; main opens
+  it by component name through `RichPreview` and catches the absent-class case.
+  WebView hardening: JS off, no bridge, no file/content access, cookies refused,
+  mixed content never, non-https navigation blocked. Maps use OSM's https embed,
+  so no map SDK is added.
+- **Prompt:** `RichProtocol.systemHint` sits beside the T46 tool hint in the
+  assembled system prompt (one text for KV hash, draft hash and budget).
+- **Tests:** `RichSpecParserTest` (8 JVM tests) — URL/host rules incl. scheme
+  rejection, coordinate ranges, chart kinds and limits, unicode labels, math.
+- **Not run:** device rendering, WebView behaviour on a physical device.

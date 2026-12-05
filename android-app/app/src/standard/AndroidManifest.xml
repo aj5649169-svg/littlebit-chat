@@ -1,5 +1,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Standard edition only: optional cloud APIs and per-message web search. -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:networkSecurityConfig="@xml/network_security_config" />
+    <application android:networkSecurityConfig="@xml/network_security_config">
+        <!-- T410: richer in-app previews are standard-only; the offline edition
+             ships neither this activity nor a WebView. -->
+        <activity
+            android:name=".ui.rich.RichViewerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:theme="@style/Theme.LittleBitChat" />
+    </application>
 </manifest>

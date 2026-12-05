@@ -1,6 +1,5 @@
 package com.littlebit.chat.ui.v4
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,9 +29,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -46,10 +42,13 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.littlebit.chat.ui.MarkdownParser
+import com.littlebit.chat.ui.rich.RichBlock
+import com.littlebit.chat.ui.rich.RichChartCard
+import com.littlebit.chat.ui.rich.RichSpec
+import com.littlebit.chat.ui.rich.RichSpecParser
 import com.littlebit.chat.ui.theme.LocalV4Palette
 import com.littlebit.chat.ui.theme.V4Type
 import com.littlebit.chat.ui.v4.motion.v4StaggerEnter
-import kotlin.math.max
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import org.json.JSONArray
@@ -78,7 +77,12 @@ internal sealed interface MdBlock {
     data class Code(val language: String, val body: String) : MdBlock
     data class Table(val rows: List<List<String>>) : MdBlock
     data class Math(val tex: String) : MdBlock
-    data class Chart(val title: String, val bars: List<ChartBar>) : MdBlock
+    data class Chart(
+        val title: String,
+        val bars: List<ChartBar>,
+        val kind: RichSpec.Chart.Kind = RichSpec.Chart.Kind.BAR,
+    ) : MdBlock
+    data class Rich(val spec: RichSpec) : MdBlock
     data object Rule : MdBlock
 }
 
@@ -295,6 +299,26 @@ internal object MdParser {
                 return
             }
         }
+        if (RichSpecParser.isRichLanguage(language)) {
+            when (val spec = RichSpecParser.parse(body)) {
+                is RichSpec.Link, is RichSpec.Map, null -> if (spec != null) {
+                    blocks += MdBlock.Rich(spec)
+                    return
+                }
+                is RichSpec.Chart -> {
+                    blocks += MdBlock.Chart(
+                        title = spec.title,
+                        bars = spec.points.map { ChartBar(it.label, it.value) },
+                        kind = spec.kind,
+                    )
+                    return
+                }
+                is RichSpec.Math -> {
+                    blocks += MdBlock.Math(spec.tex)
+                    return
+                }
+            }
+        }
         blocks += MdBlock.Code(language, body)
     }
 
@@ -338,9 +362,15 @@ internal object MdParser {
         if (trimmed.isEmpty()) return null
         val bars = ArrayList<ChartBar>()
         var title = "Chart"
+        var kind = RichSpec.Chart.Kind.BAR
         if (trimmed.startsWith("{")) {
             val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
             title = obj.optString("title", "Chart").ifBlank { "Chart" }
+            kind = when (obj.optString("kind", "bar").lowercase()) {
+                "line" -> RichSpec.Chart.Kind.LINE
+                "pie" -> RichSpec.Chart.Kind.PIE
+                else -> RichSpec.Chart.Kind.BAR
+            }
             val items = obj.optJSONArray("data") ?: obj.optJSONArray("bars") ?: return null
             for (i in 0 until items.length()) {
                 val entry = items.optJSONObject(i) ?: continue
@@ -368,10 +398,19 @@ internal object MdParser {
                     title = rawValue
                     continue
                 }
+                if (label.equals("kind", ignoreCase = true) && value == null) {
+                    kind = when (rawValue.lowercase()) {
+                        "line" -> RichSpec.Chart.Kind.LINE
+                        "pie" -> RichSpec.Chart.Kind.PIE
+                        else -> RichSpec.Chart.Kind.BAR
+                    }
+                    continue
+                }
                 if (value != null && label.isNotEmpty() && value.isFinite()) bars += ChartBar(label, value)
             }
         }
-        return if (bars.size >= 2) MdBlock.Chart(title, bars.take(16)) else null
+        if (kind == RichSpec.Chart.Kind.PIE && bars.any { it.value <= 0.0 }) return null
+        return if (bars.size >= 2) MdBlock.Chart(title, bars.take(16), kind) else null
     }
 
     private fun extractTaskCheck(item: String): Pair<Boolean?, String> = when {
@@ -473,6 +512,16 @@ internal object MathFormatter {
         "\\le" to "≤",
         "\\ge" to "≥",
         "\\ne" to "≠",
+        "\\degree" to "°",
+        "\\circ" to "°",
+        "\\angle" to "∠",
+        "\\propto" to "∝",
+        "\\therefore" to "∴",
+        "\\ldots" to "…",
+        "\\dots" to "…",
+        "\\ast" to "∗",
+        "\\lt" to "<",
+        "\\gt" to ">",
     )
 
     private val SUPER_MAP = mapOf(
@@ -489,8 +538,15 @@ internal object MathFormatter {
         'i' to 'ᵢ', 'j' to 'ⱼ', 'k' to 'ₖ', 'n' to 'ₙ', 'x' to 'ₓ',
     )
 
+    /** `\sqrt[n]{x}` and `\sqrt{x}`, grouped before the symbol table runs. */
+    private val ROOT_INDEX = Regex("\\\\sqrt\\[([^\\]]{1,4})\\]\\{([^{}]*)\\}")
+    private val ROOT = Regex("\\\\sqrt\\{([^{}]*)\\}")
+    private val SCIENTIFIC = Regex("(?<![A-Za-z0-9.])(\\d+(?:\\.\\d+)?)[eE]([+-]?\\d{1,3})")
+
     fun format(rawTex: String): String {
         var s = rawTex.trim()
+        s = ROOT_INDEX.replace(s) { "(${it.groupValues[1]})√(${it.groupValues[2]})" }
+        s = ROOT.replace(s) { "√(${it.groupValues[1]})" }
         // Convert simple \frac{a}{b} iteratively.
         var guard = 0
         while (s.contains("\\frac{") && guard++ < 16) {
@@ -514,8 +570,12 @@ internal object MathFormatter {
                 val map = if (ch == '^') SUPER_MAP else SUB_MAP
                 if (s[i + 1] == '{') {
                     val grp = extractBraceGroup(s, i + 1)
-                    if (grp != null && grp.first.isNotEmpty() && grp.first.all { it in map }) {
-                        grp.first.forEach { out.append(map[it]) }
+                    if (grp != null && grp.first.isNotEmpty()) {
+                        if (grp.first.all { it in map }) {
+                            grp.first.forEach { out.append(map[it]) }
+                        } else {
+                            out.append(if (ch == '^') "^(" else "_(").append(grp.first).append(')')
+                        }
                         i = grp.second
                         continue
                     }
@@ -531,7 +591,13 @@ internal object MathFormatter {
             if (ch != '{' && ch != '}') out.append(ch)
             i++
         }
-        return out.toString().replace(Regex(" {2,}"), " ").trim()
+        val normalized = SCIENTIFIC.replace(out.toString()) { match ->
+            buildString {
+                append(match.groupValues[1]).append(" × 10")
+                match.groupValues[2].removePrefix("+").forEach { digit -> append(SUPER_MAP[digit] ?: digit) }
+            }
+        }
+        return normalized.replace(Regex(" {2,}"), " ").trim()
     }
 
     private fun extractBraceGroup(s: String, openIndex: Int): Pair<String, Int>? {
@@ -814,7 +880,8 @@ fun V4Markdown(
                     )
                 }
                 is MdBlock.Math -> V4MathBlock(block.tex)
-                is MdBlock.Chart -> V4ChartBlock(block.title, block.bars)
+                is MdBlock.Chart -> V4ChartBlock(block.title, block.bars, block.kind)
+                is MdBlock.Rich -> RichBlock(block.spec)
                 is MdBlock.Code -> V4CodeBlock(block.language, block.body)
                 is MdBlock.Table -> V4MdTable(block.rows, streaming = streaming)
                 MdBlock.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(p.outlineVariant))
@@ -844,68 +911,20 @@ private fun V4MathBlock(tex: String) {
 }
 
 @Composable
-private fun V4ChartBlock(title: String, bars: List<ChartBar>) {
-    val p = LocalV4Palette.current
-    val maxValue = remember(bars) { max(bars.maxOfOrNull { kotlin.math.abs(it.value) } ?: 1.0, 1e-6) }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .background(p.surfaceLow, RoundedCornerShape(4.dp))
-            .border(1.dp, p.outlineVariant, RoundedCornerShape(4.dp))
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Text(
-            text = title.uppercase(),
-            style = V4Type.control.copy(fontSize = 9.sp),
-            color = p.onSurfaceVariant,
-        )
-        bars.forEach { bar ->
-            val fraction = (kotlin.math.abs(bar.value) / maxValue).toFloat().coerceIn(0f, 1f)
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = bar.label,
-                    style = V4Type.monoSm,
-                    color = p.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.width(84.dp),
-                )
-                Canvas(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(14.dp)
-                        .padding(horizontal = 6.dp),
-                ) {
-                    drawRoundRect(
-                        color = p.surfaceHigh,
-                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                        size = size,
-                    )
-                    if (fraction > 0f) {
-                        drawRoundRect(
-                            color = p.primary,
-                            topLeft = Offset.Zero,
-                            size = Size(size.width * fraction, size.height),
-                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                        )
-                    }
-                }
-                Text(
-                    text = if (bar.value % 1.0 == 0.0) {
-                        bar.value.toLong().toString()
-                    } else {
-                        String.format(java.util.Locale.ROOT, "%.2f", bar.value)
-                    },
-                    style = V4Type.monoSm,
-                    color = p.onSurface,
-                )
-            }
-        }
-    }
+private fun V4ChartBlock(
+    title: String,
+    bars: List<ChartBar>,
+    kind: RichSpec.Chart.Kind = RichSpec.Chart.Kind.BAR,
+) {
+    // One renderer for every source: ```chart JSON/CSV and ```littlebit-rich.
+    RichChartCard(
+        RichSpec.Chart(
+            title = title,
+            kind = kind,
+            points = bars.map { RichSpec.Chart.Point(it.label, it.value) },
+            unit = "",
+        ),
+    )
 }
 
 /**
