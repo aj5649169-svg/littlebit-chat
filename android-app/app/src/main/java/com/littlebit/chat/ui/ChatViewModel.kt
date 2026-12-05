@@ -5009,30 +5009,43 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // A message-less failure used to leave the button looking dead.
                 if (!stopRequested) chatError = e.message ?: "Benchmark failed: ${e.javaClass.simpleName}"
             } finally {
-                if (!coroutineCancelled && engineTouched &&
-                    (requested != original || !engine.isLoaded)
-                ) {
-                    // Restore the backend the user was chatting on; a failed run must
-                    // never leave the app without a usable model.
-                    runCatching {
-                        engineMutex.withLock {
-                            if (engine.isLoaded) engine.unload()
-                            modelInfo = null; draftName = null; cacheSession = null
-                            refreshedFacts()
-                            modelInfo = engine.loadModel(
-                                path, originalConfig.contextSize, originalConfig.threads, originalConfig.gpuLayers,
-                                originalConfig.batch, originalConfig.flashAttention,
-                            )
-                            capacity = engine.metrics()[3].toInt()
-                            used = 0
-                        }
-                        if (restoreVision && originalSource != null) attachProjector(originalSource)
-                    }.onFailure { chatError = "Reload after benchmark failed: ${it.message}" }
+                try {
+                    if (!coroutineCancelled && engineTouched && (requested != original || !engine.isLoaded)) {
+                        restoreAfterBenchmark(path, originalConfig, originalSource.takeIf { restoreVision })
+                    }
+                } finally {
+                    finishForeground()
+                    benchmarking = false
+                    scheduleIdleUnload()
                 }
-                finishForeground()
-                benchmarking = false
-                scheduleIdleUnload()
             }
+        }
+    }
+
+    /** Restores the chat engine after an alternate-backend benchmark. */
+    private suspend fun restoreAfterBenchmark(
+        path: String,
+        config: RequestedEngineConfig,
+        projectorSource: String?,
+    ) {
+        try {
+            engineMutex.withLock {
+                if (engine.isLoaded) engine.unload()
+                modelInfo = null
+                draftName = null
+                cacheSession = null
+                refreshedFacts()
+                modelInfo = engine.loadModel(
+                    path, config.contextSize, config.threads, config.gpuLayers, config.batch, config.flashAttention,
+                )
+                capacity = engine.metrics()[3].toInt()
+                used = 0
+            }
+            if (projectorSource != null) attachProjector(projectorSource)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            chatError = "Reload after benchmark failed: ${failure.message}"
         }
     }
 

@@ -92,14 +92,19 @@ class LocalToolTurnTest {
         var checks = 0
         assertNull(LocalToolTurn.followUp(calculator("2+2"), "2+2") { ++checks == 1 })
     }
+
     @Test
     fun `a full tool turn can finish with one visible reply or a deterministic result`() = runBlocking {
         val prompt = "What is 6 * 7?"
         val expression = LocalToolTurn.calculatorExpression(prompt)
         val initial = calculator("6*7")
         val followUp = requireNotNull(LocalToolTurn.followUp(initial, expression) { true })
-        val modelReply = "Tool result (calculator): 42\n
-The answer is **42**.\n${calculator("6*7")}"
+        val modelReply = listOf(
+            "Tool result (calculator): 42",
+            "",
+            "The answer is **42**.",
+            calculator("6*7"),
+        ).joinToString("\n")
         val clean = LocalToolTurn.cleanReply(modelReply, hideObservation = true)
         assertEquals("The answer is **42**.", LocalToolTurn.visibleReply(clean, followUp.fallback, stopped = false))
         assertEquals("42", LocalToolTurn.visibleReply("", followUp.fallback, stopped = false))

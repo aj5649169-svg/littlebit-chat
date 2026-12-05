@@ -779,3 +779,18 @@ or instrumentation result at commit time.
   definitions were checked against `e070919`. No local Android toolchain was
   invoked. The repair's compile, JVM suites, lint, and scan evidence comes from
   the [PR branch Actions runs](https://github.com/aj5649169-svg/littlebit-chat/actions?query=branch%3Afeat%2Ftesting-4.0).
+
+### First CI pass on `0cc133d` and targeted follow-up
+
+- The APK run `47507639468` failed in `:app:compileOfflineDebugUnitTestKotlin`.
+  The first diagnostic was `LocalToolTurnTest.kt:101:57 Syntax error: Expecting '"'.`
+  A test fixture accidentally contained a physical newline in a quoted Kotlin
+  string. The follow-up joins explicit lines and keeps the regression assertion.
+- The full Qodana SARIF from artifact `15928175389` (run `47507639487`) reported
+  a benchmark restore path that could swallow `CancellationException`.
+  Restore now propagates cancellation, and its enclosing `finally` still
+  clears foreground and benchmark state. CodeQL's inline thread for the
+  WebView content-access alert #86 was resolved on the first batch. The SARIF
+  also reported Android SDK/manifest resolution and cascades of unreachable
+  code in untouched image-staging and screens code. Android Lint passed on
+  both flavors on the same first batch (run `47507639499`).

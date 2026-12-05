@@ -75,8 +75,8 @@ class RichRenderingPipelineTest {
         val streamed = MdParser.numberLists(MarkdownParser.parseStream(markdown, hashMapOf()) { MdParser.parse(it) })
         assertEquals(listOf(3, 4, 5), stable.filterIsInstance<MdBlock.Bullet>().map { it.index })
         assertEquals(stable, streamed)
-        assertEquals(MdBlock.Code("python", "print('$3', '🧪')"),
-            MdParser.parse("```python\nprint('$3', '🧪')\n```").single())
+        assertEquals(MdBlock.Code("python", "print('\$3', '🧪')"),
+            MdParser.parse("```python\nprint('\$3', '🧪')\n```").single())
         assertEquals("\\limit{x}", MathFormatter.format("\\limit{x}"))
         assertEquals("π ≈ 3.14", MathFormatter.format("\\pi \\approx 3.14"))
         assertEquals("", RichProtocol.systemHint("Write Python code to plot this chart.", offline = false))
