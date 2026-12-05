@@ -580,3 +580,20 @@ Not verified: Kotlin unit tests (`ToolOrchestratorTest`, `MultimodalBudgetTest`,
   Kotlin was **not** compiled locally; CI is the compiler.
 - **NOT RUN locally:** Kotlin compile, JVM unit tests, Detekt, both APK builds, Rust, CodeQL, Qodana.
 - **DEVICE-VERIFIED:** none.
+
+### CI on `fb20ab4` (first push of this batch) — one real failure, diagnosed and fixed
+- Static analysis `47491516326`: Detekt **success**; Android Lint (both flavors) **success**.
+- CodeQL `47491516290`: actions, python and java-kotlin **success**; java-kotlin step
+  `Build Kotlin for both editions` compiled `:app:compileOfflineDebugKotlin` and
+  `:app:compileStandardDebugKotlin`, so the whole main source set type-checks. c-cpp status is
+  recorded with the push that follows.
+- Build Android APK `47491516319`: Rust policy core `success`; `full-build` release APK `skipped`
+  (label not applied); **`Test and build debug APK` failed**. Job annotations give
+  `799 tests completed, 1 failed` and `PresetAutotunerTest > a measured profile wins over the
+  heuristic FAILED → java.lang.AssertionError at PresetAutotunerTest.kt:38`. Both Kotlin compile
+  tasks in the same step succeeded, so this is a test-expectation defect, not a source defect:
+  the assertion expected `THROUGHPUT` while passing a live safety of `BALANCED`, and
+  `PresetRecommender.clampToSafety` correctly returns `BALANCED`. The fix passes
+  `liveSafety = null` for the "measurement wins" case and leaves clamping to the dedicated test.
+- The `ifEmpty`/`takeIf` tidy and the `MeasuredProfile.record` KDoc correction ride with that fix;
+  neither changes behaviour.

@@ -64,8 +64,9 @@ Local toolchain limits: this host has Python and Git only. No JDK, Android SDK, 
 
 ## Blockers
 
-- T40 release APK and all performance numbers: `full-build` label (not applied) and a physical device.
-- Kotlin compile and JVM tests: CI only.
+- T40 release APK and all performance numbers: `full-build` label (not applied) and a physical device. The
+  PR-triggered debug APK job does run both flavors' JVM unit tests; the release path stays label-gated.
+- Kotlin compile and JVM tests: CI only (no JDK/Gradle in this workspace).
 - Semantic embeddings: no embedding model in the repository.
 - Google Drive reference folder: no credential.
 - CodeQL `.cxx` exclusion: needs a `codeql.yml` edit, a protected path that needs owner approval.

@@ -35,10 +35,14 @@ class PresetAutotunerTest {
             MeasuredProfileCodec.VERSION, hardware, model,
             measurement(CandidatePreset.THROUGHPUT, 21.5),
         )
+        // No live hazard, so the measurement is used as recorded: it outranks
+        // any heuristic the caller would otherwise apply.
         assertEquals(
             CandidatePreset.THROUGHPUT,
-            PresetAutotuner.select(stored, hardware, model, CandidatePreset.BALANCED),
+            PresetAutotuner.select(stored, hardware, model, liveSafety = null),
         )
+        // With a live hazard of BALANCED the same record is clamped down; that is
+        // covered by the clamp test below and is why this one passes null.
     }
 
     @Test
@@ -85,11 +89,8 @@ class PresetAutotunerTest {
         assertEquals("a slower run must not replace a better one", CandidatePreset.THROUGHPUT, worse?.best?.preset)
 
         val tie = fast.copy(measuredAtEpochMs = 3L, preset = CandidatePreset.BALANCED)
-        assertEquals(
-            "the newer run wins a tie",
-            3L,
-            PresetAutotuner.record(improved, hardware, model, tie)?.best?.measuredAtEpochMs,
-        )
+        val tied = PresetAutotuner.record(improved, hardware, model, tie)
+        assertEquals("the newer run wins a tie", 3L, tied?.best?.measuredAtEpochMs ?: -1L)
     }
 
     @Test

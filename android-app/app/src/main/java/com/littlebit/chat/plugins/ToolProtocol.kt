@@ -86,7 +86,7 @@ object ToolProtocol {
         if (bodyStart < 0) return null
         val close = reply.indexOf(FENCE_CLOSE, bodyStart + 1)
         if (close < 0) return null
-        return reply.substring(bodyStart + 1, close).trim().ifEmpty { null }
+        return reply.substring(bodyStart + 1, close).trim().takeIf { it.isNotEmpty() }
     }
 
     /**

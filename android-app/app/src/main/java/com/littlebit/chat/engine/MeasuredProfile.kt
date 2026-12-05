@@ -129,8 +129,9 @@ object PresetAutotuner {
     /**
      * Folds [measurement] into [stored]. Keeps the higher score; on a tie the
      * newer run wins, because it reflects the current build and configuration.
-     * Returns null when the measurement is unusable or belongs to another
-     * identity, so a caller never overwrites a record it cannot compare.
+     * Returns null when the measurement itself is unusable. A record from a
+     * different identity is replaced, never merged: its numbers came from a
+     * different device, backend or engine build.
      */
     fun record(
         stored: MeasuredProfile?,
