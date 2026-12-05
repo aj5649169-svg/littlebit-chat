@@ -37,18 +37,26 @@ speedup percentage is asserted anywhere in this branch.
 | Qwen3-class reasoning model | ` thinking` parsing and Fast mode | CPU/Vulkan |
 | Vision model + matching `mmproj` | projector path | CPU/Vulkan |
 
-## T48 status: candidate preset selection and profile persistence wired (CI-unverified on device)
+## T48 status: measured profiles are wired, no number is measured
 
-**NOT DONE:** measured-benchmark autotuning. The per-turn `BenchmarkScore` is recorded in diagnostics only; no measured result is written to `PresetProfileStore`, so the saved profile is still the heuristic `livePreset`. No speedup is claimed.
+The earlier revision of this section said measured autotuning was `NOT DONE`. That is
+stale: `MeasuredProfile.kt` and `PresetAutotuner` are wired into the app.
 
 * Selection: `PresetRecommender.recommend` (`android-app/app/src/main/java/com/littlebit/chat/engine/PresetRecommender.kt`)
-  chooses a candidate preset from the device facts and the fit tier. It runs at model load in
-  `ChatViewModel.kt` (~2266–2280), with no benchmark run.
-* Persistence: `PresetProfileStore` (`PresetProfile.kt`) keeps one profile per model. A stored profile is
-  loaded only when its hardware key matches. Otherwise it is invalidated and recomputed.
-* Invalidation keys: hardware key (RAM class, big/little core counts, thermal, Vulkan availability) and
-  model key (file name and size). Covered by `PresetRecommenderTest.kt` (JVM, CI only; not run locally).
-* NOT DONE: `rust/littlebit-core/src/bench.rs` (median, nearest-rank p95, decode-dominated score, `best()`)
-  is not connected to these profiles. Feeding measured `BenchmarkPreset` results into the store is still
-  open. Benchmarks remain opt-in and are never run automatically.
-* NOT RUN: no measured tokens/s, TTFT or memory from any device. The selected presets are not performance evidence.
+  picks a candidate preset from device facts and the fit tier at model load
+  (`ChatViewModel.kt:2371`), then `PresetAutotuner.select` lets a measured preset win —
+  only for the exact hardware/model identity and only when it is not above the live
+  RAM/thermal preset, so a measurement can never raise a safety cap.
+* Recording: `ChatViewModel.benchmark` (`ChatViewModel.kt:4940`) writes the measurement
+  under an identity rebuilt from the run itself (backend tag, config tag with threads and
+  batch, engine version), so a CPU/Vulkan switch cannot persist numbers under a
+  configuration that never ran. Stopped, thermally blocked and sub-16-token runs are
+  skipped with `MEASURED_SKIPPED`.
+* Invalidation keys: hardware key (RAM class, core counts, thermal, Vulkan) and model key
+  (file name and size); a mismatch drops the profile instead of reusing it.
+* Tests: `PresetAutotunerTest` (8) and `PresetRecommenderTest` (12), JVM, CI only.
+* Rust `bench.rs` (median, nearest-rank p95, decode-dominated score, `best()`) is still not
+  the source of the persisted preset; the Kotlin autotuner owns that decision.
+
+**NOT RUN:** no measured tokens/s, TTFT or memory from any device, and no speedup is
+claimed. The selected presets are not performance evidence.

@@ -11,7 +11,7 @@ so the next session can reproduce it.
 | minSdk | 28 | unchanged; new `StorageManager.UUID_DEFAULT` use is API 26+ |
 | AGP / Kotlin / Gradle | 8.7.3 / 2.0.21 / 8.10 (CI) | unchanged |
 | NDK | 28.2.13676358 | unchanged; Rust target `aarch64-linux-android` matches `abiFilters` |
-| Rust | 1.83.0 pinned (`rust-toolchain.toml`), MSRV 1.82 | new; unverified until `rust-core.yml` runs |
+| Rust | 1.83.0 pinned (`rust/littlebit-core/rust-toolchain.toml`), MSRV 1.82 | new; unverified until `rust-core.yml` runs |
 | ABI | `arm64-v8a` only | unchanged, intentional |
 
 ## New/changed dependencies
@@ -19,7 +19,7 @@ so the next session can reproduce it.
 | Dependency | Version | Licence | Size | Reason |
 |---|---|---|---|---|
 | `androidx.exifinterface:exifinterface` | 1.3.7 | Apache-2.0 | ~40 KiB, no native code | `android.media.ExifInterface` misreads rotated JPEGs on API 28 (QD-034/035) |
-| Rust crate `littlebit-core` | 4.2.0 (in-repo) | MIT (repo licence) | static archive, LTO+strip | policy core, no third-party crates |
+| Rust crate `littlebit-core` | 4.1.0 (in-repo `Cargo.toml`; ABI `0x0004_0200`) | MIT (repo licence) | static archive, LTO+strip | policy core, no third-party crates |
 
 ## Format support
 

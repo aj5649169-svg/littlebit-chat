@@ -682,3 +682,58 @@ and batch to the key. `load()` uses the same helpers, so lookup and storage
 cannot drift. A stopped, thermically blocked (live preset below the measured
 one) or truncated (<16 tokens) run is recorded as `MEASURED_SKIPPED` and never
 persisted. Device measurement still `NOT RUN`.
+
+## Batch: compile repair, Rust property suite, doc truth (2026-12-05)
+
+**Branch/head at entry:** `feat/testing-4.0` @ `3ef5941`; working tree carried the
+uncommitted helper rename described below.
+
+**Confirmed root cause of the red build on `3ef5941`.** `ChatViewModel.load()`
+contained `val presetBackendTag = presetBackendTag(presetFacts, requestedGpu)`:
+the local `val` shadows the private helper of the same name, so the initializer
+resolved to a `String` property and failed to type-check. Kotlin compilation
+aborted, which is why the APK step, Android Lint (no `lint-results-*` written at
+all) and CodeQL `java-kotlin` all failed on the same commit. Fixed by renaming
+the helper to `buildPresetBackendTag()` (declaration + both call sites), matching
+`buildPresetConfigTag()` / `buildPresetEngineVersion()`.
+
+**Added: T49-PROP.** `rust/littlebit-core/tests/property.rs`, six deterministic
+property tests with a seeded xorshift generator and no third-party crates:
+UTF-8 decoder chunk-boundary independence (including byte-at-a-time and
+U+FFFD absence for valid input), `TagSplitter` chunk-boundary independence over
+eight corpus strings including a real `think` tag and `<|im_end|>`, 7 000-case
+GGUF validator fuzz-lite (random bytes plus plausible `GGUF` v2 prefixes),
+`Arbiter` open-operation/idle-phase invariants over 20 000 random operations,
+`Ownership` mutual-exclusion and `has_holder` agreement over 20 000 operations,
+and percentile/median bounds, monotonicity and score ordering.
+Status: `IMPLEMENTED`, executed by `cargo test --release` in `rust-core.yml`
+(CI pending). No local Rust toolchain in this workspace.
+
+**T45 wording corrected.** "prewarm/benchmark arbitration NOT DONE" was stale:
+`ChatViewModel.benchmark` cancels the speculative draft at line 4844 before it
+touches the engine, both coroutines run on the single `inference` dispatcher
+under `engineMutex`, and `claimEngine` denies a competing owner. Admission gates
+(4832 prewarm, 4849 benchmark) are unchanged and still apply.
+
+**Docs corrected against the code.**
+* `BENCHMARKS.md` T48 section said measured autotuning was `NOT DONE`; it is
+  wired (`PresetAutotuner.select` at 2371, `record` at 4940). Rewritten; the
+  measurement itself stays `NOT RUN`.
+* `COMPATIBILITY.md`: crate version is `4.1.0` (not 4.2.0), ABI `0x0004_0200`,
+  toolchain file at `rust/littlebit-core/rust-toolchain.toml`.
+* `EVIDENCE_REPORT.md`: the "64 passed" line is now explicitly historical; the
+  crate holds 88 unit `#[test]` plus the property suite, re-established by CI.
+* `TASKS.md`: T45/T48 cells corrected, and three rows added — `T48-BP`
+  (Baseline Profiles, `NOT DONE`: new Gradle dependency needs owner approval and
+  instrumentation), `T48-SD` (Flash Attention / speculative decoding, `NOT DONE`:
+  needs a resident draft model and measurement), `T49-PROP`.
+
+**Not done in this batch, unchanged blockers:** physical-device measurements and
+stress (`NOT RUN`), release APK breakdown (`full-build` label), Drive archives
+(no credential), per-alert closure of the unreadable CodeQL export, semantic
+retrieval (no embedding model), emulator instrumentation (manual Maestro
+workflow, no KVM runner).
+
+**Verification available here:** `git diff --check` clean; brace/paren balance of
+the new Rust file checked; docs cross-read against `ChatViewModel.kt` line
+numbers. Kotlin compilation and `cargo test/fmt/clippy` run only in CI.

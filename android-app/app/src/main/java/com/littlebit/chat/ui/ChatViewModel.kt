@@ -2350,7 +2350,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val livePreset = PresetRecommender.recommend(presetFacts, presetFit)
             val presetModel = PresetRecommender.modelKey(file.name, file.length())
             val presetConfigTag = buildPresetConfigTag(requestedGpu)
-            val presetBackendTag = presetBackendTag(presetFacts, requestedGpu)
+            val presetBackendTag = buildPresetBackendTag(presetFacts, requestedGpu)
             val presetEngineVersion = buildPresetEngineVersion()
             val presetHardware = PresetRecommender.profileHardwareKey(
                 facts = presetFacts,
@@ -4788,7 +4788,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun buildPresetConfigTag(gpuLayers: Int): String =
         "c${settings.contextSize}_g$gpuLayers_t${settings.threads}_b${settings.batch}_f${if (settings.flash) 1 else 0}"
 
-    private fun presetBackendTag(facts: DeviceFacts, gpuLayers: Int): String =
+    private fun buildPresetBackendTag(facts: DeviceFacts, gpuLayers: Int): String =
         if (gpuLayers > 0 && facts.vulkan) "vk_${facts.gpuFamily.label}" else "cpu"
 
     private fun buildPresetEngineVersion(): String =
@@ -4903,7 +4903,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         val measuredHardware = if (measuredModel != null) {
                             PresetRecommender.profileHardwareKey(
                                 facts = measuredFacts,
-                                backendTag = presetBackendTag(measuredFacts, requested),
+                                backendTag = buildPresetBackendTag(measuredFacts, requested),
                                 configTag = buildPresetConfigTag(requested),
                                 engineVersion = buildPresetEngineVersion(),
                             )

@@ -21,7 +21,7 @@ Limit: Kotlin cannot be compiled locally. All JVM tests above run in CI only and
 | Item | Status | Evidence |
 | --- | --- | --- |
 | C harness against the static library | PASS | `rust/littlebit-core/tests/abi/owner_abi_harness.c`; 27/27, exit 0; `docs/testing-4.0/evidence/rust-owner-abi-runtime.txt` |
-| Rust unit tests | PASS | `cargo test --release`: 64 passed, 0 failed |
+| Rust unit tests | PASS | `cargo test --release`: 64 passed, 0 failed at that batch's commit. The crate now holds 88 unit `#[test]` plus `tests/property.rs`; the count is re-established by `rust-core.yml`, not by this historical line. |
 | Clippy | PASS | `cargo clippy --all-targets --release -- -D warnings` clean |
 | Format | PASS | `cargo fmt --all -- --check` |
 | JNI export parity | PASS | `scripts/verify-jni-exports.py`: 39 declared externals exported |

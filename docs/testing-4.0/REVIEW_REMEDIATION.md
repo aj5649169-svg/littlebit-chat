@@ -172,3 +172,39 @@ post-fix lines.
 | `UnstableApiUsage` | `android-app/settings.gradle.kts:10` | Not actionable — @Incubating Gradle/AGP DSL | 'repositories(org.gradle.api.Action)' is marked unstable with @Incubating |
 | `UselessCallOnNotNull` | `android-app/app/src/main/java/com/littlebit/chat/ui/v4/V4ChatScreen.kt:855` | False positive — receiver is String? | Redundant call on not-null type |
 | `UselessCallOnNotNull` | `android-app/app/src/main/java/com/littlebit/chat/ui/v4/V4ChatScreen.kt:998` | False positive — receiver is String? | Redundant call on not-null type |
+
+## CI failure on `3ef5941` — root cause (recorded for the next batch)
+
+All three failing jobs are one defect: **a Kotlin name collision in `ChatViewModel.load()`**.
+
+```kotlin
+// before
+val presetBackendTag = presetBackendTag(presetFacts, requestedGpu)
+```
+
+`3ef5941` extracted the identity inputs into private helpers so `load()` and the
+benchmark path share them, and named one helper `presetBackendTag` — the same name
+as the local `val` already present in `load()`. The local declaration shadows the
+member function, so its own initializer resolves to a `String` property and the
+call fails to type-check (`expression cannot be invoked as a function`). Kotlin
+compilation therefore aborts before any task output is produced.
+
+Evidence, all on `3ef594136dc50f4da63a3f699ae3c5f66e612e7e`:
+
+| Job | Result | Signal |
+| --- | --- | --- |
+| build `47497474195` / step "Test and build debug APK" | failure 08:12:36 | exit 1, no compile diagnostic in annotations (log download truncated at the head) |
+| static `47497474189` / Android Lint | failure 08:15:49 | **no `lint-results-*.xml/html/txt` written at all** — the task died during Kotlin compilation, before the lint analysis step |
+| CodeQL `47497474144` / Analyze (java-kotlin) | failure 08:11:45 | same commit, same Gradle build, independent runner |
+
+The absence of lint report files is the decisive signal: lint ran, produced
+nothing, and failed. A test-only regression could not do that, and CodeQL never
+runs the JVM test suite, so both failures share the compile step.
+
+Correction applied in the working tree (not pushed yet): the helper is renamed
+`buildPresetBackendTag`, matching `buildPresetConfigTag` / `buildPresetEngineVersion`,
+and both call sites updated. Nothing else in `3ef5941` needed changing.
+
+Next batch must: compile the renamed helper, then confirm `build`, `lint`,
+`CodeQL (java-kotlin)` and the four T410/T48 test classes are green on one push.
+No workflow was dispatched and no isolated push was made for this diagnosis.
