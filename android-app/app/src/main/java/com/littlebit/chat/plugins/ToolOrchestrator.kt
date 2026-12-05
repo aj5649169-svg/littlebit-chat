@@ -3,6 +3,7 @@ package com.littlebit.chat.plugins
 import com.littlebit.chat.character.MiniJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Bounded, schema-validated tool orchestration (T46).
@@ -20,7 +21,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  *  - the whole turn is capped by steps, wall-clock time and cancellation.
  *
  * Tool results are *data*: they are clamped with [ToolCallBudget.clampResult]
- * and returned in a separate [ToolTrace] record. Nothing in the model's output
+ * and returned in a separate [Trace] record. Nothing in the model's output
  * is treated as the result of a tool. Pure Kotlin, no Android types.
  */
 object ToolOrchestrator {
@@ -86,7 +87,7 @@ object ToolOrchestrator {
         FAILED("Tool request: the tool failed."),
     }
 
-    /** One step's record. [result] is clamped data, never model text. */
+    /** One step's record. [Step.Ran.result] is clamped data, never model text. */
     sealed interface Step {
         val toolId: String?
 
@@ -168,7 +169,7 @@ object ToolOrchestrator {
     ): Trace {
         val steps = ArrayList<Step>()
         var cancelled = false
-        val completed = withTimeoutOrNull(TURN_TIMEOUT_MS) {
+        val completed = withTimeoutOrNull(TURN_TIMEOUT_MS.milliseconds) {
             for (request in requests) {
                 if (isCancelled()) { cancelled = true; break }
                 if (steps.size >= MAX_STEPS) { steps += Step.Refused(null, Refusal.STEP_LIMIT); break }

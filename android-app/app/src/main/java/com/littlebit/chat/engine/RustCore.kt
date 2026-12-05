@@ -196,9 +196,9 @@ internal object RustCore {
         return StreamChunk(
             answer = String(packed, 12, answerLength, Charsets.UTF_8),
             reasoning = String(packed, 12 + answerLength, reasoningLength, Charsets.UTF_8),
-            inReasoning = flags and 1 != 0,
-            reasoningClosed = flags and 2 != 0,
-            reasoningOpened = flags and 4 != 0,
+            inReasoning = (flags and 1) != 0,
+            reasoningClosed = (flags and 2) != 0,
+            reasoningOpened = (flags and 4) != 0,
         )
     }
 

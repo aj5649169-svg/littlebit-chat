@@ -55,6 +55,14 @@ Local toolchain limits: this host has Python and Git only. No JDK, Android SDK, 
 | T49 | Lifecycle, cancellation, memory pressure, compatibility, regression | `IMPLEMENTED`; automated regression `CI-VERIFIED` (run `47492504006`); device stress `NOT RUN` | Cancellation: the tool round checks `stopRequested` and send-transaction ownership at every boundary and before the follow-up prefill; `ToolOrchestrator` propagates `CancellationException`; ASR/TTS release paths unchanged and still close the native model exactly once. Memory: `onSystemMemoryPressure` still releases the speech bundles first; the vision change removes one full-size ARGB frame per oversized image. Compatibility: `preRotationSize` covers all eight EXIF orientations; preset identity includes GPU family, backend, config and engine build so a profile from another device or build is dropped, not reused. Regression: new JVM tests above; Rust/C-ABI fixtures unchanged. Device instrumentation, cross-device matrix and stress runs: `NOT RUN`. |
 | RUST-CORE | Rust crate, C ABI, JNI shim, CMake hook | `IMPLEMENTED` + `CI-VERIFIED` (run `47492503963`) | `cargo fmt --check`, `cargo clippy --all-targets --release -D warnings`, `cargo test --release` run via CI; `scripts/verify-jni-exports.py` OK (42 declared externals). |
 
+## Review remediation (PR #39)
+
+| ID | Task | Status | Evidence |
+|---|---|---|---|
+| REV-CR | 9 CodeRabbit threads on PR #39 | `IMPLEMENTED` (verified stale, 9/9) | Every thread re-checked against the tree; all were already fixed by `3eaa7264`/`a7349fd`/`e939338`. Current line references in `REVIEW_REMEDIATION.md` §1. |
+| REV-QL | 4 open CodeQL alerts (70–73) | `IMPLEMENTED` (CI pending) | Explicit parentheses in `RustCore.kt:199–201` and `ContextRetriever.kt:114`; behaviour unchanged. Alerts 74–85 no longer open; 63–69 are generated/vendor paths. `REVIEW_REMEDIATION.md` §2. |
+| REV-QD | 59 Qodana results (complete SARIF) | `IMPLEMENTED`: 6 fixed, 53 documented non-defects | `REVIEW_REMEDIATION.md` §3: KDoc links ×3, Duration ×2, dead store ×1; vector attributes ×42, `@Incubating` DSL ×8, `String?` false positive ×2, flavor-resource false positive ×1. |
+
 ## Competitor research
 
 `RESEARCH.md`: ChatterUI, PocketPal, Google AI Edge Gallery / LiteRT-LM, MNN, MLC LLM, SmolChat, llama.cpp, Candle. Each row has a source URL. Drive archives were not read (no credential).

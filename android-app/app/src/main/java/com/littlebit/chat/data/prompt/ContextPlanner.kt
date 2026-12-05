@@ -160,9 +160,9 @@ object ContextPlanner {
             }
             // If retrieval found nothing, restore full historyBudget to recent turns with zero waste.
             if (retrievalResult.selected.isEmpty()) {
-                val restored = selectRecentWindow(history, historyBudget, safeCount)
-                keepStart = restored.first
-                usedRecent = restored.second
+                // Only the window start matters from here; `usedRecent` is not
+                // read again, so this path does not reassign it.
+                keepStart = selectRecentWindow(history, historyBudget, safeCount).first
                 olderCandidates = if (keepStart > 0) history.subList(0, keepStart) else emptyList()
             }
         }

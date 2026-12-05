@@ -149,7 +149,7 @@ object ChatSummary {
         return if (turns.size > MAX_TURNS_PER_SUMMARY) turns.takeLast(MAX_TURNS_PER_SUMMARY) else turns
     }
 
-    /** Incremental selection starting strictly after [alreadyFoldedCount] previously compacted messages. */
+    /** Incremental selection starting strictly after the already-folded message count. */
     data class IncrementalSelection(
         val turns: List<ChatMessage>,
         val nextFoldedCount: Int,

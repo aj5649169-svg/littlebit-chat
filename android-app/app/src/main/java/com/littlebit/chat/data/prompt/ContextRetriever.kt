@@ -111,7 +111,7 @@ object LexicalContextRetriever : LocalRetriever {
                 val freq = (tf[term] ?: 0).toDouble()
                 if (freq <= 0.0) continue
                 val docFreq = (df[term] ?: 0).toDouble()
-                val idf = ln((nDocs - docFreq + 0.5) / (docFreq + 0.5) + 1.0)
+                val idf = ln(((nDocs - docFreq + 0.5) / (docFreq + 0.5)) + 1.0)
                 val denom = freq + BM25_K1 * (1.0 - BM25_B + BM25_B * (docLen / avgLen))
                 bm25 += idf * ((freq * (BM25_K1 + 1.0)) / denom)
             }

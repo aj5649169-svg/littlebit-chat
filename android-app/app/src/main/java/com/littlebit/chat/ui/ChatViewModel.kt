@@ -5930,7 +5930,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         cloudRetryIn = total
         cloudRetryJob = viewModelScope.launch {
             while (cloudRetryIn > 0) {
-                delay(1_000)
+                delay(1_000.milliseconds)
                 cloudRetryIn -= 1
             }
         }

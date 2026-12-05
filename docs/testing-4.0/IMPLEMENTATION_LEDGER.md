@@ -620,3 +620,28 @@ Not verified: Kotlin unit tests (`ToolOrchestratorTest`, `MultimodalBudgetTest`,
 Status vocabulary for this batch: **IMPLEMENTED** (T46–T49 source), **HOST-VERIFIED** (Rust/C-ABI
 harness only), **CI-VERIFIED** (the five runs above), **DEVICE-VERIFIED** — *none*, **NOT RUN**
 (tokens/s, TTFT, thermal, on-device ASR latency, cross-device matrix).
+
+## Review remediation — CodeRabbit, Qodana, CodeQL (2026-12-05)
+
+Full per-finding table: `REVIEW_REMEDIATION.md`. Sources read directly: the 25
+PR #39 review comments, the code-scanning alert API (PR view and `main`), and
+the Qodana artifact `qodana-report` (id `15920862958`, run `47492503962`) whose
+`qodana.sarif.json` holds the complete 59-result set.
+
+- **CodeRabbit:** 9 threads, 9 verified against the tree; every one was already
+  fixed by later commits (`3eaa7264`, `a7349fd`, `e939338`). No new code change
+  was warranted; the evidence per thread is a current line reference, not the
+  bot's text.
+- **CodeQL:** 4 open alerts, all fixed — `java/whitespace-contradicts-precedence`
+  in `RustCore.kt:199–201` and `ContextRetriever.kt:114`, resolved with explicit
+  parentheses (identical behaviour). Alerts 74–85 are no longer open on PR #39;
+  alerts 63–69 are generated `.cxx` output or `third_party/` vendor code, which
+  would need a protected `codeql.yml` exclusion or an upstream patch.
+- **Qodana:** 59 results — 6 fixed (`KDocUnresolvedReference` ×3,
+  `ConvertLongToDuration` ×2, `AssignedValueIsNeverRead` ×1), 53 documented:
+  42 valid `VectorDrawable` attributes, 8 `@Incubating` Gradle/AGP DSL uses,
+  2 `UselessCallOnNotNull` false positives on a `String?` property, and the
+  flavor-resource false positive for `@xml/network_security_config`.
+- Files touched: `engine/RustCore.kt`, `data/prompt/ContextRetriever.kt`,
+  `data/prompt/ContextPlanner.kt`, `data/ChatSummary.kt`,
+  `plugins/ToolOrchestrator.kt`, `ui/ChatViewModel.kt`.
