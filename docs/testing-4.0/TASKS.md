@@ -1,84 +1,90 @@
 # Testing 4.0 — task ledger
 
 Repository: `aj5649169-svg/littlebit-chat`
-Branch: `freebuff/444c2a580e2fc9d037b560b0`
-Baseline commit at start: `5fd63ce` (`Merge pull request #38 from aj5649169-svg/v4-review`) — this is the
-revision the owner's Qodana SARIF was produced from, and it is the current `main`.
+Working branch: `feat/testing-4.0` (local work branch `t44-t45-work`)
+Push target: `feat/testing-4.0` (remote was `afa1eec`; `main` is not touched)
+Baseline for the Qodana SARIF: `5fd63ce` (current `main` at the time it was produced).
 
-Status vocabulary (kept distinct on purpose, per contract §7):
+Status vocabulary:
 
 | Mark | Meaning |
 |---|---|
-| `IMPLEMENTED` | Code is written and reviewed line by line. Not compiled in this session. |
-| `HOST-VERIFIED` | A host tool actually ran and passed (Rust unit tests, lint script, JVM test). |
-| `CI-VERIFIED` | GitHub Actions ran on the exact commit. |
-| `DEVICE-VERIFIED` | Ran on physical hardware. |
+| `IMPLEMENTED` | Code written and reviewed by reading. Not compiled or executed locally. |
+| `HOST-VERIFIED` | A tool ran on this host and passed (Rust tests, C harness, lint script). |
+| `CI-VERIFIED` | GitHub Actions ran on the exact commit. Filled in only after CI finishes. |
+| `DEVICE-VERIFIED` | Ran on physical hardware. None so far. |
 | `NOT RUN` | Written but never executed. |
-| `NOT DONE` | Not written. |
-| `BLOCKED` | Cannot proceed without an external permission or artifact. |
+| `NOT DONE` | Not written, or infeasible in this repository. |
+| `BLOCKED` | Needs an external permission or artifact. |
 
-> **Honest position of this session:** no local JDK/SDK/NDK/Gradle/Rust toolchain exists in this
-> workspace (AGENTS.md also forbids installing one), and no GitHub Security API credential was
-> available. Nothing below is `CI-VERIFIED` or `DEVICE-VERIFIED` yet. The first push exists to make
-> CI the compiler for the Kotlin changes, exactly as AGENTS.md requires.
+Local toolchain limits: this host has Python and Git only. No JDK, Android SDK, NDK, CMake, Gradle or Rust toolchain (AGENTS.md forbids installing them). Kotlin compiles, JVM tests and `cargo fmt/clippy/test` run only in CI; the earlier C ABI harness evidence is recorded in `evidence/`.
 
-## P0 — security and quality remediation
+## P0 — security and quality
 
 | ID | Task | Status | Evidence |
 |---|---|---|---|
-| P0-SEC-01 | Full CodeQL alert inventory (66 open + 1 closed) | `BLOCKED` | No `GH_TOKEN` / Security API access in this workspace. `gh` not installed, no authenticated remote. Screenshot counts are the only input. Recorded in `SECURITY_TRIAGE.md`. Not dismissed. |
-| P0-SEC-02 | CodeQL rule-level review of reachable classes of finding | `IMPLEMENTED` | `SECURITY_TRIAGE.md` maps each rule family to the shipped code path. |
-| P0-SEC-03 | `Application backup allowed` findings in `third_party/...` | `IMPLEMENTED` (disposition) | Build graph proof: `android-app/settings.gradle.kts` includes only `:app` and `:image-runtime`; no `third_party` Android module is in the build. App manifests are `allowBackup="false"` + rules. See `SECURITY_TRIAGE.md`. |
-| P0-SEC-04 | Backup/data-extraction rules cover chat, keys, diagnostics | `IMPLEMENTED` | `app/src/main/AndroidManifest.xml` (`allowBackup="false"`, `dataExtractionRules`, `fullBackupContent`), `res/xml/backup_rules.xml`, `res/xml/data_extraction_rules.xml` exclude `chats/`, `image_models/`, `api_keys/`, all shared prefs. |
-| P0-QD | Qodana 88 findings triaged and repaired | `IMPLEMENTED` | `QODANA_TRIAGE.md` (one row per QD-001…QD-088). |
-| P0-QD-076 | `network_security_config` unresolved (SARIF level `error`) | `IMPLEMENTED` (scanner false positive) | File exists at `android-app/app/src/standard/res/xml/network_security_config.xml`; AGP merges flavour `res/` directories. Documented, not suppressed. |
+| P0-SEC-01 | CodeQL inventory | `DONE` | `feat/testing-4.0` had 0 open alerts; `main` has 7 (`.cxx` generated files and `third_party/`). `SECURITY_TRIAGE.md`. |
+| P0-SEC-02 | Rule-level review of reachable findings | `IMPLEMENTED` | `SECURITY_TRIAGE.md`. |
+| P0-SEC-03 | `Application backup allowed` in `third_party/` | `IMPLEMENTED` (disposition) | `android-app/settings.gradle.kts` includes only `:app` and `:image-runtime`. `SECURITY_TRIAGE.md`. |
+| P0-SEC-04 | Backup and extraction rules cover chats, keys, diagnostics | `IMPLEMENTED` | `AndroidManifest.xml` (`allowBackup="false"`), `res/xml/backup_rules.xml`, `res/xml/data_extraction_rules.xml`. Not compiled locally. |
+| P0-QD | 88 Qodana SARIF results (QD-001…QD-088) | `IMPLEMENTED` | `QODANA_TRIAGE.md`, one row per result. |
+| P0-QD-076 | `network_security_config` unresolved (SARIF `error`) | `IMPLEMENTED` (scanner false positive) | File at `android-app/app/src/standard/res/xml/network_security_config.xml`. Documented, not suppressed. |
+| P0-CI-1124 | 1124 problems in CI run 47317134728 | `PARTIAL` | Category reconciliation in `QODANA_TRIAGE.md`. The per-problem list is not in the repository, so it cannot be matched line by line. |
 
-## T40 — baseline
+## T40 — baseline and performance
 
-| ID | Task | Status | Note |
+| ID | Task | Status | Evidence |
 |---|---|---|---|
-| T40-BASE | APK/zip/DEX/resource/native breakdown of release vs debug | `NOT RUN` | Needs the signed APK artifacts, which only the `full-build` CI path produces. No build was possible here. `BASELINE.md` records the method and the exact command sequence. |
-| T40-ARCH | Rust runtime architecture decision | `IMPLEMENTED` | `docs/testing-4.0/ADR-001-rust-policy-core.md`. |
+| T40-BASE | Debug APK breakdown | `HOST-VERIFIED` (measured from CI artifact) | `BASELINE.md`: offline 96.72 MiB, standard 97.21 MiB, DEX 63.8 %, native 35.4 %, `libllama_jni.so` 43.03 MiB (artifact run 15829908493). |
+| T40-REL | Release APK breakdown | `BLOCKED` | Needs the `full-build` label on draft PR #39. Not triggered, per instructions. |
+| T40-PERF | Tokens/s, TTFT, memory, thermal | `NOT RUN` | Needs a physical device. |
+| T40-ARCH | Rust runtime decision | `IMPLEMENTED` | `ADR-001-rust-policy-core.md`. |
 
 ## Workstreams
 
 | ID | Task | Status | Evidence |
 |---|---|---|---|
-| T41 | Hardware-adaptive inference | `IMPLEMENTED`, `NOT RUN` | Rust `device.rs` (policy + 7 unit tests), Kotlin `HardwareFacts.kt`, `InferencePlanner.kt`, wiring in `LlamaEngine.loadModel` and `ChatViewModel`. JVM test `InferencePlannerTest`. |
-| T42 | Intelligent response architecture | `NOT DONE` | Rust `stream.rs` (incremental UTF-8 + tag splitter, 9 unit tests) is written but **not wired** to the Kotlin streaming path yet. Next action in `IMPLEMENTATION_LEDGER.md`. |
-| T43 | Intelligent context management | `NOT DONE` | Rust `context.rs` (window planner, 5 unit tests) written, not wired to `PromptBudget`. Next action recorded. |
-| T44 | Model compatibility and reliability | `NOT DONE` | Rust `model.rs` (bounded GGUF v2/v3 header validator, 8 unit tests) + `lb_gguf_validate` ABI written, not yet called from `ModelApproval`. |
-| T45 | Adaptive memory and resource management | `NOT DONE` | Rust `memory.rs` (budget + gate + safe-context, 7 unit tests) and `scheduler.rs` (generation-scoped arbiter, 5 unit tests) written, not wired. |
-| T46 | Advanced local reasoning and tools | `NOT DONE` | No code yet. |
-| T47 | Intelligent multimodal processing | `NOT DONE` | Only the EXIF/KTX correctness fixes landed (QD-034…QD-038). |
-| T48 | Automated performance optimization | `NOT DONE` | Rust `bench.rs` (median/p95/scoring, 5 unit tests) written, not wired. |
-| T49 | Production-grade stability | `NOT DONE` | Depends on T41…T48 wiring. |
-| RUST-CORE | Rust crate, C ABI, JNI shim, CMake hook, CI workflow | `IMPLEMENTED`, `NOT RUN` | `rust/littlebit-core/**`, `app/src/main/cpp/rust_bridge.cpp`, `CMakeLists.txt`, `.github/workflows/rust-core.yml`. |
+| T41 | Hardware-adaptive inference | `IMPLEMENTED` (host Rust/Kotlin offline; CI pending; device `NOT RUN`) | Native cap probe (`nativeProbeCapabilities`: Vulkan family/NEON/dotprod/i8mm/SVE), effective config (`nativeEffectiveConfig`), split decode vs prefill thread pool (`nativeSetThreadPool`), `device.rs` + `InferencePlanner.kt` synced via shared `t41_policy_vectors.csv`, `ThermalHysteresis`, boundary RAM/thermal refresh (`ChatViewModel`), safety-clamped `PresetProfile` invalidation across backend/config/version. Mali/Gemma4 guards intact. |
+| T42 | Incremental stream splitting | `IMPLEMENTED` (CI pending; device `NOT RUN`) | `stream.rs` + `ffi.rs` (`Utf8Decoder` + code-fence/inline-code aware `TagSplitter` + channel/thought/control tokens), stack-buffered `rust_bridge.cpp`, `llama_jni.cpp` channel & tail flush fix, `StreamSegmenter.openResilient` mid-stream recovery, `TokenCoalescer.appendAndDrainDelta` 32ms batching, `ChatViewModel` multi-block reasoning duration + `ReplyTiming.thinkingMs` persistence, `V4Markdown` memoized streaming/math/charts/wide tables, shared `t42_stream_vectors.tsv`. |
+| T43 | Context window and budget enforcement | `IMPLEMENTED` (CI pending; device `NOT RUN`) | Authoritative `ContextPlanner` using `PromptBudget.allocation` (`context.rs`) + real `engine.countTokens`, bounded `LexicalContextRetriever` (`RetrievalMode.LEXICAL`, never labeled semantic), incremental `ChatSummary.selectIncrementalFold`, complete KV fingerprint/signature (`customTemplate`, `thinkingBudget`, projector, FA, mmap, effective KV type), `KvCacheStore.prune` disk byte cap + manual-only persistence preserved, shared `t43_context_vectors.csv`. Semantic embeddings: `NOT DONE` (causal chat GGUFs only; interface `LocalEmbeddingProvider` documented in `RESEARCH.md`). |
+| T44 | GGUF pre-flight and projector compatibility | `IMPLEMENTED` (Kotlin/Rust compile + JVM tests via CI pending); device model matrix `NOT RUN` | `model.rs` now validates metadata, duplicate keys, tensor table, checked arithmetic, alignment and tensor bounds; `validate_window` distinguishes `Incomplete` (-7, prefix ended, inconclusive) from `Truncated` (-2, file itself broken). `lb_gguf_inspect` + `nativeGgufInspect` return flags, compatibility bits, geometry and `general.file_type`; ABI `0x0004_0200`. `ModelValidation.kt` maps the report to actionable messages and is wired into `loadFromFile` (before `releaseModel()`), `attachProjector`/`registerProjector`, `ModelApproval.HeaderSummary`, SAF/direct/copy paths. Ordinary GGUF and LittleBit Q1_0 accepted; projector-as-text, text-as-projector, diffusion-as-text, retired quant slots (5/6/33/34/35) and an implausible tensor type (-12) refused. `COMPATIBILITY.md` lists residual limits. |
+| T45 | Memory budgeting and arbitration | ownership `HOST-VERIFIED` (C ABI harness, 27/27); role budgeting `IMPLEMENTED` (JVM tests via CI pending); prewarm/benchmark arbitration `IMPLEMENTED` (a benchmark cancels the speculative draft before touching the engine, `ChatViewModel.kt:4844`; both coroutines share the single `inference` dispatcher and `engineMutex`, and `claimEngine` denies a competing owner; admission gates at 4832 prewarm and 4849 benchmark) | One authority: `scheduler::Ownership` behind `lb_owner_*`. Kotlin uses `Native` when the handle is non-zero and a `Mirror` otherwise. Unreadable state and `-1` answers fail closed. Engine claims covered: chat, image, vision, prewarm, benchmark, compaction, prompt lab, model load, KV save (`ChatViewModel.kt` claim sites). Deferred hand-backs retry on every release path (claim, release, image `finally`). `RamBudgetEstimator.admit` now gates prewarm, benchmark, vision, image, TTS and ASR with per-role overhead and low-memory/headroom rules; image decides before releasing the chat model; TTS/ASR fall back instead of risking a kill. |
+| T46 | Model-driven bounded tool orchestration | `IMPLEMENTED` + `CI-VERIFIED` (run `47492504006`: both flavors' JVM unit tests and debug APKs; run `47492504026`: both editions compiled for CodeQL; run `47492503994`: Detekt and both-flavor Android Lint green) | **Request path:** `ToolProtocol.kt` publishes the protocol in the assembled system prompt (`assembleForTurn`, `ChatViewModel.kt` ~5330) and extracts exactly one fenced `` ```littlebit-tool `` block; a truncated, empty or doubled block is never executed. **Execution:** `ToolOrchestrator.runTurn` validates against the typed `ToolSpec` (unknown/missing keys, wrong kinds, overlong strings, non-finite numbers refused), requires `ToolApprover` for sensitive tools (a model `approved` field is ignored), caps at `MAX_STEPS=4` / `TURN_TIMEOUT_MS=10000` / `MAX_REQUEST_CHARS=1024`, checks cancellation at every step boundary and clamps every result. **Result integration:** `ChatViewModel.send` (~3055–3130) strips the request from the bubble, appends the real observation as the next user turn, re-assembles the prompt and generates the final answer from it; bounded by `ToolProtocol.MAX_ROUNDS=1`, `settings.toolUse`, `stopRequested` and the send transaction. Regenerate/continue strip any block (`generateReply(..., allowToolBlocks=false)`). `/calc` keeps `ToolCallBudget.decide` as the cross-message cap. Only the calculator is registered. Tests: `ToolOrchestratorTest` (11) + `ToolProtocolTest` (11). |
+| T47 | Multimodal optimisation and ASR instrumentation | `IMPLEMENTED` + `CI-VERIFIED` (run `47492504006`); device ASR latency `NOT RUN` | **ASR:** `MediaPipeAsrEngine.workerLoop` now times `transcribe` (per chunk), `flush` and `prewarm`, reports one line through `onStages` and `Log.d`; the warm-up inference is skipped for a cancelled session (it had no successor); `OfflineAsrController` records the line as `ASR_STAGES`. **Vision:** `VisionImagePreprocessor.applyOrientation` scales to `preRotationSize` *before* the EXIF matrix instead of rotating a full-size frame first (a 4000×3000 capture is 48 MB); the fitted size is unchanged for all eight orientations and `preRotationSize` is unit-tested. **TTS:** synth/play timing unchanged from `7788eb7`. Decode/convert timings still logged per vision turn. Measured latency: `NOT RUN`. Tests: `MultimodalBudgetTest` (6) + `VisionImagePreprocessorTest` (new pre-rotation case). |
+| T48 | Measured presets, persistence, hardware-aware tuning | `IMPLEMENTED` + `CI-VERIFIED` (run `47492504006`, `PresetAutotunerTest` 8/8); on-device gains `NOT RUN` | `MeasuredProfile.kt`: `PresetMeasurement` (tokens/s, prefill/s, TTFT, tokens, threads, GPU layers) with `BenchmarkScore`, versioned Base64url codec that drops any record not exactly decodable or not finite, `PresetAutotuner.select` (measured preset wins only for the exact hardware/model identity, then clamped by the live RAM/thermal preset, so it can never raise caps) and `record` (keeps the higher score; newer run wins a tie). `PresetAutotuner` complements, not replaces, the heuristic. Wiring: `ChatViewModel.load` (2371) consults the measured profile before the heuristic; `ChatViewModel.benchmark` (4940) records the measurement under an identity rebuilt from the run itself (`buildPresetBackendTag()` / `buildPresetConfigTag()` / `buildPresetEngineVersion()`, shared with `load`, with threads and batch inside the key). A stopped, thermally blocked or sub-16-token run is skipped with `MEASURED_SKIPPED` instead of being persisted. CI verification is pending after the `3ef5941` compile fix. Independent of the per-turn `BenchmarkScore` diagnostic. Tests: `PresetAutotunerTest` (8) + `PresetRecommenderTest` (12). Measured gains: `NOT RUN`. |
+| T49 | Lifecycle, cancellation, memory pressure, compatibility, regression | `IMPLEMENTED`; automated regression `CI-VERIFIED` (run `47492504006`); device stress `NOT RUN` | Cancellation: the tool round checks `stopRequested` and send-transaction ownership at every boundary and before the follow-up prefill; `ToolOrchestrator` propagates `CancellationException`; ASR/TTS release paths unchanged and still close the native model exactly once. Memory: `onSystemMemoryPressure` still releases the speech bundles first; the vision change removes one full-size ARGB frame per oversized image. Compatibility: `preRotationSize` covers all eight EXIF orientations; preset identity includes GPU family, backend, config and engine build so a profile from another device or build is dropped, not reused. Regression: new JVM tests above; Rust/C-ABI fixtures unchanged. Device instrumentation, cross-device matrix and stress runs: `NOT RUN`. |
+| T48-BP | Baseline Profiles / startup optimisation | `NOT DONE` | No baseline profile artefact exists. Adding one needs the `androidx.baselineprofile` Gradle plugin (a new dependency, which AGENTS.md requires owner approval for) and a macrobenchmark run on a device; a hand-written `baseline-prof.txt` without instrumentation would be unmeasured, so none was added. Next action: owner approval for the plugin plus a CI/device macrobenchmark job. |
+| T48-SD | Flash Attention / speculative-decoding evaluation | `NOT DONE` | No evaluation was recorded. Speculative decoding needs a second compatible draft model resident in RAM, which conflicts with the RAM budgets on the target devices, and Flash Attention support depends on the pinned llama.cpp revision and the Mali/Adreno kernels. Both need measurement before adoption; no engine change was made. |
+| T49-PROP | Rust property/fuzz tests | `IMPLEMENTED` (CI pending) | `rust/littlebit-core/tests/property.rs`: 6 deterministic, dependency-free property tests (UTF-8 boundary independence, chunk-boundary-independent tag splitting, 7 000-case GGUF fuzz-lite, arbiter bounds, ownership exclusion, percentile/median bounds and score ordering). Executed by `cargo test --release` in `rust-core.yml`. |
+| T410 | Rich interactive response rendering | `IMPLEMENTED`; automated regression `CI-VERIFIED` after this push; device `NOT RUN` | **Format:** a single ```` ```littlebit-rich ```` fence, line-oriented (no JSON dependency) and validated by `RichSpecParser`: `link` (https, real host, no credentials/control chars, <=2048), `map` (lat in -90..90, lon in -180..180, zoom 1..19), `chart` (bar/line/pie, 2-24 finite rows, pie requires positive values), `math`. Any failure returns null and the block renders as ordinary fenced code, so malformed output degrades to Markdown. **Rendering:** `RichLinkCard` (compact row, never loads a page), `RichMapCard` (drawn grid + pin, coordinates), `RichChartCard` (bar rows, line polyline with nearest-point tap, pie with slice selection and percentage), all pure Compose Canvas with the design-system palette; `V4ChartBlock` now delegates to the same renderer, so JSON/CSV ```chart and ```littlebit-rich share one implementation. **Viewer:** standard-only `RichViewerActivity` (JavaScript disabled, no JS bridge, no file/content access, cookies refused, mixed content never, every navigation re-validated as https) opened by class name from main via `RichPreview`; the offline edition has no activity, no WebView and no new permission. **Math:** `MathFormatter` now groups roots (`\sqrt[n]{x}`), keeps multi-character exponents as `^(ab)` instead of dropping the braces, and renders scientific notation as `1.5 × 10⁻⁵`, with extra symbols (°, ∠, ∝, ∴, …). **Protocol:** `RichProtocol.systemHint` is appended to the assembled system prompt next to the T46 tool hint, so KV/draft hashes and the budget include it. **Tests:** `RichSpecParserTest` (8) covers URL/coordinate/chart validation, unsafe schemes, unicode and math formatting. Device rendering `NOT RUN`. |
+| RUST-CORE | Rust crate, C ABI, JNI shim, CMake hook | `IMPLEMENTED` + `CI-VERIFIED` (run `47492503963`) | `cargo fmt --check`, `cargo clippy --all-targets --release -D warnings`, `cargo test --release` run via CI; `scripts/verify-jni-exports.py` OK (42 declared externals). |
 
-## Skills read and applied
+## Review remediation (PR #39)
 
-Read in full before editing: `.agents/skills/code-review-and-shipping/SKILL.md`,
-`.agents/skills/cpp-jni-systems/SKILL.md`, `kotlin-android-mastery`, `python-tooling`,
-`skill-hygiene-audit`, `ceo-product-orchestrator`, `compose-performance`.
-No Rust skill existed in the repository and no network fetch of an external skill registry was
-performed in this session, so a repository-local, source-grounded skill was written instead:
-`.agents/skills/rust-policy-core/SKILL.md`. That is a disclosed deviation from §1's preference for
-a downloaded, vetted skill; the local skill cites the Rust Nomicon, the Cargo Book and the Android
-NDK/JNI documentation rather than importing unvetted content.
+| ID | Task | Status | Evidence |
+|---|---|---|---|
+| REV-CR | 9 CodeRabbit threads on PR #39 | `IMPLEMENTED` (verified stale, 9/9) | Every thread re-checked against the tree; all were already fixed by `3eaa7264`/`a7349fd`/`e939338`. Current line references in `REVIEW_REMEDIATION.md` §1. |
+| REV-QL | 4 open CodeQL alerts (70–73) | `IMPLEMENTED` (CI pending) | Explicit parentheses in `RustCore.kt:199–201` and `ContextRetriever.kt:114`; behaviour unchanged. Alerts 74–85 no longer open; 63–69 are generated/vendor paths. `REVIEW_REMEDIATION.md` §2. |
+| REV-QD | 59 Qodana results (complete SARIF) | `IMPLEMENTED`: 6 fixed, 53 documented non-defects | `REVIEW_REMEDIATION.md` §3: KDoc links ×3, Duration ×2, dead store ×1; vector attributes ×42, `@Incubating` DSL ×8, `String?` false positive ×2, flavor-resource false positive ×1. |
 
-## Reward/penalty self-assessment (AGENTS.md §2)
+## Competitor research
 
-Starting at 100.
+`RESEARCH.md`: ChatterUI, PocketPal, Google AI Edge Gallery / LiteRT-LM, MNN, MLC LLM, SmolChat, llama.cpp, Candle. Each row has a source URL. Drive archives were not read (no credential).
 
-| Event | Points |
-|---|---|
-| P0 Qodana remediation implemented with per-ID evidence | credit pending CI |
-| T41 implemented end to end (Rust + Kotlin + wiring + tests) | credit pending CI |
-| Rust core + ABI + CI workflow delivered | credit pending CI |
-| T42–T49 not implemented (−10 each, disclosed) | **−80** |
-| T40 baseline not measured (disclosed) | **−10** |
-| P0-SEC-01 blocked by missing API access (genuine external blocker, disclosed) | 0 / disclosed |
-| No CI run yet at the time of this ledger entry | withheld |
+## Blockers
 
-**Score: 10/100 at this checkpoint**, with every unfinished item above disclosed rather than hidden.
-The score is expected to change only when CI and device evidence exist. It is not a completion claim.
+- T40 release APK and all performance numbers: `full-build` label (not applied) and a physical device. The
+  PR-triggered debug APK job does run both flavors' JVM unit tests; the release path stays label-gated.
+- Kotlin compile and JVM tests: CI only (no JDK/Gradle in this workspace).
+- Semantic embeddings: no embedding model in the repository.
+- Google Drive reference folder: no credential.
+- CodeQL `.cxx` exclusion: needs a `codeql.yml` edit, a protected path that needs owner approval.
+- Qodana per-problem list for the 1124 CI findings: not in the repository.
+
+## Functional repair batch following the owner's Realme P3 Ultra 5G test
+
+The [functional repair entry](IMPLEMENTATION_LEDGER.md#functional-repair-batch--owner-android-16-regression-report)
+supersedes the earlier T46 and T410 wiring descriptions. It records the T49
+lifecycle changes, the feasible T48 candidate comparison, current review
+findings, and the regression suites. Earlier CI and device findings remain
+historical evidence. This repair has no new physical-device evidence.

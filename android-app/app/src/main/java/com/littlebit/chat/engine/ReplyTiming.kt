@@ -15,7 +15,9 @@ fun duration(ms: Double): String {
 
 data class ReplyTiming(val promptTokens: Int, val promptMs: Double, val tokens: Int, val genMs: Double,
                        val firstMs: Double, val used: Int, val capacity: Int,
-                       val residentBytes: Long = 0L) {
+                       val residentBytes: Long = 0L,
+                       val thinkingMs: Double = 0.0) {
+    val thinkingSeconds: Double? get() = if (thinkingMs > 0.0) thinkingMs / 1000.0 else null
     val promptRate get() = if (promptMs > 0) promptTokens * 1000 / promptMs else 0.0
     val genRate get() = if (genMs > 0) tokens * 1000 / genMs else 0.0
 
@@ -54,5 +56,6 @@ data class ReplyTiming(val promptTokens: Int, val promptMs: Double, val tokens: 
     }
     fun followedBy(next: ReplyTiming?) = next?.copy(promptTokens = promptTokens + next.promptTokens,
         promptMs = promptMs + next.promptMs, tokens = tokens + next.tokens, genMs = genMs + next.genMs,
-        firstMs = firstMs, residentBytes = maxOf(residentBytes, next.residentBytes)) ?: this
+        firstMs = firstMs, residentBytes = maxOf(residentBytes, next.residentBytes),
+        thinkingMs = thinkingMs + next.thinkingMs) ?: this
 }

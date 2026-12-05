@@ -47,6 +47,13 @@ class MediaPipeAsrEngine(private val context: Context) {
 
     var onStopped: ((Long) -> Unit)? = null
 
+    /**
+     * Stage timings for one finished session (T47): `asr transcribe=…ms …`.
+     * Reported on the worker thread after inference, so the formatter never sits
+     * on the capture path.
+     */
+    var onStages: ((Long, String) -> Unit)? = null
+
     private val lock = Any()
 
     @Volatile private var mode = MODE_IDLE
@@ -251,13 +258,25 @@ class MediaPipeAsrEngine(private val context: Context) {
     private fun workerLoop(id: Long, chunks: ArrayBlockingQueue<FloatArray>) {
         val audio = transcriber
         var report: String? = null
+        // T47: the three stages this engine actually spends time in. Timed here,
+        // on the worker, because this is the only place that sees both the
+        // per-chunk inference and the final flush.
+        var transcribeMs = 0L
+        var flushMs = 0L
+        var prewarmMs = 0L
+        var warmed = false
         try {
             if (audio == null) {
                 report = "The dictation model is not loaded."
             } else {
                 while (mode == MODE_RUNNING) {
                     val chunk = chunks.poll(POLL_MS, TimeUnit.MILLISECONDS)
-                    if (chunk != null) consume(id, audio.transcribe(chunk, false))
+                    if (chunk != null) {
+                        val started = android.os.SystemClock.elapsedRealtime()
+                        val partial = audio.transcribe(chunk, false)
+                        transcribeMs += android.os.SystemClock.elapsedRealtime() - started
+                        consume(id, partial)
+                    }
                 }
                 // The reader stops as soon as the mode changes; give it a moment
                 // to publish its last chunks, then drain what is left.
@@ -266,15 +285,28 @@ class MediaPipeAsrEngine(private val context: Context) {
                 if (cancelled) chunks.clear()
                 while (true) {
                     val chunk = chunks.poll() ?: break
-                    if (!cancelled) consume(id, audio.transcribe(chunk, false))
+                    if (!cancelled) {
+                        val started = android.os.SystemClock.elapsedRealtime()
+                        val partial = audio.transcribe(chunk, false)
+                        transcribeMs += android.os.SystemClock.elapsedRealtime() - started
+                        consume(id, partial)
+                    }
                 }
                 report = failure
+                val flushStart = android.os.SystemClock.elapsedRealtime()
                 val tail = audio.finishStream()
+                flushMs = android.os.SystemClock.elapsedRealtime() - flushStart
                 if (!cancelled) {
                     consume(id, tail)
                     deliverFinal(id)
+                    // A cancelled session has no successor to keep warm, so the
+                    // warm-up inference is skipped: it was pure cost on the
+                    // release path (T47).
+                    val warmStart = android.os.SystemClock.elapsedRealtime()
+                    audio.prewarm()
+                    prewarmMs = android.os.SystemClock.elapsedRealtime() - warmStart
+                    warmed = true
                 }
-                audio.prewarm()
             }
         } catch (error: Throwable) {
             Log.w(TAG, "Dictation failed", error)
@@ -294,6 +326,16 @@ class MediaPipeAsrEngine(private val context: Context) {
             }
             val message = report ?: failure
             if (!cancelled && message != null) onError?.invoke(id, message)
+            if (audio != null) {
+                val stages = mutableListOf<Pair<String, Long>>()
+                stages += "transcribe" to transcribeMs
+                stages += "flush" to flushMs
+                if (warmed) stages += "prewarm" to prewarmMs
+                val line = com.littlebit.chat.engine.vision.MultimodalBudget
+                    .describeStages("asr", stages)
+                Log.d(TAG, line)
+                onStages?.invoke(id, line)
+            }
             onStopped?.invoke(id)
         }
     }

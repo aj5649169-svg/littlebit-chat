@@ -32,12 +32,17 @@ jobs:
         with:
           persist-credentials: false
 
+      # Uses the rustup that ships with the GitHub-hosted Ubuntu image instead of
+      # a third-party action: there is then no action SHA to keep pinned and no
+      # extra supply-chain surface for a toolchain this repository pins itself.
       - name: Install pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@b3b07ba8b418998c39fb20f9d8b27520de0a4799 # stable
-        with:
-          toolchain: "1.83.0"
-          targets: aarch64-linux-android
-          components: rustfmt, clippy
+        run: |
+          rustup set profile minimal
+          rustup toolchain install 1.83.0 --component rustfmt --component clippy
+          rustup target add aarch64-linux-android --toolchain 1.83.0
+          rustup default 1.83.0
+          rustc --version
+          cargo --version
 
       - name: Format
         run: cargo fmt --all -- --check

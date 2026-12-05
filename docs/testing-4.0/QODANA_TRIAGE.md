@@ -78,3 +78,28 @@ pushed commit. Qodana and CodeQL must be re-run by the owner (both require the r
 token/permissions, which this workspace does not have). Expected reduction after this batch:
 every `FIXED` row, i.e. 78 of 88 rows; the remaining 10 rows are version/design dispositions plus
 the two scanner false positives, each with owner-review status.
+
+## CI run 47317134728 — 1124 problems (category reconciliation)
+
+Source: the Qodana JVM job of run 47317134728 (`feat/testing-4.0`). The per-problem list (file, line,
+rule id per finding) is **not in this repository and was not downloadable here**, so the 1124 findings
+cannot be matched line by line. The table reconciles them by category only; no row claims a line-level fix.
+
+| Category | Count | Status | Evidence / disposition |
+|---|---:|---|---|
+| Unreachable code | 1031 | `NOT DONE` (per-problem list missing) | Largest bucket. Cannot be attributed to files without the SARIF/JSON. Not claimed fixed. |
+| Unknown Android XML attribute | 63 | `NOT DONE` (per-problem list missing) | Requires the attribute names and files from the report. |
+| Unresolved link in KDoc | 14 | `NOT DONE` (per-problem list missing) | Same family as QD-039 and QD-064, which were fixed by naming symbols in prose. The remaining 14 need their locations. |
+| Android Resources Validation | 3 | `NOT DONE` (per-problem list missing) | Requires the resource names from the report. |
+| Constant conditions | 3 | `NOT DONE` (per-problem list missing) | Requires locations. |
+| Redundant call on not-null | 2 | `NOT DONE` (per-problem list missing) | Same family as QD-072. Requires locations. |
+| Platform type | 8 | `NOT DONE` (per-problem list missing) | Requires locations. |
+| **Total** | **1124** | 0 verified fixed | 1031 + 63 + 14 + 3 + 3 + 2 + 8 = 1124. |
+
+Blocker to close this: export the run's Qodana results (`qodana.sarif.json` or the Qodana Cloud report)
+and attach them under `docs/testing-4.0/evidence/`. Each row can then be assigned a `FIXED`, `INTENTIONAL`
+or `NOT DONE` disposition with file:line evidence.
+
+## CI on fc35dd6 — result
+
+Qodana run 47331953224 completed `success` on commit `fc35dd6`. CodeQL Advanced run 47331953227 completed `success` on all four jobs. These runs confirm the build and scan completed. They do not change the disposition of any row above: no row was re-verified against the new run's findings, since the per-problem SARIF is still not in the repository.

@@ -11,7 +11,7 @@ so the next session can reproduce it.
 | minSdk | 28 | unchanged; new `StorageManager.UUID_DEFAULT` use is API 26+ |
 | AGP / Kotlin / Gradle | 8.7.3 / 2.0.21 / 8.10 (CI) | unchanged |
 | NDK | 28.2.13676358 | unchanged; Rust target `aarch64-linux-android` matches `abiFilters` |
-| Rust | 1.83.0 pinned (`rust-toolchain.toml`), MSRV 1.82 | new; unverified until `rust-core.yml` runs |
+| Rust | 1.83.0 pinned (`rust/littlebit-core/rust-toolchain.toml`), MSRV 1.82 | new; unverified until `rust-core.yml` runs |
 | ABI | `arm64-v8a` only | unchanged, intentional |
 
 ## New/changed dependencies
@@ -19,7 +19,7 @@ so the next session can reproduce it.
 | Dependency | Version | Licence | Size | Reason |
 |---|---|---|---|---|
 | `androidx.exifinterface:exifinterface` | 1.3.7 | Apache-2.0 | ~40 KiB, no native code | `android.media.ExifInterface` misreads rotated JPEGs on API 28 (QD-034/035) |
-| Rust crate `littlebit-core` | 4.1.0 (in-repo) | MIT (repo licence) | static archive, LTO+strip | policy core, no third-party crates |
+| Rust crate `littlebit-core` | 4.1.0 (in-repo `Cargo.toml`; ABI `0x0004_0200`) | MIT (repo licence) | static archive, LTO+strip | policy core, no third-party crates |
 
 ## Format support
 
@@ -44,6 +44,32 @@ so the next session can reproduce it.
 | `getAllocatableBytes` | Yes, and stricter: it counts reclaimable cache, so a device that would have failed mid-copy now refuses earlier with a readable message. 0 still means unknown. |
 | Thermal/foreground-service constants | Yes — `THERMAL_STATUS_MODERATE = 2`, `_SEVERE = 3`, `FOREGROUND_SERVICE_TYPE_SPECIAL_USE = 0x40000000` are stable platform values; the annotated functions were already total over `sdkInt`. |
 | `proguard` protobuf keep scoping | **Risk noted.** Narrowed from all of `com.google.mediapipe.**` to members of `tasks.audio.**` and `proto.**`. Protobuf-lite generated code does not reflect over field names, so members-only keeping is sufficient; this must be confirmed by a release build + a TTS/ASR smoke test on device. If speech fails in release only, restore the broad rule and record why. |
+
+## T44 GGUF structural check
+
+The Rust validator (`model.rs`, `lb_gguf_inspect`) checks the parts that can be decided from a
+bounded prefix without loading the model:
+
+| Check | Enforced | Notes |
+|---|---|---|
+| Magic, GGUF v2/v3 | Yes | anything else is refused with a specific code |
+| Tensor/metadata counts | Yes | capped at 1,000,000 tensors / 200,000 metadata entries |
+| Metadata value types and string lengths | Yes | unknown types are refused, strings capped at 1 MiB |
+| Duplicate metadata keys and tensor names | Yes | `-8` |
+| Tensor dimensions (0, > 8 dims, > 2^40) | Yes | `-9` |
+| Tensor type ordinal | Yes | `-12` above the stable range; unknown-but-plausible types are a warning |
+| Tensor table offsets vs `general.alignment` | Yes | `-10` |
+| Tensor payload inside the real file | Yes for known GGML types | custom types (Q1_0, TQ, MXFP4/NVFP4) report `tensor_bounds_checked=false` instead of guessing |
+| Checked size arithmetic | Yes | `-11` on overflow |
+| Prefix window vs real file | Yes | window ended first = `-7` (inconclusive); real file ended = `-2` (broken download) |
+| Architecture / tokenizer / chat template / projector role | Yes | missing architecture is blocking for text; projector-as-text, text-as-projector and diffusion-as-text are blocking |
+| `general.file_type` support | Yes | ordinary quants plus LittleBit Q1_0; retired/absent slots are refused |
+| Runtime loadability (tensor values, KV layout, Vulkan/Mali kernels) | No | the pinned llama.cpp loader remains the authority; the pre-flight is additive |
+
+Residual limits: a file can pass this check and still be rejected by llama.cpp, and a custom
+quantization cannot have its payload bounds proven from the header alone. The check never runs the
+model and never changes CPU/Vulkan selection; the existing Vulkan fallback in `ChatViewModel` is
+unchanged.
 
 ## Not verified
 

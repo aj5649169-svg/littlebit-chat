@@ -34,6 +34,9 @@ data class ChatUiState(
     val busy: Boolean = false,
     val streaming: Boolean = false,
     val stream: String = "",
+    val streamReasoning: String = "",
+    val streamAnswer: String = "",
+    val streamHasSplit: Boolean = false,
     val isPrefilling: Boolean = false,
     val promptProgress: String = "",
     val promptDecoded: Boolean = false,
@@ -68,7 +71,8 @@ data class ChatUiState(
     /** A model path is remembered, so Send can reload it before dispatching. */
     val canReloadModel: Boolean = false,
 ) {
-    val hasStream: Boolean get() = stream.isNotEmpty()
+    val hasStream: Boolean get() =
+        stream.isNotEmpty() || streamAnswer.isNotEmpty() || streamReasoning.isNotEmpty()
     val contextFraction: Float
         get() = if (contextCapacity > 0) (usedTokens.toFloat() / contextCapacity).coerceIn(0f, 1f) else 0f
     val canSend: Boolean get() = input.isNotBlank() && !busy && (modelLoaded || cloudMode)

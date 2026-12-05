@@ -124,6 +124,27 @@ jobs:
             echo "ANDROID_RELEASE_STORE_FILE=$RUNNER_TEMP/distribution.jks" >> "$GITHUB_ENV"
           fi
 
+      # The policy core is a static library that rust_bridge.cpp links into
+      # libllama_jni.so. CMakeLists.txt only links it when the archive exists, so
+      # building it here is what turns the shipped APK from the Kotlin fallback
+      # into the native policy. rust-toolchain.toml pins 1.83.0 and the
+      # aarch64-linux-android target, so rustup installs exactly that.
+      - name: Build the Rust policy core
+        working-directory: rust/littlebit-core
+        run: |
+          set -euo pipefail
+          cargo build --release --target aarch64-linux-android
+          archive=target/aarch64-linux-android/release/liblittlebit_core.a
+          test -f "$archive"
+          # Fail the build if the ABI Kotlin calls was not actually exported.
+          for symbol in lb_core_version lb_plan lb_memory_estimate lb_kv_bytes \
+                        lb_window_plan lb_gguf_validate lb_stream_new lb_stream_feed \
+                        lb_owner_new lb_owner_acquire lb_owner_release lb_owner_state; do
+            nm --defined-only "$archive" | grep -q " T $symbol$" \
+              || { echo "missing ABI symbol: $symbol"; exit 1; }
+          done
+          echo "Rust core ready: $(du -h "$archive" | cut -f1)"
+
       - name: Build optimized release APK (full build)
         if: env.FULL_BUILD == 'true'
         working-directory: android-app
@@ -155,6 +176,18 @@ jobs:
             :app:compileStandardDebugKotlin \
             :app:assembleOfflineDebug \
             :app:assembleStandardDebug 2>&1 | tee "$RUNNER_TEMP/gradle.log"
+
+      # CMake defines LITTLEBIT_RUST_CORE only when the archive exists, so this
+      # proves the shipped libllama_jni.so was compiled against the native policy
+      # instead of quietly falling back to the Kotlin mirror.
+      - name: Verify the native build linked the Rust core
+        run: |
+          set -euo pipefail
+          if ! grep -rl "LITTLEBIT_RUST_CORE=1" android-app/app/.cxx >/dev/null 2>&1; then
+            echo "The native build did not compile rust_bridge.cpp against the core."
+            exit 1
+          fi
+          echo "Confirmed: the native build used the Rust policy core."
 
       - name: Verify permissions and JNI exports in both APKs
         env:
@@ -189,6 +222,16 @@ jobs:
               "$nm" -D --defined-only "$library" >> "$symbols"
             done
             python3 scripts/verify-jni-exports.py --symbols "$symbols"
+            # Archive exports and compile definitions do not prove the core is in
+            # the shipped binary. These symbols are only defined in the packaged
+            # libllama_jni.so when the Rust archive was actually linked into it.
+            for symbol in lb_plan lb_owner_new lb_owner_release lb_owner_state lb_stream_new lb_gguf_validate; do
+              if ! grep -Eq "[[:space:]]${symbol}$" "$symbols"; then
+                echo "::error::$edition $build_type APK: $symbol is missing from libllama_jni.so, so the Rust core is not linked into the shipped library"
+                exit 1
+              fi
+            done
+            echo "Confirmed: the Rust core symbols are defined inside the packaged $edition $build_type APK."
             echo "::endgroup::"
           done
 

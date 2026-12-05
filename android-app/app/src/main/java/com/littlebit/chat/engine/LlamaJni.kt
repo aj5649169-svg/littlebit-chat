@@ -36,6 +36,7 @@ internal object LlamaJni {
     }
 
     external fun nativeInit()
+    external fun nativeProbeCapabilities(): IntArray
     external fun nativeSetDiagnosticPath(path: String)
 
     external fun nativeLoadModel(
@@ -45,6 +46,10 @@ internal object LlamaJni {
         nBatch: Int,
         nGpuLayers: Int,
         flash: Boolean,
+        useMmap: Boolean,
+        kvQ8: Boolean,
+        ubatchCap: Int,
+        prefillThreads: Int,
         progress: LlamaEngine.ProgressCallback?,
     ): Long
 
@@ -130,5 +135,7 @@ internal object LlamaJni {
     external fun nativeSaveKvCache(handle: Long, path: String): Int
     external fun nativeLoadKvCache(handle: Long, path: String): Int
     external fun nativeSetThreads(handle: Long, threads: Int)
+    external fun nativeSetThreadPool(handle: Long, decodeThreads: Int, prefillThreads: Int)
+    external fun nativeEffectiveConfig(handle: Long): IntArray?
     external fun nativeUnload(handle: Long)
 }

@@ -189,4 +189,26 @@ class ChatSummaryTest {
         )
         assertNull(ChatSummary.compactionBlocker(loaded = true))
     }
+
+    @Test
+    fun `incremental fold advances monotonically without refolding older turns`() {
+        val all = (0 until 12).map { idx ->
+            ChatMessage(if (idx % 2 == 0) "user" else "assistant", "turn $idx")
+        }
+        val first = ChatSummary.selectIncrementalFold(all, alreadyFoldedCount = 0, keepRecentCount = 4)
+        assertEquals(8, first.turns.size)
+        assertEquals(8, first.nextFoldedCount)
+
+        // With no new messages added past the recent window, nothing duplicates.
+        val repeat = ChatSummary.selectIncrementalFold(all, alreadyFoldedCount = first.nextFoldedCount, keepRecentCount = 4)
+        assertTrue(repeat.turns.isEmpty())
+
+        // Adding 4 new messages folds only turns 8..11.
+        val expanded = all + (12 until 16).map { idx ->
+            ChatMessage(if (idx % 2 == 0) "user" else "assistant", "turn $idx")
+        }
+        val second = ChatSummary.selectIncrementalFold(expanded, alreadyFoldedCount = first.nextFoldedCount, keepRecentCount = 4)
+        assertEquals(listOf("turn 8", "turn 9", "turn 10", "turn 11"), second.turns.map { it.content })
+        assertEquals(12, second.nextFoldedCount)
+    }
 }

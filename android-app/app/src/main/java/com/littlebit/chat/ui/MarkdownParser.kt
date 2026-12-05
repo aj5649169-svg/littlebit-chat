@@ -147,19 +147,43 @@ object MarkdownParser {
     fun splitStablePrefix(markdown: String): Pair<String, String> {
         if (markdown.isEmpty()) return "" to ""
         val lines = markdown.split('\n')
-        var fence: String? = null
+        var fenceChar: Char? = null
+        var fenceLen = 0
+        var inMathBlock = false
         var lastBlankOutside = -1
         for (index in lines.indices) {
             val trimmed = lines[index].trimStart()
-            if (fence == null && trimmed.startsWith("```")) {
-                fence = trimmed
+            val marker = trimmed.firstOrNull()
+            val run = if (marker == '`' || marker == '~') trimmed.takeWhile { it == marker }.length else 0
+            if (fenceChar == null && !inMathBlock && run >= 3 &&
+                (marker != '`' || trimmed.indexOf('`', run) < 0)
+            ) {
+                fenceChar = marker
+                fenceLen = run
                 continue
             }
-            if (fence != null && trimmed.startsWith("```")) {
-                fence = null
+            if (fenceChar != null && marker == fenceChar && run >= fenceLen &&
+                trimmed.drop(run).isBlank()
+            ) {
+                fenceChar = null
+                fenceLen = 0
                 continue
             }
-            if (fence == null && lines[index].isBlank()) lastBlankOutside = index
+            if (fenceChar == null) {
+                if (!inMathBlock && (trimmed == "$$" || trimmed == "\\[" ||
+                        (trimmed.startsWith("$$") && !trimmed.drop(2).trimEnd().endsWith("$$")))
+                ) {
+                    inMathBlock = true
+                    continue
+                }
+                if (inMathBlock && (trimmed == "$$" || trimmed == "\\]" || trimmed.endsWith("$$"))) {
+                    inMathBlock = false
+                    continue
+                }
+            }
+            if (fenceChar == null && !inMathBlock && lines[index].isBlank()) {
+                lastBlankOutside = index
+            }
         }
         if (lastBlankOutside < 0) return "" to markdown
         val stable = lines.subList(0, lastBlankOutside).joinToString("\n")

@@ -13,6 +13,7 @@ package com.littlebit.chat.engine
 class TokenCoalescer(val intervalMs: Long = 32L) {
 
     private val builder = StringBuilder()
+    private val pendingDelta = StringBuilder()
     private var lastFlushAt = Long.MIN_VALUE
     private var dirty = false
 
@@ -20,6 +21,7 @@ class TokenCoalescer(val intervalMs: Long = 32L) {
     fun reset(seed: String = "") {
         builder.setLength(0)
         builder.append(seed)
+        pendingDelta.setLength(0)
         lastFlushAt = Long.MIN_VALUE
         dirty = false
     }
@@ -31,13 +33,45 @@ class TokenCoalescer(val intervalMs: Long = 32L) {
     @Synchronized
     fun append(piece: String, nowMs: Long): String? {
         builder.append(piece)
+        pendingDelta.append(piece)
         dirty = true
         if (lastFlushAt == Long.MIN_VALUE || nowMs - lastFlushAt >= intervalMs) {
             lastFlushAt = nowMs
             dirty = false
+            pendingDelta.setLength(0)
             return builder.toString()
         }
         return null
+    }
+
+    /**
+     * Appends [piece] and returns ONLY the newly coalesced delta string when the
+     * 32 ms interval elapses, avoiding full-buffer copies and per-token JNI calls.
+     */
+    @Synchronized
+    fun appendAndDrainDelta(piece: String, nowMs: Long): String? {
+        builder.append(piece)
+        pendingDelta.append(piece)
+        dirty = true
+        if (lastFlushAt == Long.MIN_VALUE || nowMs - lastFlushAt >= intervalMs) {
+            lastFlushAt = nowMs
+            dirty = false
+            val delta = pendingDelta.toString()
+            pendingDelta.setLength(0)
+            return delta
+        }
+        return null
+    }
+
+    /** Drains any delta text accumulated since the previous flush window. */
+    @Synchronized
+    fun drainPendingDelta(): String {
+        if (pendingDelta.isEmpty() && !dirty) return ""
+        dirty = false
+        lastFlushAt = Long.MIN_VALUE
+        val delta = pendingDelta.toString()
+        pendingDelta.setLength(0)
+        return delta
     }
 
     /** Forces the pending text out (completion / error / cancel). */
@@ -46,6 +80,7 @@ class TokenCoalescer(val intervalMs: Long = 32L) {
         if (!dirty) return null
         dirty = false
         lastFlushAt = Long.MIN_VALUE
+        pendingDelta.setLength(0)
         return builder.toString()
     }
 

@@ -104,6 +104,35 @@ class VisionImagePreprocessorTest {
         assertEquals(36, image.rgb.size)
     }
 
+    @Test
+    fun `the pre-rotation size keeps the source aspect and yields the fitted display size`() {
+        // 4:3 landscape: the stored bitmap is scaled to the fitted landscape size
+        // and needs no rotation matrix at all.
+        assertEquals(
+            896 to 672,
+            VisionImagePreprocessor.preRotationSize(4000, 3000, ExifInterface.ORIENTATION_NORMAL),
+        )
+        // A 90-degree display orientation: the pre-rotation frame stays landscape
+        // (that is the bitmap's own aspect), and the rotation then produces the
+        // fitted portrait size. This is the invariant the scale-before-rotate
+        // order relies on to avoid a second full-size frame.
+        val (preW, preH) = VisionImagePreprocessor.preRotationSize(
+            4000, 3000, ExifInterface.ORIENTATION_ROTATE_90,
+        )
+        assertEquals(896 to 672, preW to preH)
+        assertEquals(672 to 896, preH to preW)
+        // Already inside the cap: nothing is scaled.
+        assertEquals(
+            400 to 300,
+            VisionImagePreprocessor.preRotationSize(400, 300, ExifInterface.ORIENTATION_ROTATE_270),
+        )
+        // Portrait source, no rotation: capped on the long edge.
+        assertEquals(
+            672 to 896,
+            VisionImagePreprocessor.preRotationSize(3000, 4000, ExifInterface.ORIENTATION_NORMAL),
+        )
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun `a short rgb buffer is rejected before it reaches native code`() {
         PreparedImage(ByteArray(35), width = 4, height = 3)

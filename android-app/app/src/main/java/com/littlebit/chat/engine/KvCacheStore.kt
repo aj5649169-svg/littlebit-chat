@@ -80,6 +80,7 @@ object KvCacheStore {
 
     const val LLAMA_COMMIT = "6aee508"
     const val MAX_ENTRIES = 2
+    const val DEFAULT_MAX_BYTES = 256L * 1024L * 1024L
 
     /** Below this many tokens a cache write costs more than the prefill it saves. */
     const val MIN_SAVE_TOKENS = 1024
@@ -144,13 +145,21 @@ object KvCacheStore {
         tempFile(dir, chatId).delete()
     }
 
-    /** Keeps [keepChatId] plus the most recently saved entries, up to [max]. */
-    fun prune(dir: File, keepChatId: String, max: Int = MAX_ENTRIES): Int {
+    /**
+     * Keeps [keepChatId] plus the most recently saved entries up to [max] entries
+     * and [maxBytes] total storage, cleaning stale `.tmp`/`.partial` orphans.
+     */
+    fun prune(
+        dir: File,
+        keepChatId: String,
+        max: Int = MAX_ENTRIES,
+        maxBytes: Long = DEFAULT_MAX_BYTES,
+    ): Int {
         val metas = dir.listFiles { file -> file.isFile && file.name.endsWith(".meta.json") }
             ?.mapNotNull { file -> readMeta(file)?.let { it to file } }
             ?: return 0
         val ordered = metas.sortedByDescending { it.first.savedAt }
-        val keep = (listOf(keepChatId) + ordered.map { it.first.chatId }).distinct().take(max.coerceAtLeast(1))
+        val keep = (listOf(keepChatId) + ordered.map { it.first.chatId }).distinct().take(max.coerceAtLeast(1)).toMutableList()
         var removed = 0
         for ((meta, file) in ordered) {
             if (meta.chatId !in keep) {
@@ -159,11 +168,24 @@ object KvCacheStore {
                 removed++
             }
         }
-        dir.listFiles { file -> file.isFile && file.name.endsWith(".kv") }?.forEach { file ->
-            val chatId = file.name.removeSuffix(".kv")
-            if (chatId !in keep) {
+        // Evict oldest secondary caches if total byte footprint still exceeds cap.
+        while (keep.size > 1 && sizeBytes(dir) > maxBytes) {
+            val evicted = keep.removeAt(keep.lastIndex)
+            discard(dir, evicted)
+            removed++
+        }
+        dir.listFiles { file ->
+            file.isFile && (file.name.endsWith(".kv") || file.name.endsWith(".tmp") || file.name.endsWith(".partial"))
+        }?.forEach { file ->
+            if (file.name.endsWith(".kv.tmp") || file.name.endsWith(".partial")) {
                 file.delete()
                 removed++
+            } else if (file.name.endsWith(".kv")) {
+                val chatId = file.name.removeSuffix(".kv")
+                if (chatId !in keep) {
+                    file.delete()
+                    removed++
+                }
             }
         }
         return removed

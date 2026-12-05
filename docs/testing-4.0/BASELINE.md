@@ -85,3 +85,45 @@ After that, `CMakeLists.txt` links
 `verifyOfflineSpeechPackaging` re-checks alignment and the arm64-only rule across both `.so` files.
 Nothing else in the workflow changes; the APK then contains the Rust core and
 `RustCore.isAvailable` becomes true on device.
+
+## Measured: debug APK size breakdown (artifact of `70c9a06`)
+
+Run 47314537200 of *Build Android APK*, artifact `app-debug-apk` (15829908493),
+`sha256:c08175ba78831100544e66c155c41be7c36c64af4333e1dc614607c5caf1132d`.
+Produced by `scripts/apk-size-breakdown.py`; the numbers below are measurements of that
+artifact, not estimates.
+
+| | offline | standard |
+| --- | ---: | ---: |
+| file on disk | **96.72 MiB** (101 420 655 B) | **97.21 MiB** (101 929 924 B) |
+| compressed payload | 96.70 MiB | 97.18 MiB |
+| uncompressed payload | 145.76 MiB | 146.25 MiB |
+| entries | 147 | 149 |
+| DEX | 61.73 MiB (63.8 %) | 62.22 MiB (64.0 %) |
+| native arm64 | 34.28 MiB (35.4 %) | 34.28 MiB (35.3 %) |
+| resources.arsc | 0.40 MiB | 0.40 MiB |
+| res/ | 0.23 MiB | 0.23 MiB |
+
+Largest entries (uncompressed): `lib/arm64-v8a/libllama_jni.so` 43.03 MiB,
+`classes.dex` 42.24 MiB, `libmediapipe_tasks_audio_jni.so` 18.95 MiB,
+`libmediapipe_tasks_jni.so` 14.70 MiB, `classes13.dex` 9.19 MiB, `classes14.dex` 5.58 MiB,
+`libsd_jni.so` 5.09 MiB.
+
+What this establishes: in a debug build the size is dominated by DEX (multi-dex, no R8) and
+by the native inference libraries; the animation/resource layer is not a factor at this
+build type. The release figure needs the `full-build` path, which this run did not take —
+`FULL_BUILD` is false unless the PR carries the label — so **release numbers remain
+NOT RUN**, and no savings percentage is claimed.
+
+### Rust core present in both packaged editions (measured, not asserted)
+
+Extracted `lib/arm64-v8a/libllama_jni.so` from each APK above:
+
+- offline: 45 120 632 B, **25 distinct `lb_*` symbols**
+- standard: **25 distinct `lb_*` symbols**, including all ten `lb_owner_*`
+
+Confirmed by name inside the shipped libraries: `lb_owner_new/free/acquire/release/
+begin_use/end_use/owns/state/token/reset`, `lb_stream_new/feed/free`, `lb_window_plan`,
+`lb_kv_bytes`, `lb_gguf_validate` and the plan/memory/bench/device entry points. The APK
+workflow now fails the build if any of six representative symbols is missing, so this
+cannot silently regress.

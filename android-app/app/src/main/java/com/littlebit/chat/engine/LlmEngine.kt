@@ -1,11 +1,55 @@
 package com.littlebit.chat.engine
 
+/** Effective parameters reported back from the loaded native llama context. */
+data class EffectiveEngineConfig(
+    val decodeThreads: Int,
+    val prefillThreads: Int,
+    val batch: Int,
+    val microBatch: Int,
+    val gpuLayers: Int,
+    val flashAttention: Boolean,
+    val useMmap: Boolean,
+    val kvCacheType: String,
+) {
+    companion object {
+        fun fromNative(values: IntArray?): EffectiveEngineConfig? {
+            if (values == null || values.size < 8) return null
+            val kvLabel = when (values[7]) {
+                2 -> "Q8_0"
+                1 -> "Q8_0_K"
+                else -> "F16"
+            }
+            return EffectiveEngineConfig(
+                decodeThreads = values[0],
+                prefillThreads = values[1],
+                batch = values[2],
+                microBatch = values[3],
+                gpuLayers = values[4],
+                flashAttention = values[5] != 0,
+                useMmap = values[6] != 0,
+                kvCacheType = kvLabel,
+            )
+        }
+    }
+}
+
+/** User/caller requested parameters before policy planning and hardware caps. */
+data class RequestedEngineConfig(
+    val contextSize: Int,
+    val threads: Int,
+    val gpuLayers: Int,
+    val batch: Int,
+    val flashAttention: Boolean,
+    val kvQ8: Boolean = false,
+)
+
 data class ModelInfo(
     val description: String,
     val sizeBytes: Long,
     val fileType: String,
     val gpuLayers: Int = 0,
     val architecture: String = "",
+    val effectiveConfig: EffectiveEngineConfig? = null,
 )
 
 data class SamplingParams(
@@ -91,6 +135,9 @@ interface LlmEngine {
     fun metrics(): DoubleArray
     fun benchmarkContext(): LlmEngine
     fun setThreads(threads: Int)
+    fun setThreadPool(decodeThreads: Int, prefillThreads: Int) = setThreads(decodeThreads)
+    fun effectiveConfig(): EffectiveEngineConfig? = null
+    fun capabilities(): BackendCapabilities = BackendCapabilities()
     fun attachDraft(path: String, threads: Int, progress: (Float) -> Unit)
     fun clearDraft()
     fun reset()

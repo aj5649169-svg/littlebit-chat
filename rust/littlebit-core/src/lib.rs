@@ -33,7 +33,7 @@ pub mod stream;
 ///
 /// Encoded as major<<16 | minor<<8 | patch so a Kotlin build can refuse a
 /// native core it does not understand instead of silently misbehaving.
-pub const ABI_VERSION: u32 = 0x00_04_01_00;
+pub const ABI_VERSION: u32 = 0x00_04_02_00;
 
 /// Returns the ABI version. Kept as a free function so the test suite can pin
 /// it and a caller cannot accidentally read a stale `static`.
@@ -45,6 +45,6 @@ pub const fn abi_version() -> u32 {
 mod tests {
     #[test]
     fn abi_version_is_stable() {
-        assert_eq!(super::abi_version(), 0x0004_0100);
+        assert_eq!(super::abi_version(), 0x0004_0200);
     }
 }

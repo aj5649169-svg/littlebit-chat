@@ -35,6 +35,12 @@ impl DeviceFacts {
         self.total_ram_mib > 0 && self.total_ram_mib < LOW_RAM_MIB
     }
 
+    /// True when either physical RAM is small or runtime available RAM dropped
+    /// into memory pressure.
+    pub fn memory_pressured(&self) -> bool {
+        self.low_ram() || (self.available_ram_mib > 0 && self.available_ram_mib < LOW_AVAIL_RAM_MIB)
+    }
+
     /// True when the platform reports throttling that warrants backing off.
     pub fn throttled(&self) -> bool {
         self.thermal >= 2
@@ -100,13 +106,15 @@ pub const MIN_BATCH: u32 = 64;
 pub const MAX_BATCH: u32 = 1024;
 /// Total RAM below which the plan backs off.
 pub const LOW_RAM_MIB: u64 = 3072;
+/// Available RAM below which dynamic memory-pressure back-off triggers.
+pub const LOW_AVAIL_RAM_MIB: u64 = 1536;
 /// Micro-batch stays small so a long prompt cannot spike the activation buffer.
 pub const MAX_MICRO_BATCH: u32 = 128;
 
 /// Derive the effective plan.
 ///
 /// `model_mib` is the on-disk model size, used only to decide whether a full
-/// GPU offload would exhaust available memory. It never changes thread counts.
+/// GPU offload would exhaust available memory.
 pub fn plan(facts: DeviceFacts, requested: Requested, model_mib: u64) -> InferencePlan {
     // An unmeasured device is not evidence of a small one: apply no policy at
     // all rather than clamping a user's choice on a guess.
@@ -121,8 +129,16 @@ pub fn plan(facts: DeviceFacts, requested: Requested, model_mib: u64) -> Inferen
     let usable = if cores >= 4 { cores - 1 } else { cores };
     let ceiling = usable.clamp(1, MAX_THREADS);
 
-    let requested_threads = if requested.threads == 0 {
+    // Heterogeneous big.LITTLE SoCs stall memory-bound decode across slow
+    // little cores; default automatic decode threads to performance cores while
+    // allowing compute-bound prefill to use the full usable core ceiling when cool.
+    let auto_decode = if facts.big_cores >= 2 && facts.little_cores > 0 {
+        facts.big_cores.min(ceiling)
+    } else {
         ceiling
+    };
+    let requested_threads = if requested.threads == 0 {
+        auto_decode
     } else {
         requested.threads
     };
@@ -141,23 +157,53 @@ pub fn plan(facts: DeviceFacts, requested: Requested, model_mib: u64) -> Inferen
         notes.set(PlanNotes::BATCH_CLAMPED);
     }
 
-    if facts.low_ram() {
+    let low_total_ram = facts.low_ram();
+    let memory_pressured = facts.memory_pressured();
+    if memory_pressured {
         notes.set(PlanNotes::LOW_RAM_BACKOFF);
         batch = (batch / 2).max(MIN_BATCH);
     }
 
-    if facts.throttled() {
+    let mut micro_batch = batch.min(if memory_pressured {
+        64
+    } else {
+        MAX_MICRO_BATCH
+    });
+    let mut prefill_threads = if facts.thermal == 0 && !memory_pressured {
+        ceiling.max(threads)
+    } else {
+        threads
+    };
+
+    if facts.thermal == 1 {
+        notes.set(PlanNotes::THERMAL_BACKOFF);
+        let warm_cap = facts.big_cores.clamp(2, 4);
+        if threads > warm_cap {
+            threads = warm_cap;
+        }
+        prefill_threads = threads;
+        batch = batch.min(256);
+        micro_batch = micro_batch.min(64).min(batch);
+    } else if facts.throttled() {
         notes.set(PlanNotes::THERMAL_BACKOFF);
         if threads > 2 {
             threads = (threads / 2).max(2);
         }
-        batch = batch.min(128);
+        if facts.thermal >= 3 {
+            threads = threads.min(2);
+        }
+        prefill_threads = threads;
+        batch = batch.min(if facts.thermal >= 3 { MIN_BATCH } else { 128 });
+        micro_batch = micro_batch.min(64).min(batch);
     }
 
     let gpu_layers = if !facts.vulkan || requested.gpu_layers <= 0 {
         if !facts.vulkan && requested.gpu_layers > 0 {
             notes.set(PlanNotes::GPU_DISABLED_NO_VULKAN);
         }
+        0
+    } else if facts.thermal >= 3 {
+        // Critical thermal pressure sheds GPU offload immediately.
         0
     } else if would_exhaust_memory(facts, model_mib) {
         notes.set(PlanNotes::GPU_REDUCED_FOR_RAM);
@@ -168,22 +214,22 @@ pub fn plan(facts: DeviceFacts, requested: Requested, model_mib: u64) -> Inferen
 
     // mmap keeps a large weight file out of anonymous memory; it is only
     // disabled when the loader would otherwise fault the whole file in.
-    let use_mmap = !(facts.low_ram() && model_mib > facts.total_ram_mib.saturating_mul(2));
+    let use_mmap = !(low_total_ram && model_mib > facts.total_ram_mib.saturating_mul(2));
     if !use_mmap {
         notes.set(PlanNotes::MMAP_DISABLED_LOW_RAM);
     }
 
     InferencePlan {
         threads,
-        prefill_threads: threads,
+        prefill_threads,
         batch,
-        micro_batch: batch.min(MAX_MICRO_BATCH),
+        micro_batch,
         gpu_layers,
         // Flash attention is a kernel-side choice; the policy only refuses it
-        // when the user turned it off or the device is thermally limited.
+        // when the user turned it off or the device is severely throttled.
         flash_attention: requested.flash_attention && !facts.throttled(),
         use_mmap,
-        kv_q8: requested.kv_q8 || facts.low_ram(),
+        kv_q8: requested.kv_q8 || memory_pressured,
         notes,
     }
 }
@@ -397,5 +443,79 @@ mod tests {
         );
         assert_eq!(plan.batch, 1024);
         assert!(plan.micro_batch <= MAX_MICRO_BATCH);
+    }
+
+    #[test]
+    fn hetero_auto_uses_big_cores_for_decode_and_usable_cores_for_prefill() {
+        let plan = plan(pixel(), Requested::default(), 1_200);
+        assert_eq!(plan.threads, 4);
+        assert_eq!(plan.prefill_threads, 7);
+    }
+
+    #[test]
+    fn matches_shared_t41_policy_vectors() {
+        let csv = include_str!("../tests/fixtures/t41_policy_vectors.csv");
+        let mut checked = 0usize;
+        for line in csv.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let cols: Vec<&str> = trimmed.split(',').collect();
+            assert_eq!(cols.len(), 22, "malformed fixture row: {trimmed}");
+            let name = cols[0];
+            let facts = DeviceFacts {
+                big_cores: cols[1].parse().unwrap(),
+                little_cores: cols[2].parse().unwrap(),
+                total_ram_mib: cols[3].parse().unwrap(),
+                available_ram_mib: cols[4].parse().unwrap(),
+                vulkan: cols[5] == "1",
+                thermal: cols[6].parse().unwrap(),
+            };
+            let req = Requested {
+                threads: cols[7].parse().unwrap(),
+                batch: cols[8].parse().unwrap(),
+                gpu_layers: cols[9].parse().unwrap(),
+                flash_attention: cols[10] == "1",
+                kv_q8: cols[11] == "1",
+            };
+            let model_mib: u64 = cols[12].parse().unwrap();
+            let got = plan(facts, req, model_mib);
+            assert_eq!(
+                got.threads,
+                cols[13].parse::<u32>().unwrap(),
+                "{name} threads"
+            );
+            assert_eq!(
+                got.prefill_threads,
+                cols[14].parse::<u32>().unwrap(),
+                "{name} prefill_threads"
+            );
+            assert_eq!(got.batch, cols[15].parse::<u32>().unwrap(), "{name} batch");
+            assert_eq!(
+                got.micro_batch,
+                cols[16].parse::<u32>().unwrap(),
+                "{name} micro_batch"
+            );
+            assert_eq!(
+                got.gpu_layers,
+                cols[17].parse::<i32>().unwrap(),
+                "{name} gpu_layers"
+            );
+            assert_eq!(
+                got.flash_attention,
+                cols[18] == "1",
+                "{name} flash_attention"
+            );
+            assert_eq!(got.use_mmap, cols[19] == "1", "{name} use_mmap");
+            assert_eq!(got.kv_q8, cols[20] == "1", "{name} kv_q8");
+            assert_eq!(
+                got.notes.0,
+                cols[21].parse::<u32>().unwrap(),
+                "{name} notes"
+            );
+            checked += 1;
+        }
+        assert!(checked >= 15);
     }
 }

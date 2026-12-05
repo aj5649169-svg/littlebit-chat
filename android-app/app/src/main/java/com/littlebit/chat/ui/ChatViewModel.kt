@@ -30,6 +30,7 @@ import com.littlebit.chat.data.ContextNote
 import com.littlebit.chat.data.DiffusionModelGuard
 import com.littlebit.chat.data.Diagnostics
 import com.littlebit.chat.data.ModelFiles
+import com.littlebit.chat.data.ModelValidation
 import com.littlebit.chat.character.CharacterCard
 import com.littlebit.chat.character.CharacterJson
 import com.littlebit.chat.character.CharacterStore
@@ -67,6 +68,8 @@ import com.littlebit.chat.web.SearchResult
 import com.littlebit.chat.web.SearchPrompts
 import com.littlebit.chat.web.SearchQueryBuilder
 import kotlin.time.Duration.Companion.milliseconds
+import com.littlebit.chat.plugins.LocalToolTurn
+import com.littlebit.chat.plugins.ToolProtocol
 import kotlinx.coroutines.asCoroutineDispatcher
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -142,10 +145,46 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         Thread(task, "LittleBit image")
     }.asCoroutineDispatcher()
     val diagnosticFile = File(app.filesDir, "inference-stage.txt")
+    private val thermalHysteresis = ThermalHysteresis()
+    @Volatile
+    private var activePreset: CandidatePreset? = null
+
+    /** Identity of the loaded model for preset/measurement records (T48). */
+    private var activePresetModel: String? = null
+
     private val engine: LlamaEngine = LlamaEngine(diagnosticFile.path).also { engine ->
-        // T41: measured once per process. Never read from disk or a marketing
-        // database, and never inside a hot path.
-        engine.deviceFacts = HardwareFacts.read(application, vulkanAvailable = false)
+        // T41: probe native CPU/Vulkan capabilities and initial topology/RAM/thermal;
+        // dynamic RAM and thermal measurements are refreshed at execution boundaries.
+        val caps = engine.capabilities()
+        engine.deviceFacts = HardwareFacts.read(app, capabilities = caps).also {
+            thermalHysteresis.update(it.thermal)
+        }
+    }
+
+    private fun refreshedFacts(): DeviceFacts {
+        val raw = HardwareFacts.refreshDynamic(getApplication(), engine.deviceFacts, engine.capabilities())
+        val effectiveThermal = thermalHysteresis.update(raw.thermal)
+        return raw.copy(thermal = effectiveThermal).also { engine.deviceFacts = it }
+    }
+
+    private fun adaptedRuntimePool(): Pair<Int, Int> {
+        val facts = refreshedFacts()
+        val liveSafety = PresetRecommender.recommend(facts, RamBudgetEstimator.FitTier.SMOOTH)
+        val effectivePreset = PresetRecommender.clampToSafety(activePreset, liveSafety)
+        val reqThreads = effectivePreset?.let { minOf(settings.threads, it.threadCap) } ?: settings.threads
+        val reqBatch = effectivePreset?.let { minOf(settings.batch, it.batchCap) } ?: settings.batch
+        val reqGpu = PresetRecommender.applyGpuGate(requestedGpuLayers(), effectivePreset)
+        val modelMib = (modelInfo?.sizeBytes ?: 0L) / (1024L * 1024L)
+        val plan = InferencePlanner.plan(
+            facts = facts,
+            requestedThreads = reqThreads,
+            requestedBatch = reqBatch,
+            requestedGpuLayers = reqGpu,
+            flashAttention = settings.flash,
+            kvQ8 = false,
+            modelMib = modelMib,
+        )
+        return plan.threads to plan.prefillThreads
     }
     val settings = SettingsStore(app)
     private val store = ChatStore(app, File(app.filesDir, "chats/chats.json"))
@@ -226,6 +265,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         busy = busy,
         streaming = streamActive,
         stream = rawStream,
+        streamReasoning = streamReasoning,
+        streamAnswer = streamAnswer,
+        streamHasSplit = streamHasSplit,
         isPrefilling = isPrefilling,
         promptProgress = promptProgress,
         promptDecoded = promptDecoded,
@@ -291,6 +333,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun liveFlow(): Flow<List<Any?>> = snapshotFlow {
         listOf<Any?>(
             rawStream,
+            streamReasoning,
+            streamAnswer,
+            streamHasSplit,
             streamActive,
             isPrefilling,
             promptProgress,
@@ -694,6 +739,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         val operation = Diagnostics.startOperation("image")
         imageOperation = operation
+        // T45: capture the bytes this render will map and the chat model it is
+        // about to release, before either field is cleared.
+        val stagedBytes = studioState.stagedFiles().sumOf { it.length() }
+        val freedChatBytes = if (engine.isLoaded) modelInfo?.sizeBytes ?: 0L else 0L
         Diagnostics.record(operation, "IMAGE_GENERATE_TAP", "")
         Diagnostics.record(
             operation,
@@ -851,6 +900,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 cancelPrewarmAndWait()
                 quietSpeechForEngineWork()
+                // T45: decide before the chat model is released, so a denial
+                // keeps the working model instead of leaving the user with
+                // neither chat nor an image. The bytes that will be freed are
+                // credited to the image role.
+                val (imgTotalRam, imgAvailRam, imgLowMemory) = ramInfo()
+                val memory = RamBudgetEstimator.admit(
+                    role = RamBudgetEstimator.Role.IMAGE,
+                    extraBytes = stagedBytes,
+                    totalRamBytes = imgTotalRam,
+                    availRamBytes = imgAvailRam,
+                    lowMemory = imgLowMemory,
+                    residentBytes = residentBytes(),
+                    currentlyLoadedBytes = freedChatBytes,
+                )
+                if (!memory.allowed) {
+                    Diagnostics.record(operation, "MEMORY_DENIED", memory.reason.orEmpty())
+                    ui { studioError = "Image generation needs more memory: ${memory.reason}" }
+                    return@launch
+                }
                 withContext(inference) {
                     engineMutex.withLock {
                         val owner = claimEngine(EngineOwner.MODEL_LOAD)
@@ -918,8 +986,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         "steps=${studioState.steps} backend=${studioState.backend.ifBlank { "auto" }}",
                 )
                 // An open use pins the lease: a release attempt while the JNI
-                // call is still running is refused by the coordinator.
-                EngineCoordinator.shared.beginUse(lease)
+                // call is still running is refused by the coordinator. A refused
+                // use means this render no longer owns the device memory, so it
+                // must not touch the native handle at all.
+                if (!EngineCoordinator.shared.beginUse(lease)) {
+                    InFlightMarker.clear(markerDir, InFlightMarker.IMAGE_RENDER)
+                    Diagnostics.record(operation, "COORDINATOR_DENIED", "engine=IMAGE stage=beginUse run=$run")
+                    if (imageRun == run) ui {
+                        studioError = "Another engine is still using the device memory. " +
+                            "Wait for it to finish, then generate again."
+                    }
+                    return@launch
+                }
                 val bitmap = try {
                     render()
                 } finally {
@@ -957,7 +1035,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     if (imageRun == run) ui { studioError = reason }
                 }
             } finally {
-                imageLease?.let { lease -> EngineCoordinator.shared.release(lease) }
+                imageLease?.let { lease ->
+                    // A refused release means native work is still open: track the
+                    // lease so a later retry hands it back instead of leaking it.
+                    if (!EngineCoordinator.shared.release(lease)) {
+                        val ticket = ++ownerSequence
+                        deferredLeases[ticket] = lease
+                        Diagnostics.record("engine", "RELEASE_DEFERRED", "ticket=$ticket engine=${lease.engine} owner=image")
+                    }
+                }
+                // The image lease may have just freed the device: a hand-back
+                // deferred by any engine can now complete, not only on a claim.
+                retryDeferredReleases()
                 cancelWatchdog?.cancel()
                 cancelWatchdog = null
                 if (imageCancelRequestedAt > 0L) {
@@ -1181,6 +1270,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val engineLeases = java.util.concurrent.ConcurrentHashMap<Long, EngineCoordinator.Lease>()
 
     /**
+     * Claims whose release a still-open native use refused. They stay recorded so
+     * the next claim retries the hand-back: without that retry one late native
+     * call leaves the LLM lease held for the rest of the process, and every later
+     * turn is refused for a lease nobody is using.
+     */
+    private val deferredLeases = java.util.concurrent.ConcurrentHashMap<Long, EngineCoordinator.Lease>()
+
+    /**
      * Non-fatal notice about prompt trimming or deferred compaction (CTX-01/
      * CTX-03). Rendered as a dismissible pill, never as an error banner.
      */
@@ -1304,11 +1401,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * write this flow; a Main collector mirrors it into [rawStream], so no
      * screen observes a cross-thread snapshot write.
      */
-    private val streamFlow = MutableStateFlow("")
+    private data class StreamSnapshot(
+        val raw: String = "",
+        val reasoning: String = "",
+        val answer: String = "",
+        val hasSplit: Boolean = false,
+    )
+
+    private val streamFlow = MutableStateFlow(StreamSnapshot())
     private val coalescer = TokenCoalescer()
 
-    private fun publishStream(text: String) {
-        streamFlow.value = text
+    private fun publishStream(
+        text: String,
+        reasoning: String = "",
+        answer: String = "",
+        hasSplit: Boolean = false,
+    ) {
+        streamFlow.value = StreamSnapshot(text, reasoning, answer, hasSplit)
     }
 
     // Compose snapshot state is Main-confined. Native callbacks and IO workers
@@ -1388,7 +1497,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // `Dispatchers.Main` (not immediate) runs after construction, so the
         // collector cannot touch `rawStream` before its property initializer.
         viewModelScope.launch(Dispatchers.Main) {
-            streamFlow.collect { rawStream = it }
+            streamFlow.collect { snap ->
+                rawStream = snap.raw
+                streamReasoning = snap.reasoning
+                streamAnswer = snap.answer
+                streamHasSplit = snap.hasSplit
+            }
         }
         // Dictation state mirrors the recogniser so the mic can never look armed
         // after it stopped, and a failure is always shown (FEAT-01).
@@ -1435,6 +1549,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var streamActive by mutableStateOf(false)
         private set
     var rawStream by mutableStateOf("")
+        private set
+    var streamReasoning by mutableStateOf("")
+        private set
+    var streamAnswer by mutableStateOf("")
+        private set
+    var streamHasSplit by mutableStateOf(false)
         private set
     var lastTps by mutableDoubleStateOf(0.0)
         private set
@@ -1649,6 +1769,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Prepends one older SQLite page and returns the number of messages added. */
     fun loadEarlierMessages(): Int {
+        if (busy) return 0
         val session = currentSession ?: return 0
         if (!session.hasOlderMessages) return 0
         val older = store.loadEarlier(session)
@@ -1727,7 +1848,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val critical = level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE
         if (!critical) return
+        refreshedFacts()
         viewModelScope.launch {
+            cancelPrewarm()
             // CHAT-05: the imported speech bundles are the biggest allocation the
             // app can give back without losing user data, and no chat state
             // depends on them. Free them — and wait for the native close — first,
@@ -1796,8 +1919,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // snapshot state belongs to Main, so replace the visible list on
                 // the Main queue rather than applying a background snapshot.
                 ui {
-                    currentMessages.clear()
-                    currentMessages.addAll(retained)
+                    if (currentSession?.id == s.id && currentMessages.toList() == before) {
+                        currentMessages.clear()
+                        currentMessages.addAll(retained)
+                    }
                 }
             }
             store.touch(s)
@@ -2182,9 +2307,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             require(name.endsWith(".gguf", ignoreCase = true)) {
                 "Only .gguf model files can be loaded."
             }
-            require(!ModelFiles.isVisionProjector(file)) {
-                "This GGUF is a CLIP vision projector (mmproj), not a language model. " +
-                    "Attach it to its model from Model Hub → model actions → Import vision projector."
+            // T44: validate the replacement *before* releaseModel() below, so a
+            // broken or wrong file cannot cost the user the model that works.
+            val validationSize = fd?.statSize?.takeIf { it > 0L } ?: file.length()
+            val validation = ModelValidation.validate(
+                file = file,
+                fileSize = validationSize,
+                fd = fd,
+                role = ModelValidation.ROLE_TEXT,
+            )
+            require(validation.ok) {
+                validation.message ?: "This GGUF cannot be loaded as a text model."
             }
 
             // symmetric auto-unload: a running or stalled Image Studio job is
@@ -2211,9 +2344,43 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 activeModelPath = null
             }
 
-            val gpuLayers = requestedGpuLayers()
+            val requestedGpu = requestedGpuLayers()
             val requestedContext = settings.contextSize
             val (totalRam, availRam, lowMemory) = ramInfo()
+            // Refresh dynamic facts at load boundary so free RAM, thermal pressure
+            // and probed GPU capabilities feed both safety presets and the planner.
+            val presetFacts = refreshedFacts()
+            val presetFit = RamBudgetEstimator.deviceFit(file.length(), totalRam.coerceAtLeast(1L)).tier
+            val livePreset = PresetRecommender.recommend(presetFacts, presetFit)
+            val presetModel = PresetRecommender.modelKey(file.name, file.length())
+            val presetConfigTag = buildPresetConfigTag(requestedGpu)
+            val presetBackendTag = buildPresetBackendTag(presetFacts, requestedGpu)
+            val presetEngineVersion = buildPresetEngineVersion()
+            val presetHardware = PresetRecommender.profileHardwareKey(
+                facts = presetFacts,
+                backendTag = presetBackendTag,
+                configTag = presetConfigTag,
+                engineVersion = presetEngineVersion,
+            )
+            activePresetModel = presetModel
+            val presetStore = PresetProfileStore(getApplication<Application>())
+            val storedPreset = presetStore.load(presetHardware, presetModel)?.preset
+            // T48: a measured benchmark for this exact hardware/model/backend
+            // outranks the heuristic. Live RAM/thermal safety still has the last
+            // word, so a measurement from a cool run can never over-cap a
+            // throttling device.
+            val measuredProfiles = MeasuredProfileStore(getApplication<Application>())
+            val measured = measuredProfiles.load(presetHardware, presetModel)
+            val measuredPreset = PresetAutotuner.select(measured, presetHardware, presetModel, livePreset)
+            val preset = PresetRecommender.clampToSafety(measuredPreset ?: storedPreset, livePreset)
+            if (storedPreset == null && measuredPreset == null && livePreset != null) {
+                presetStore.save(PresetProfile(PresetProfileCodec.VERSION, presetHardware, presetModel, livePreset))
+            }
+            if (measured != null) {
+                Diagnostics.record("preset", "MEASURED_PROFILE", measured.best.describe())
+            }
+            activePreset = preset
+            val gpuLayers = PresetRecommender.applyGpuGate(requestedGpu, preset)
             // A default 4K window on a 5 GB phone can reserve more KV cache than
             // the device has headroom for. Explicit user choices still go through
             // the RAM dialog unchanged; only the untouched default is capped.
@@ -2231,6 +2398,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } else null
             var loadedCapacity = 0
             val vulkanLoad = gpuLayers > 0
+            val loadThreads = preset?.let { minOf(settings.threads, it.threadCap) } ?: settings.threads
+            val loadBatch = preset?.let { minOf(settings.batch, it.batchCap) } ?: settings.batch
             quietSpeechForEngineWork()
             if (vulkanLoad) VulkanCrashGuard.arm(getApplication<Application>().filesDir, "load:$name")
             val info = try {
@@ -2239,9 +2408,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         engine.loadModel(
                             path = file.absolutePath,
                             contextSize = loadContext,
-                            threads = settings.threads,
+                            threads = loadThreads,
                             nGpuLayers = gpuLayers,
-                            batch = settings.batch, flash = settings.flash,
+                            batch = loadBatch, flash = settings.flash,
                             onProgress = { progress ->
                                 check(!cancelLoad) { "Load cancelled" }
                                 ui { loadProgress = 0.35f + (progress.coerceIn(0f, 1f) * 0.65f) }
@@ -2256,6 +2425,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (vulkanLoad) VulkanCrashGuard.clear(getApplication<Application>().filesDir)
             }
             cacheSession = null
+            engine.lastPlan?.let { appliedPlan ->
+                Diagnostics.record(
+                    "model",
+                    "PLAN_APPLIED",
+                    appliedPlan.describe(engine.lastRequestedConfig, engine.lastEffectiveConfig),
+                )
+            }
             Diagnostics.record("model", "BACKEND_EFFECTIVE", engine.backendDetail())
             attachProjector(source)
             if (gpuLayers > 0 && info.gpuLayers == 0) {
@@ -2344,6 +2520,32 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             ui { chatError = "The vision projector for this model is missing. Import it again in Model Hub." }
             return
         }
+        // T44/T45: a projector is a GGUF with its own role, and it maps beside
+        // the text model, so both the structure and the headroom are checked
+        // before the native context is created.
+        val verdict = ModelValidation.validate(
+            file = projector,
+            fileSize = projector.length(),
+            role = ModelValidation.ROLE_PROJECTOR,
+        )
+        if (!verdict.ok) {
+            settings.setProjectorFor(modelKey, null)
+            ui { chatError = verdict.message ?: "That file is not a vision projector." }
+            return
+        }
+        val (totalRam, availRam, lowMemory) = ramInfo()
+        val admission = RamBudgetEstimator.admit(
+            role = RamBudgetEstimator.Role.VISION,
+            extraBytes = projector.length(),
+            totalRamBytes = totalRam,
+            availRamBytes = availRam,
+            lowMemory = lowMemory,
+            residentBytes = residentBytes(),
+        )
+        if (!admission.allowed) {
+            ui { chatError = "Vision unavailable: ${admission.reason}" }
+            return
+        }
         try {
             kotlinx.coroutines.withContext(inference) {
                 engineMutex.withLock { engine.loadProjector(projector.absolutePath) }
@@ -2370,12 +2572,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (activeModelPath != modelKey) return
         viewModelScope.launch(inference) {
             engineMutex.withLock {
-                runCatching { engine.unloadProjector() }.onFailure { failure ->
-                    ui {
-                        chatError = "Vision could not be released: " +
-                            (failure.message ?: "the projector is still loaded.")
+                runCatching { engine.unloadProjector() }
+                    .onSuccess {
+                        cacheSession = null
+                        cacheContextSignature = null
+                        invalidateDraft()
                     }
-                }
+                    .onFailure { failure ->
+                        ui {
+                            chatError = "Vision could not be released: " +
+                                (failure.message ?: "the projector is still loaded.")
+                        }
+                    }
             }
         }
     }
@@ -2391,11 +2599,42 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun registerProjector(modelKey: String, projectorPath: String) {
         settings.setProjectorFor(modelKey, projectorPath)
-        if (activeModelPath != modelKey) return
         viewModelScope.launch(inference) {
+            val projector = File(projectorPath)
+            // T44: the remembered projector must be a real mmproj, not a text
+            // model that happens to have a .gguf name.
+            val verdict = ModelValidation.validate(
+                file = projector,
+                fileSize = projector.length(),
+                role = ModelValidation.ROLE_PROJECTOR,
+            )
+            if (!verdict.ok) {
+                settings.setProjectorFor(modelKey, null)
+                ui { chatError = verdict.message ?: "That file is not a vision projector." }
+                return@launch
+            }
+            if (activeModelPath != modelKey) return@launch
+            val (totalRam, availRam, lowMemory) = ramInfo()
+            val admission = RamBudgetEstimator.admit(
+                role = RamBudgetEstimator.Role.VISION,
+                extraBytes = projector.length(),
+                totalRamBytes = totalRam,
+                availRamBytes = availRam,
+                lowMemory = lowMemory,
+                residentBytes = residentBytes(),
+            )
+            if (!admission.allowed) {
+                ui { chatError = "Vision unavailable: ${admission.reason}" }
+                return@launch
+            }
             engineMutex.withLock {
                 runCatching { engine.loadProjector(projectorPath) }
-                    .onSuccess { ui { chatError = null } }
+                    .onSuccess {
+                        cacheSession = null
+                        cacheContextSignature = null
+                        invalidateDraft()
+                        ui { chatError = null }
+                    }
                     .onFailure { failure ->
                         ui { chatError = "Vision unavailable: ${failure.message ?: "the projector could not be loaded."}" }
                     }
@@ -2414,20 +2653,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         cancelPrewarm()
         loadProgress = 0f
         viewModelScope.launch {
-            // llama_free()/llama_model_free() walks multi-GB weights and can
-            // block for hundreds of milliseconds; keep that off Main.
-            engineMutex.withLock {
-                withContext(Dispatchers.IO) { releaseModel() }
+            try {
+                withContext(inference) { engineMutex.withLock { releaseModel() } }
                 draftName = null
+                cacheSession = null
+                cacheSystem = null
+                cacheContextSignature = null
+                cachePromptHash = null
+                modelInfo = null
+                modelName = null
+                activeModelPath = null
+                lastDirectUri = null
+                copyFallbackAvailable = false
+                unloadBannerReason = reason
+                loadStatus = reason ?: "Model unloaded — RAM freed."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                chatError = "Could not unload the model: ${EngineInitState.readable(failure)}"
+            } finally {
+                loadProgress = -1f
             }
-            loadProgress = -1f
-            modelInfo = null
-            modelName = null
-            activeModelPath = null
-            lastDirectUri = null
-            copyFallbackAvailable = false
-            unloadBannerReason = reason
-            loadStatus = reason ?: "Model unloaded — RAM freed."
         }
     }
 
@@ -2488,6 +2734,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * every call site treats null as "do not start" and reports it.
      */
     private fun claimEngine(owner: EngineOwner): Long? {
+        // A previous turn whose hand-back was refused gets another chance now that
+        // the native call that blocked it has had time to return.
+        retryDeferredReleases()
         val ticket = ++ownerSequence
         return when (val claim = EngineCoordinator.shared.acquire(EngineCoordinator.Engine.LLM, "chat:$ticket")) {
             is EngineCoordinator.Result.Granted -> {
@@ -2520,14 +2769,37 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (lease != null) {
             if (EngineCoordinator.shared.release(lease)) {
                 engineLeases.remove(ticket)
+                deferredLeases.remove(ticket)
+                // A freed engine can complete hand-backs deferred by other owners.
+                retryDeferredReleases()
             } else {
                 Diagnostics.record("engine", "RELEASE_DEFERRED", "ticket=$ticket engine=${lease.engine}")
+                deferredLeases[ticket] = lease
                 return
             }
         }
         if (activeOwnerTicket == ticket) {
             activeOwnerTicket = 0L
             activeOwner = EngineOwner.NONE
+        }
+    }
+
+    /**
+     * Retries every deferred hand-back. A claim whose native use is still open is
+     * deferred again rather than forced: the coordinator refuses a release while
+     * a use counter is open precisely so memory is never freed under inference.
+     */
+    private fun retryDeferredReleases() {
+        if (deferredLeases.isEmpty()) return
+        for ((ticket, lease) in deferredLeases) {
+            if (!EngineCoordinator.shared.release(lease)) continue
+            deferredLeases.remove(ticket)
+            engineLeases.remove(ticket)
+            if (activeOwnerTicket == ticket) {
+                activeOwnerTicket = 0L
+                activeOwner = EngineOwner.NONE
+            }
+            Diagnostics.record("engine", "RELEASE_RETRIED", "ticket=$ticket engine=${lease.engine}")
         }
     }
 
@@ -2727,28 +2999,37 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                     it.promptHash == assembleForTurn(text, prior).promptHash &&
                                     replaceFrom == null && prior.size == priorHint.size
                             }
+                            val offlineLiveRequest = com.littlebit.chat.BuildConfig.OFFLINE &&
+                                mediaName == null && LocalToolTurn.requiresLiveData(text)
+                            val textRound = mediaName == null && query.isEmpty()
+                            val toolExpression = if (textRound && settings.toolUse && settings.calculator) {
+                                LocalToolTurn.calculatorExpression(text)
+                            } else null
                             val results = fetchSearch(query)
-                            // The multimodal marker and prompt still use the model's normal template.
                             val promptText = if (mediaName != null) "$VISION_IMAGE_MARKER\n$text" else text
                             var includedResults = emptyList<SearchResult>()
-                            val prompt = if (calc) "" else draft?.formatted ?: formatPrompt(
+                            val prompt = if (calc || offlineLiveRequest) "" else draft?.formatted ?: formatPrompt(
                                 promptText, prior, searchResults = results,
                                 onSourcesUsed = { includedResults = it },
+                                offerTools = toolExpression != null,
                             )
                             Diagnostics.record("chat", "TEMPLATE_COMPLETED", "tx=${tx.id} chars=${prompt.length}")
-                            if (!calc) {
+                            if (!calc && !offlineLiveRequest) {
                                 Diagnostics.record("chat", "TOKEN_COUNT", "tx=${tx.id} promptTokens=${engine.promptSize(prompt)}")
                                 if (draft == null && query.isBlank() && mediaName == null) tryWarmKvCache(prior)
                             }
                             if (!sendCoordinator.advance(tx.id, SendStage.GENERATING)) return@withLock
-                            if (calc) {
-                                val answer = com.littlebit.chat.plugins.PluginRegistry.calculator.execute(text)
-                                ui {
-                                    currentMessages.add(ChatMessage("assistant", answer))
-                                    used = 0
+                            if (calc || offlineLiveRequest) {
+                                val answer = if (offlineLiveRequest) LocalToolTurn.OFFLINE_ANSWER else
+                                    explicitCalculation(text)
+                                uiNow {
+                                    if (!stopRequested && sendCoordinator.isActive(tx.id) && currentSession?.id == session.id) {
+                                        currentMessages.add(ChatMessage("assistant", answer))
+                                        if (calc) used = 0
+                                    }
                                 }
                                 syncActiveToStore()
-                                sendCoordinator.conclude(tx.id, SendStage.COMPLETED)
+                                sendCoordinator.conclude(tx.id, if (stopRequested) SendStage.CANCELLED else SendStage.COMPLETED)
                             } else {
                                 result = generateReply(
                                     prompt = prompt,
@@ -2759,6 +3040,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                     sourceTitles = includedResults.associate { it.url to it.title },
                                     searched = query,
                                     visionImage = mediaName,
+                                    toolRound = if (textRound) LocalToolRound(toolExpression) { instruction ->
+                                        formatPrompt(text, prior, offerTools = false, privateInstruction = instruction)
+                                    } else null,
                                 )
                             }
                         } finally {
@@ -2813,6 +3097,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (t: CancellationException) {
                 sendCoordinator.conclude(tx.id, SendStage.CANCELLED)
+                if (sendCoordinator.transaction(tx.id) != null && currentSession?.id == session.id) {
+                    syncActiveToStore()
+                }
                 Diagnostics.record("chat", "SEND_CANCELLED", "tx=${tx.id}")
                 // REG-07-02: a new turn may already own the composer after a
                 // control-path Stop consumed this transaction. Its banner and
@@ -2962,22 +3249,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 "STOP_WAITING",
                 "tx=${active.id} stage=$stage owner=$activeOwner",
             )
-            val cancelled = sendCoordinator.cancelWaiting(active.id)
-            activeSendJob?.cancel()
-            activeSendJob = null
-            activeTurnId = 0L
-            pendingSendMessageId = null
-            isStopping = false
-            if (cancelled) {
+            if (sendCoordinator.cancelWaiting(active.id)) {
+                activeSendJob?.cancel()
+                activeSendJob = null
+                activeTurnId = 0L
+                pendingSendMessageId = null
+                isStopping = false
                 Diagnostics.record("chat", "CANCELLED", "tx=${active.id} stage=$stage control=1")
                 failSend(
                     "Cancelled",
                     "Send cancelled while it waited for the engine. The message is kept — tap Retry.",
                     ::retryLastSend,
                 )
+                endTurn()
+                return
             }
-            endTurn()
-            return
+            // Generation won the transition. Its own coroutine still owns finalization.
+
         }
 
         stopRequested = true
@@ -3130,14 +3418,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         try {
                             if (stopRequested) return@withLock
                             val query = user.searchQuery.takeIf { com.littlebit.chat.BuildConfig.WEB_SEARCH }.orEmpty()
+                            val image = visionFor(user, prior)
+                            val textRound = image == null && query.isBlank()
+                            val expression = if (textRound && settings.toolUse && settings.calculator) {
+                                LocalToolTurn.calculatorExpression(user.content)
+                            } else null
+                            val fixedReply = when {
+                                image == null && settings.calculator && user.content.startsWith("/calc ") ->
+                                    explicitCalculation(user.content)
+                                image == null && com.littlebit.chat.BuildConfig.OFFLINE &&
+                                    LocalToolTurn.requiresLiveData(user.content) -> LocalToolTurn.OFFLINE_ANSWER
+                                else -> null
+                            }
                             val results = fetchSearch(query)
                             var includedResults = emptyList<SearchResult>()
-                            val prompt = formatPrompt(
+                            val prompt = if (fixedReply != null) "" else formatPrompt(
                                 user.content, prior, user.fast, searchResults = results,
                                 onSourcesUsed = { includedResults = it },
+                                offerTools = expression != null,
                             )
-                            if (query.isBlank()) tryWarmKvCache(prior)
-                            generateReply(
+                            if (fixedReply == null && query.isBlank() && image == null) tryWarmKvCache(prior)
+                            val result = generateReply(
                                 prompt = prompt,
                                 draft = null,
                                 targetSessionId = targetSessionId,
@@ -3146,8 +3447,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 sources = includedResults.map { it.url },
                                 sourceTitles = includedResults.associate { it.url to it.title },
                                 searched = query,
-                                visionImage = visionFor(user, prior),
+                                visionImage = image,
+                                toolRound = if (textRound) LocalToolRound(expression) { instruction ->
+                                    formatPrompt(user.content, prior, user.fast, privateInstruction = instruction)
+                                } else null,
+                                fixedAnswer = fixedReply,
                             )
+                            if (result.output.isBlank() && !result.isStopped) {
+                                failSend("Empty reply", "The message is kept. Try generating a reply again.", ::retryLastSend)
+                            }
                         } finally {
                             releaseEngine(owner)
                         }
@@ -3167,7 +3475,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun nextVariant(index: Int) = shiftVariant(index, 1)
 
     private fun shiftVariant(index: Int, delta: Int) {
-        if (index !in currentMessages.indices) return
+        if (busy || index !in currentMessages.indices) return
         val shifted = currentMessages[index].withVariantShift(delta)
         if (shifted === currentMessages[index]) return
         currentMessages[index] = shifted
@@ -3176,7 +3484,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Shows one stored swipe of the reply at [index]. */
     fun selectVariant(index: Int, variant: Int) {
-        if (index !in currentMessages.indices) return
+        if (busy || index !in currentMessages.indices) return
         val selected = currentMessages[index].withVariantAt(variant)
         if (selected === currentMessages[index]) return
         currentMessages[index] = selected
@@ -3228,8 +3536,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val stored = store.allMessages(session.id)
-        val turns = ChatSummary.selectTurnsToSummarize(stored)
-            .map { it.copy(content = it.visibleContent) }
+        val foldSelection = ChatSummary.selectIncrementalFold(stored, session.summarizedUntilOrdinal)
+        val turns = foldSelection.turns.map { it.copy(content = it.visibleContent) }
         if (turns.isEmpty()) {
             if (force) chatError = "Nothing older to fold yet — the newest turns always stay verbatim."
             return
@@ -3273,10 +3581,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     val result = engine.generate(prompt, params, { _, _ -> }) { piece ->
                         if (produced.length < ChatSummary.MAX_SUMMARY_CHARS) produced.append(piece)
                     }
+                    val nextUntil = if (selected.size >= turns.size) {
+                        foldSelection.nextFoldedCount
+                    } else {
+                        (session.summarizedUntilOrdinal.coerceAtLeast(0) + selected.size)
+                            .coerceAtMost(foldSelection.nextFoldedCount)
+                    }
+                    currentCoroutineContext().ensureActive()
                     if (result.status >= 0 && produced.isNotBlank()) {
                         // A fold cancelled after the native call returned is dropped:
                         // Cancel promises that the stored notes are unchanged.
-                        if (summarizing && store.setSummary(session, produced.toString(), selected.size)) {
+                        if (summarizing && store.setSummary(session, produced.toString(), nextUntil)) {
                             // The summary is now part of the system prompt.
                             cacheSession = null
                             invalidateDraft()
@@ -3652,16 +3967,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         tail: String = "",
         searchResults: List<SearchResult> = emptyList(),
         onSourcesUsed: (List<SearchResult>) -> Unit = {},
+        offerTools: Boolean = false,
+        privateInstruction: String = "",
     ): String {
         var includedResults = searchResults
-        val workingPrior = prior.toMutableList()
+        var workingPrior = prior.toMutableList()
         var effectiveUser = userText
         var trimmed = false
         var truncated = false
-        // CTX-01: a token budget, not a turn count. The reply headroom is
-        // min(256, capacity/4) — 128 tokens at the 512-token tight-RAM cap —
-        // so the model always has room to answer instead of failing with a raw
-        // "context full" status.
+        var includeRetrieval = true
+        var lastPlanned: com.littlebit.chat.data.prompt.ContextPlanner.PlannedContext? = null
         val budget = com.littlebit.chat.data.PromptBudget.promptBudget(capacity)
         while (true) {
             val assembled = assembleForTurn(
@@ -3669,6 +3984,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 prior = workingPrior,
                 fast = fast,
                 grounded = includedResults.isNotEmpty(),
+                includeRetrieval = includeRetrieval,
+                // A grounded search turn has its own result contract; keep the
+                // tool protocol off it.
+                offerTools = offerTools && includedResults.isEmpty(),
+                privateInstruction = privateInstruction,
+                useEngineTokenizer = !nativeCallActive,
+                onPlanned = { lastPlanned = it },
                 modelDefaultRenderer = { sys, turns ->
                     engine.formatChat(sys, turns.map { it.role to it.content }, thinking = !fast)
                 },
@@ -3680,28 +4002,52 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             check(size > 0) {
                 "Tokenizer returned no tokens for this turn. Reload the model, then retry."
             }
+            val planned = lastPlanned
+            if (planned != null && planned.droppedHistoryTurns > 0) {
+                trimmed = true
+            }
             if (size <= budget) {
+                val alloc = com.littlebit.chat.data.PromptBudget.allocation(
+                    capacity,
+                    promptTokens = size,
+                    noteTokens = 0,
+                    historyTokens = 0,
+                )
+                val replyReserve = alloc.output
+                val retrievalCount = planned?.retrievedTurns?.size ?: 0
                 ui {
                     contextNotice = when {
                         truncated ->
                             "This message was truncated to fit the $capacity-token context window."
+                        trimmed && retrievalCount > 0 ->
+                            "Kept recent turns + $retrievalCount lexical matches inside the $capacity-token window " +
+                                "($replyReserve tokens reserved)."
                         trimmed ->
-                            "Older turns were trimmed to fit the $capacity-token context window."
+                            "Older turns were trimmed to fit the $capacity-token context window " +
+                                "($replyReserve tokens reserved for the reply)."
                         else -> null
                     }
                 }
-                // Live KV cache validity tracks template/system/lore-note-summary prefix
-                // configuration, NOT per-turn conversation history (nativeGenerate reuses
-                // the longest common token prefix across turns without engine.reset()).
+                Diagnostics.record(
+                    "context",
+                    "CONTEXT_PLANNED",
+                    "cap=$capacity prompt=$size reserve=$replyReserve notes=${planned?.notes?.size ?: 0} " +
+                        "lore=${planned?.loreMatches?.size ?: 0} kept=${planned?.history?.size ?: 0} " +
+                        "retrieved=$retrievalCount mode=${planned?.retrievalMode?.name ?: "NONE"}",
+                )
+                val atDepthSignature = assembled.turns
+                    .filter { it.role == "system" }
+                    .joinToString("\n") { it.content }
                 val contextSignature = PromptAssembler.hash(
-                    systemPrompt = assembled.system,
+                    systemPrompt = "${assembled.system}\n--depth--\n$atDepthSignature\n--proj--\n${projectorIdentity()}",
                     lore = emptyList(),
                     authorNote = authorNote,
                     summary = currentSession?.summaryText.orEmpty(),
                     history = emptyList(),
-                    userText = "",
+                    userText = settings.thinkingBudget,
                     fast = fast,
                     template = settings.chatTemplate,
+                    customTemplate = settings.customTemplate,
                 )
                 if (
                     trimmed ||
@@ -3719,11 +4065,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 onSourcesUsed(includedResults)
                 return prompt
             }
-            if (workingPrior.isNotEmpty()) {
-                workingPrior.removeAt(0)
-                while (workingPrior.isNotEmpty() && workingPrior.first().role != "user") {
-                    workingPrior.removeAt(0)
+            if (includeRetrieval && (planned?.retrievedTurns?.isNotEmpty() == true)) {
+                includeRetrieval = false
+                continue
+            }
+            val candidateHistory = planned?.history ?: workingPrior
+            if (candidateHistory.isNotEmpty()) {
+                val dropped = candidateHistory.toMutableList()
+                dropped.removeAt(0)
+                while (dropped.isNotEmpty() && dropped.first().role != "user") {
+                    dropped.removeAt(0)
                 }
+                workingPrior = dropped
                 trimmed = true
                 continue
             }
@@ -3816,7 +4169,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             draftName = null
         }
         cacheSession = null
-        fun load(path: String) = engine.loadModel(path, capacity, settings.threads, 0, settings.batch, false) {
+        refreshedFacts()
+        val retryThreads = activePreset?.let { minOf(settings.threads, it.threadCap) } ?: settings.threads
+        val retryBatch = activePreset?.let { minOf(settings.batch, it.batchCap) } ?: settings.batch
+        fun load(path: String) = engine.loadModel(path, capacity, retryThreads, 0, retryBatch, false) {
             check(!stopRequested) { "CPU retry cancelled" }
         }
         if (!source.startsWith("content://")) {
@@ -3846,6 +4202,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         ui { modelInfo = loaded }
     }
 
+    private suspend fun explicitCalculation(text: String): String =
+        when (val decision = com.littlebit.chat.plugins.ToolCallBudget.decide("calculator", text, 0)) {
+            is com.littlebit.chat.plugins.ToolCallBudget.Decision.Reject -> decision.refusal.message
+            is com.littlebit.chat.plugins.ToolCallBudget.Decision.Run ->
+                com.littlebit.chat.plugins.PluginRegistry.calculator.execute(decision.call.input)
+        }
+
+    private data class LocalToolRound(
+        val expression: String?,
+        val formatFollowUp: (String) -> String,
+    )
+
     private suspend fun generateReply(
         prompt: String,
         draft: SpeculativeDraft?,
@@ -3861,7 +4229,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         transactionId: Long? = null,
         /** Stored attachment name for a multimodal turn; null keeps the text path. */
         visionImage: String? = null,
-    ) = kotlinx.coroutines.coroutineScope {
+        toolRound: LocalToolRound? = null,
+        fallbackAnswer: String = "",
+        fixedAnswer: String? = null,
+    ): GenerateResult = kotlinx.coroutines.coroutineScope {
+        fun ownsReply(): Boolean =
+            (transactionId == null || sendCoordinator.isActive(transactionId)) &&
+                currentSession?.id == targetSessionId
+        if (!ownsReply() || stopRequested) {
+            return@coroutineScope GenerateResult(GenerateResult.STATUS_STOPPED, 0, 0.0, "")
+        }
         val seedText = seed + (draft?.buffer?.toString() ?: "")
         coalescer.reset(seedText)
         uiNow {
@@ -3878,7 +4255,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             visionTurn = false
         }
         publishStream(seedText)
-        engine.setThreads(settings.threads)
+        val (decodeThreads, prefillThreads) = adaptedRuntimePool()
+        engine.setThreadPool(decodeThreads, prefillThreads)
         var prefillReported = false
         val progress: (Int, Int) -> Unit = { done, total ->
             if (stopRequested) engine.stop()
@@ -3891,168 +4269,239 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 promptProgress = "$done / $total tokens"
             }
         }
-        val output = StringBuilder(seedText)
-        // Callback-local reasoning clock: native callbacks must not read or write
-        // Compose state, and empty `<think>\n\n</think>` delimiters never emit a
-        // fake `0.1s` timer.
-        val reasoningTracker = com.littlebit.chat.engine.ReasoningTracker().apply {
-            if (output.isNotEmpty()) {
-                seed(output.toString(), android.os.SystemClock.elapsedRealtime())
-                if (thinkingStartedMs > 0L) ui { thinkingStartMs = thinkingStartedMs }
-                completedSeconds?.let { elapsed -> ui { lastThinkingSeconds = elapsed } }
-            }
-        }
-        val maxDelimLen = maxOf(
-            ThinkBlocks.SHORT_OPEN.length,
-            ThinkBlocks.SHORT_CLOSE.length,
-            "<thinking>".length,
-            "</thinking>".length,
-            "<|channel>".length,
-            "<channel|>".length,
-        )
-        var nextSave = android.os.SystemClock.elapsedRealtime() + 2000L
+        val promptOpensReasoning = !appendContinuation && seed.isEmpty() && ThinkBlocks.promptStartsInReasoning(prompt)
+        val output = StringBuilder()
+        val reasoningBuf = StringBuilder()
+        val answerBuf = StringBuilder()
+        var liveThinkingSeconds: Double? = null
+        val result: GenerateResult
+        val limit: Int
+        val nativeEnteredAt: Long
+        val nativeReturnedAt: Long
         var saveJob: Job? = null
-        val session = currentSession
-        val history = currentMessages.toList()
-        var pieces = 0
-        val accept: (String) -> Unit = { piece ->
-            if (stopRequested) engine.stop()
-            val scanStart = (output.length - maxDelimLen).coerceAtLeast(0)
-            output.append(piece)
-            val now = android.os.SystemClock.elapsedRealtime()
-            val prevStarted = reasoningTracker.thinkingStartedMs
-            val completed = reasoningTracker.onAccumulated(output, scanStart, now)
-            if (prevStarted == 0L && reasoningTracker.thinkingStartedMs > 0L) {
-                val started = reasoningTracker.thinkingStartedMs
-                ui { thinkingStartMs = started }
-            }
-            if (completed != null) {
-                ui { lastThinkingSeconds = completed }
-            }
-            // At most one Compose update per 32 ms window; the final text is
-            // flushed immediately after the native call returns.
-            coalescer.append(piece, now)?.let { snapshot ->
-                publishStream(snapshot)
-                ui { isPrefilling = false }
-            }
-            if (pieces == 0) {
-                Diagnostics.record("chat", "FIRST_TOKEN", "tx=$transactionId")
-                // REG-03: the accepted user bubble stops saying "Sending…" as
-                // soon as real assistant output is visible. The rest of the
-                // turn is finalization, not sending.
-                ui { pendingSendMessageId = null }
-            }
-            pieces++
-            if (pieces == 1 || pieces % 8 == 0) {
-                updateMetrics()
-            }
-            if (now >= nextSave && targetMessageId == null && session != null && saveJob?.isActive != true) {
-                val partial = output.toString()
-                saveJob = launch(Dispatchers.IO) { persistStreamingDraft(session, history, partial) }
-                nextSave = now + 2000L
-            }
-        }
-        val limit = outputBudget(assistantMaxTokens ?: settings.maxTokens, capacity, engine.promptSize(prompt))
-        val params = samplingParams(limit)
-        // A Stop that arrived during prompt formatting / the engine wait must
-        // not be lost when llama_jni resets its own flag at generation entry.
-        if (stopRequested) {
-            uiNow { isPrefilling = false }
-            return@coroutineScope GenerateResult(
-                status = GenerateResult.STATUS_STOPPED,
-                tokens = 0,
-                tokensPerSec = 0.0,
-                output = seedText,
-            )
-        }
-        // A Mali Vulkan driver can terminate the process instead of returning a
-        // decode error. The marker is fsynced before the first native prefill and
-        // removed only after the native call returns (success or clean error).
-        val guardArmed = (modelInfo?.gpuLayers ?: 0) > 0
-        if (guardArmed) VulkanCrashGuard.arm(getApplication<Application>().filesDir, "generate:${modelName ?: "model"}")
-        val nativeEnteredAt = android.os.SystemClock.elapsedRealtime()
-        nativeCallActive = true
-        Diagnostics.record(
-            "chat",
-            "NATIVE_GENERATE_ENTER",
-            "tx=$transactionId warm=$warm draft=${draft != null} limit=$limit " +
-                "backend=$activeBackendLabel owner=$activeOwner",
-        )
-        val result = try { when {
-            visionImage != null -> {
-                ui { visionTurn = true }
-                val prepared = AttachmentStore.file(getApplication<Application>(), visionImage)?.let { stored ->
-                    runCatching { VisionImagePreprocessor.prepare(stored) }
-                        .onFailure { Diagnostics.record("chat", "VISION_IMAGE_FAILED", it.message ?: "decode failed") }
-                        .getOrNull()
-                }
-                if (prepared == null) {
-                    GenerateResult(
-                        -1, 0, 0.0, output.toString(),
-                        "The attached image could not be decoded. Re-attach it and try again.",
-                    )
-                } else {
-                    Diagnostics.record(
-                        "chat", "VISION_TURN", "tx=$transactionId ${prepared.width}x${prepared.height}",
-                    )
-                    engine.generateVision(
-                        prompt, prepared.rgb, prepared.width, prepared.height, params, progress, accept,
-                    )
-                }
-            }
-            draft == null -> {
-                var first = if (warm) engine.continueGenerate(params, accept) else engine.generate(prompt, params, progress, accept)
-                if (first.status < 0 && warm) {
-                    // A stale/failed cache must never block the turn: reset and
-                    // prefill the whole prompt exactly like a cold start.
-                    engine.reset()
-                    output.setLength(0)
-                    output.append(seed)
-                    coalescer.reset(seed)
-                    publishStream(seed)
-                    ui {
-                        isPrefilling = true
-                        promptDecoded = false
+        var segmenter = StreamSegmenter.openResilient(initialInReasoning = promptOpensReasoning)
+        try {
+            var blockStartMs: Long? = null
+            var accumulatedThinkingMs = 0L
+            var activeThinkingStartUi = 0L
+
+            fun recordSegment(seg: StreamSegmenter.Segment?, now: Long) {
+                if (seg == null) return
+                if (seg.reasoning.isNotEmpty()) {
+                    reasoningBuf.append(seg.reasoning)
+                    if (blockStartMs == null && seg.reasoning.any { !it.isWhitespace() }) {
+                        blockStartMs = now
+                        if (activeThinkingStartUi == 0L) {
+                            activeThinkingStartUi = now
+                            ui { thinkingStartMs = now }
+                        }
                     }
-                    first = engine.generate(prompt, params, progress, accept)
                 }
-                val initialDecodeFailure = first.error?.startsWith("prefill_decode") == true ||
-                    (first.tokens <= 1 && first.error?.startsWith("token_decode") == true)
-                if (first.status < 0 && initialDecodeFailure && !stopRequested && (modelInfo?.gpuLayers ?: 0) > 0) {
-                    ui { chatError = "${first.error}. Retrying on CPU · KleidiAI." }
-                    output.setLength(0)
-                    output.append(seed)
-                    coalescer.reset(seed)
-                    publishStream(seed)
-                    ui { isPrefilling = true }
-                    retryOnCpu()
-                    engine.generate(prompt, params, progress, accept)
-                } else first
+                if (seg.reasoningClosed) {
+                    blockStartMs?.let { start ->
+                        accumulatedThinkingMs += (now - start).coerceAtLeast(100L)
+                        val totalSec = accumulatedThinkingMs / 1000.0
+                        liveThinkingSeconds = totalSec
+                        ui { lastThinkingSeconds = totalSec }
+                    }
+                    blockStartMs = null
+                }
+                if (seg.answer.isNotEmpty()) {
+                    answerBuf.append(seg.answer)
+                }
             }
-            draft.isComplete -> requireNotNull(draft.result)
-            else -> {
-                val remaining = (limit - draft.tokens).coerceAtLeast(1)
-                val continued = engine.continueGenerate(samplingParams(remaining), accept)
-                if (continued.status < 0) {
-                    output.setLength(0)
-                    output.append(seed)
-                    coalescer.reset(seed)
-                    publishStream(seed)
-                    engine.reset()
-                    engine.generate(prompt, params, progress, accept)
-                } else continued.copy(tokens = continued.tokens + draft.tokens,
-                    timing = draft.result?.timing?.followedBy(continued.timing) ?: continued.timing)
+
+            fun resetStreamPipeline(seedValue: String, closeCurrent: Boolean = true) {
+                if (closeCurrent) {
+                    segmenter.close()
+                    segmenter = StreamSegmenter.openResilient(initialInReasoning = promptOpensReasoning)
+                }
+                output.setLength(0)
+                output.append(seedValue)
+                reasoningBuf.setLength(0)
+                answerBuf.setLength(0)
+                blockStartMs = null
+                accumulatedThinkingMs = 0L
+                activeThinkingStartUi = 0L
+                liveThinkingSeconds = null
+                coalescer.reset(seedValue)
+                val nowReset = android.os.SystemClock.elapsedRealtime()
+                if (seedValue.isNotEmpty()) {
+                    recordSegment(segmenter.feed(seedValue, streaming = true), nowReset)
+                }
+                publishStream(
+                    text = seedValue,
+                    reasoning = LocalToolTurn.cleanReply(reasoningBuf.toString(), fallbackAnswer.isNotEmpty()),
+                    answer = LocalToolTurn.cleanReply(answerBuf.toString(), fallbackAnswer.isNotEmpty()),
+                    hasSplit = true,
+                )
             }
-        } } catch (t: CancellationException) {
-            throw t
-        } catch (t: Throwable) {
-            Diagnostics.record("chat", "NATIVE_FAILED", "tx=$transactionId ${Diagnostics.describeFailure(t)}")
-            GenerateResult(-1, pieces, 0.0, output.toString(), EngineInitState.readable(t))
+
+            resetStreamPipeline(seedText, closeCurrent = false)
+            var nextSave = android.os.SystemClock.elapsedRealtime() + 2000L
+            val session = currentSession
+            val history = currentMessages.toList()
+            var pieces = 0
+            val accept: (String) -> Unit = { piece ->
+                if (stopRequested) engine.stop()
+                output.append(piece)
+                val now = android.os.SystemClock.elapsedRealtime()
+                coalescer.appendAndDrainDelta(piece, now)?.let { delta ->
+                    val wasFallback = segmenter.recoveredToFallback
+                    val segment = segmenter.feed(delta, streaming = true)
+                    if (!wasFallback && segmenter.recoveredToFallback) {
+                        Diagnostics.record("chat", "STREAM_SEGMENTER_FALLBACK", "tx=$transactionId")
+                    }
+                    recordSegment(segment, now)
+                    publishStream(
+                        text = LocalToolTurn.cleanReply(output.toString(), fallbackAnswer.isNotEmpty()),
+                        reasoning = LocalToolTurn.cleanReply(reasoningBuf.toString(), fallbackAnswer.isNotEmpty()),
+                        answer = LocalToolTurn.cleanReply(answerBuf.toString(), fallbackAnswer.isNotEmpty()),
+                        hasSplit = true,
+                    )
+                    ui { isPrefilling = false }
+                }
+                if (pieces == 0) {
+                    Diagnostics.record("chat", "FIRST_TOKEN", "tx=$transactionId")
+                    // REG-03: the accepted user bubble stops saying "Sending…" as
+                    // soon as real assistant output is visible. The rest of the
+                    // turn is finalization, not sending.
+                    ui { pendingSendMessageId = null }
+                }
+                pieces++
+                if (pieces == 1 || pieces % 8 == 0) {
+                    updateMetrics()
+                }
+                if (now >= nextSave && targetMessageId == null && session != null &&
+                    saveJob?.isActive != true && ownsReply()
+                ) {
+                    val partial = LocalToolTurn.cleanReply(output.toString(), fallbackAnswer.isNotEmpty())
+                    if (ThinkBlocks.strip(partial).isNotBlank()) {
+                        saveJob = launch(Dispatchers.IO) { persistStreamingDraft(session, history, partial) }
+                    }
+                    nextSave = now + 2000L
+                }
+            }
+            limit = if (fixedAnswer == null) {
+                outputBudget(assistantMaxTokens ?: settings.maxTokens, capacity, engine.promptSize(prompt))
+            } else 1
+            val params = samplingParams(limit)
+            // A Stop that arrived during prompt formatting / the engine wait must
+            // not be lost when llama_jni resets its own flag at generation entry.
+            if (stopRequested) {
+                uiNow { isPrefilling = false }
+                return@coroutineScope GenerateResult(
+                    status = GenerateResult.STATUS_STOPPED,
+                    tokens = 0,
+                    tokensPerSec = 0.0,
+                    output = seedText,
+                )
+            }
+            // A Mali Vulkan driver can terminate the process instead of returning a
+            // decode error. The marker is fsynced before the first native prefill and
+            // removed only after the native call returns (success or clean error).
+            val guardArmed = (modelInfo?.gpuLayers ?: 0) > 0
+            if (guardArmed) VulkanCrashGuard.arm(getApplication<Application>().filesDir, "generate:${modelName ?: "model"}")
+            nativeEnteredAt = android.os.SystemClock.elapsedRealtime()
+            nativeCallActive = true
+            Diagnostics.record(
+                "chat",
+                "NATIVE_GENERATE_ENTER",
+                "tx=$transactionId warm=$warm draft=${draft != null} limit=$limit " +
+                    "backend=$activeBackendLabel owner=$activeOwner",
+            )
+            result = try {
+                when {
+                    fixedAnswer != null -> {
+                        accept(fixedAnswer)
+                        GenerateResult(0, 0, 0.0, fixedAnswer)
+                    }
+                    visionImage != null -> {
+                        ui { visionTurn = true }
+                        val prepared = AttachmentStore.file(getApplication<Application>(), visionImage)?.let { stored ->
+                            runCatching { VisionImagePreprocessor.prepare(stored) }
+                                .onFailure { Diagnostics.record("chat", "VISION_IMAGE_FAILED", it.message ?: "decode failed") }
+                                .getOrNull()
+                        }
+                        if (prepared == null) {
+                            GenerateResult(
+                                -1, 0, 0.0, output.toString(),
+                                "The attached image could not be decoded. Re-attach it and try again.",
+                            )
+                        } else {
+                            Diagnostics.record(
+                                "chat", "VISION_TURN", "tx=$transactionId ${prepared.width}x${prepared.height}",
+                            )
+                            // T47: decode and convert stages are recorded separately, so a
+                            // first-token stall on a vision turn has a cause in the log.
+                            Diagnostics.record(
+                                "chat", "VISION_BUDGET", com.littlebit.chat.engine.vision.MultimodalBudget
+                                    .describe(prepared.width, prepared.height, prepared.decodeMs, prepared.convertMs),
+                            )
+                            engine.generateVision(
+                                prompt, prepared.rgb, prepared.width, prepared.height, params, progress, accept,
+                            )
+                        }
+                    }
+                    draft == null -> {
+                        var first = if (warm) engine.continueGenerate(params, accept) else engine.generate(prompt, params, progress, accept)
+                        if (first.status < 0 && warm) {
+                            // A stale/failed cache must never block the turn: reset and
+                            // prefill the whole prompt exactly like a cold start.
+                            engine.reset()
+                            resetStreamPipeline(seed)
+                            ui {
+                                isPrefilling = true
+                                promptDecoded = false
+                            }
+                            first = engine.generate(prompt, params, progress, accept)
+                        }
+                        val initialDecodeFailure = first.error?.startsWith("prefill_decode") == true ||
+                            (first.tokens <= 1 && first.error?.startsWith("token_decode") == true)
+                        if (first.status < 0 && initialDecodeFailure && !stopRequested && (modelInfo?.gpuLayers ?: 0) > 0) {
+                            ui { chatError = "${first.error}. Retrying on CPU · KleidiAI." }
+                            resetStreamPipeline(seed)
+                            ui { isPrefilling = true }
+                            retryOnCpu()
+                            engine.generate(prompt, params, progress, accept)
+                        } else first
+                    }
+                    draft.isComplete -> requireNotNull(draft.result)
+                    else -> {
+                        val remaining = (limit - draft.tokens).coerceAtLeast(1)
+                        val continued = engine.continueGenerate(samplingParams(remaining), accept)
+                        if (continued.status < 0) {
+                            resetStreamPipeline(seed)
+                            engine.reset()
+                            engine.generate(prompt, params, progress, accept)
+                        } else continued.copy(tokens = continued.tokens + draft.tokens,
+                            timing = draft.result?.timing?.followedBy(continued.timing) ?: continued.timing)
+                    }
+                }
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                Diagnostics.record("chat", "NATIVE_FAILED", "tx=$transactionId ${Diagnostics.describeFailure(t)}")
+                GenerateResult(-1, pieces, 0.0, output.toString(), EngineInitState.readable(t))
+            } finally {
+                if (guardArmed) VulkanCrashGuard.clear(getApplication<Application>().filesDir)
+                nativeCallActive = false
+            }
+            nativeReturnedAt = android.os.SystemClock.elapsedRealtime()
+            val pendingDelta = coalescer.drainPendingDelta()
+            val tailSegment = if (pendingDelta.isNotEmpty()) {
+                segmenter.feed(pendingDelta, streaming = false)
+            } else {
+                segmenter.finish()
+            }
+            recordSegment(tailSegment, nativeReturnedAt)
+            blockStartMs?.let { start ->
+                accumulatedThinkingMs += (nativeReturnedAt - start).coerceAtLeast(100L)
+                liveThinkingSeconds = accumulatedThinkingMs / 1000.0
+            }
         } finally {
-            if (guardArmed) VulkanCrashGuard.clear(getApplication<Application>().filesDir)
-            nativeCallActive = false
+            segmenter.close()
         }
-        val nativeReturnedAt = android.os.SystemClock.elapsedRealtime()
         nativeReturnedAtMs = nativeReturnedAt
         // REG-01/02: this is the actual end of the blocking JNI call. The old
         // GENERATION_RETURNED was logged after commit, store sync and the KV
@@ -4063,6 +4512,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             "tx=$transactionId status=${result.status} tokens=${result.tokens} " +
                 "ms=${nativeReturnedAt - nativeEnteredAt} stop=$stopRequested",
         )
+        // T48: one comparable profile score per measured turn, so the benchmark
+        // history ranks runs instead of only listing raw numbers.
+        val profileScore = com.littlebit.chat.engine.BenchmarkScore
+            .of(result.tokensPerSec, result.tokens)
+        Diagnostics.record(
+            "bench",
+            "TURN_PROFILE",
+            "tx=$transactionId tps=" +
+                String.format(java.util.Locale.US, "%.2f", result.tokensPerSec) +
+                " tokens=${result.tokens} score=$profileScore" +
+                " class=${com.littlebit.chat.engine.BenchmarkScore.label(profileScore)}",
+        )
         if (stopRequested) {
             Diagnostics.record(
                 "chat",
@@ -4070,9 +4531,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 "tx=$transactionId status=${result.status}",
             )
         }
-        if (result.status >= 0) {
-            transactionId?.let { sendCoordinator.advance(it, SendStage.FINALIZING) }
-        }
+        transactionId?.let { sendCoordinator.advance(it, SendStage.FINALIZING) }
         saveJob?.join()
         Diagnostics.record(
             "chat",
@@ -4080,12 +4539,64 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             "tx=$transactionId ms=${android.os.SystemClock.elapsedRealtime() - nativeReturnedAt}",
         )
         if (engine.isLoaded) updateMetrics()
-        val finalText = output.toString()
-        val finalThinkingSeconds = reasoningTracker.finalizeAt(finalText, nativeReturnedAt)
+        val rawOutput = output.toString()
+        val hasSegmentedReasoning = reasoningBuf.any { !it.isWhitespace() }
+        val rawFinal = if (promptOpensReasoning && hasSegmentedReasoning &&
+            !ThinkBlocks.hasMeaningfulReasoning(rawOutput)
+        ) {
+            "${ThinkBlocks.SHORT_OPEN}$reasoningBuf${ThinkBlocks.SHORT_CLOSE}$answerBuf"
+        } else {
+            rawOutput
+        }
+        val cleaned = LocalToolTurn.cleanReply(rawFinal, fallbackAnswer.isNotEmpty())
+        val visibleAnswer = ThinkBlocks.strip(cleaned)
+        var fallback = fallbackAnswer
+        if (toolRound != null && result.status == 0 && visibleAnswer.isBlank() && !stopRequested && ownsReply()) {
+            val controlAnswer = ThinkBlocks.strip(rawFinal)
+            val followUp = LocalToolTurn.followUp(controlAnswer, toolRound.expression) { !stopRequested && ownsReply() }
+            if (followUp != null && !stopRequested && ownsReply()) {
+                fallback = followUp.fallback
+                // The hidden instruction changes the system signature. formatPrompt resets
+                // incompatible KV and builds from the original user turn and stored history.
+                val followUpPrompt = try {
+                    toolRound.formatFollowUp(followUp.instruction)
+                } catch (error: IllegalStateException) {
+                    Diagnostics.record("tools", "FOLLOW_UP_FORMAT_FAILED", "tx=$transactionId ${Diagnostics.describeFailure(error)}")
+                    null
+                }
+                if (followUpPrompt != null && !stopRequested && ownsReply()) {
+                    Diagnostics.record("tools", "FOLLOW_UP", "tx=$transactionId calculator=${fallback.isNotEmpty()}")
+                    transactionId?.let { sendCoordinator.advance(it, SendStage.GENERATING) }
+                    return@coroutineScope generateReply(
+                        prompt = followUpPrompt,
+                        draft = null,
+                        targetSessionId = targetSessionId,
+                        targetMessageId = targetMessageId,
+                        sources = sources,
+                        sourceTitles = sourceTitles,
+                        searched = searched,
+                        transactionId = transactionId,
+                        fallbackAnswer = fallback,
+                    )
+                }
+            }
+        }
+        val finalText = LocalToolTurn.visibleReply(cleaned, fallback, stopRequested || result.isStopped)
+        val finalThinkingSeconds = if (hasSegmentedReasoning) {
+            liveThinkingSeconds
+        } else {
+            null
+        }
         coalescer.reset(finalText)
-        publishStream(finalText)
+        publishStream(
+            text = finalText,
+            reasoning = if (hasSegmentedReasoning) LocalToolTurn.cleanReply(reasoningBuf.toString(), fallbackAnswer.isNotEmpty()) else "",
+            answer = LocalToolTurn.cleanReply(answerBuf.toString(), fallbackAnswer.isNotEmpty()),
+            hasSplit = true,
+        )
         val resident = residentBytes()
         uiNow {
+            if (!ownsReply()) return@uiNow
             lastTokens = result.tokens
             lastTps = result.tokensPerSec
             lastThinkingSeconds = finalThinkingSeconds
@@ -4095,13 +4606,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 null
             }
-            if (result.status < 0) chatError = "${result.error ?: "token_decode: generation failed"} " +
+            if (result.status < 0 && (fallback.isEmpty() || finalText != fallback)) chatError = "${result.error ?: "token_decode: generation failed"} " +
                 "[${modelInfo?.architecture ?: "unknown"} · $activeBackendLabel · ctx $capacity · ${settings.threads} threads]"
-            val timing = (if (appendContinuation && resolvedReplaced != null) {
+            val baseTiming = if (appendContinuation && resolvedReplaced != null) {
                 resolvedReplaced.timing?.followedBy(result.timing) ?: result.timing
             } else {
                 result.timing
-            })?.copy(residentBytes = resident)
+            }
+            val currentThinkingMs = (finalThinkingSeconds ?: 0.0) * 1000.0
+            val persistedThinkingMs = if (appendContinuation && resolvedReplaced?.timing != null) {
+                resolvedReplaced.timing.thinkingMs + currentThinkingMs
+            } else {
+                currentThinkingMs
+            }
+            val timing = baseTiming?.copy(residentBytes = resident, thinkingMs = persistedThinkingMs)
             val message = ChatMessage(
                 role = "assistant",
                 content = finalText,
@@ -4115,7 +4633,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 id = resolvedReplaced?.id ?: java.util.UUID.randomUUID().toString(),
             )
             val stillOwned = transactionId == null || sendCoordinator.isActive(transactionId)
-            if (message.content.isNotBlank() && stillOwned && currentSession?.id == targetSessionId) {
+            val extendsReply = !appendContinuation || message.content != resolvedReplaced?.visibleContent
+            if (message.content.isNotBlank() && extendsReply && stillOwned && sameSession) {
                 if (targetMessageId == null) {
                     currentMessages.add(message)
                     if (finalThinkingSeconds != null) {
@@ -4174,7 +4693,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         val committedAt = android.os.SystemClock.elapsedRealtime()
         Diagnostics.record("chat", "MESSAGE_COMMITTED", "tx=$transactionId ms=${committedAt - nativeReturnedAt}")
-        syncActiveToStore()
+        if (ownsReply()) syncActiveToStore()
         Diagnostics.record(
             "chat",
             "STORE_SYNCED",
@@ -4189,7 +4708,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             "tx=$transactionId status=${result.status} tokens=${result.tokens} stopped=${result.isStopped} " +
                 "ms=${android.os.SystemClock.elapsedRealtime() - nativeReturnedAt}",
         )
-        result
+        when {
+            stopRequested && finalText.isBlank() -> result.copy(status = GenerateResult.STATUS_STOPPED, output = "")
+            fallback.isNotEmpty() && finalText == fallback -> result.copy(status = 0, error = null, output = finalText)
+            else -> result.copy(output = finalText)
+        }
     }
 
     @Volatile private var activeBenchmark: LlmEngine? = null
@@ -4215,7 +4738,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     try {
                     fun load(n: Int) {
                         engine.unload(); modelInfo = null; draftName = null; cacheSession = null
-                        modelInfo = engine.loadModel(path,settings.contextSize,settings.threads,n,settings.batch,settings.flash)
+                        refreshedFacts()
+                        val benchThreads = activePreset?.let { minOf(settings.threads, it.threadCap) } ?: settings.threads
+                        val benchBatch = activePreset?.let { minOf(settings.batch, it.batchCap) } ?: settings.batch
+                        modelInfo = engine.loadModel(path, settings.contextSize, benchThreads, n, benchBatch, settings.flash)
                     }
                     fun score(n: Int): Double {
                         load(n)
@@ -4251,6 +4777,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         reloadLastModel()
     }
 
+    /** T48 identity inputs, shared by load and benchmark so they cannot drift. */
+    private fun buildPresetConfigTag(gpuLayers: Int): String =
+        "c${settings.contextSize}_g${gpuLayers}_t${settings.threads}_b${settings.batch}_f${if (settings.flash) 1 else 0}"
+
+    private fun buildPresetBackendTag(facts: DeviceFacts, gpuLayers: Int): String =
+        if (gpuLayers > 0 && facts.vulkan) "vk_${facts.gpuFamily.label}" else "cpu"
+
+    private fun buildPresetEngineVersion(): String =
+        "${com.littlebit.chat.BuildConfig.VERSION_CODE}_${com.littlebit.chat.BuildConfig.SOURCE_COMMIT}_${RustCore.ABI_VERSION}"
+
     /** Stops a running benchmark from the setup dialog or the notification. */
     fun cancelBenchmark() {
         stopRequested = true
@@ -4283,55 +4819,185 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val original = modelInfo?.gpuLayers ?: 0
+        val originalConfig = engine.lastRequestedConfig ?: return
+        val originalSource = activeModelPath
+        val restoreVision = engine.supportsVision()
         val requested = when (backend) {
             "CPU" -> 0
             "Vulkan" -> settings.vulkanGpuLayers.coerceAtLeast(1)
             else -> original
         }
-        val label = if (requested > 0) "GPU · Vulkan" else "CPU · KleidiAI"
         stopRequested = false
         foreground("Benchmarking…") { cancelBenchmark() }
         benchmarking = true
         var coroutineCancelled = false
+        // Set only once this run actually owns the engine. A memory or lease
+        // denial must not trigger the restore-reload below: nothing was touched.
+        var engineTouched = false
         viewModelScope.launch(inference) {
             try {
                 cancelPrewarm()
+                // T45: a benchmark reuses or reloads the same model, so it must
+                // not start while the device is already reclaiming memory.
+                val (benchTotalRam, benchAvailRam, benchLowMemory) = ramInfo()
+                val admission = RamBudgetEstimator.admit(
+                    role = RamBudgetEstimator.Role.BENCHMARK,
+                    extraBytes = 0L,
+                    totalRamBytes = benchTotalRam,
+                    availRamBytes = benchAvailRam,
+                    lowMemory = benchLowMemory,
+                )
+                if (!admission.allowed) {
+                    ui { chatError = "Benchmark skipped: ${admission.reason}" }
+                    return@launch
+                }
                 engineMutex.withLock {
                     val owner = claimEngine(EngineOwner.BENCHMARK)
                     if (owner == null) {
                         ui { chatError = ENGINE_BUSY }
                         return@withLock
                     }
+                    engineTouched = true
                     try {
+                        if (stopRequested) return@withLock
                     if (requested != original) {
                         engine.unload()
                         modelInfo = null; draftName = null; cacheSession = null
-                        modelInfo = engine.loadModel(path, settings.contextSize, settings.threads, requested,
-                            settings.batch, settings.flash)
+                        refreshedFacts()
+                        val benchThreads = activePreset?.let { minOf(settings.threads, it.threadCap) } ?: settings.threads
+                        val benchBatch = activePreset?.let { minOf(settings.batch, it.batchCap) } ?: settings.batch
+                        modelInfo = engine.loadModel(path, originalConfig.contextSize, benchThreads, requested,
+                            benchBatch, settings.flash)
                         capacity = engine.metrics()[3].toInt()
                     }
+                    val modelBytes = checkNotNull(modelInfo) { "Benchmark model metadata is unavailable" }.sizeBytes
                     val bench = engine.benchmarkContext()
                     activeBenchmark = bench
                     try {
-                        val threads = settings.threads
-                        bench.setThreads(threads)
-                        bench.reset()
-                        val prompt = engine.formatChat(SettingsStore.DEFAULT_SYSTEM_PROMPT,
-                            listOf("user" to ThinkBlocks.withNoThink(preset.promptText(), modelInfo?.architecture)))
-                        val result = bench.generate(
-                            prompt,
-                            SamplingParams(sampler = settings.samplerConfig.copy(seed = 42), maxTokens = preset.genTokens),
-                            prefill = { _, _ -> if (stopRequested) bench.stop() },
+                        val facts = refreshedFacts()
+                        val fit = RamBudgetEstimator.deviceFit(modelBytes, benchTotalRam).tier
+                        val livePreset = PresetRecommender.recommend(facts, fit)
+                        val loadedConfig = checkNotNull(bench.effectiveConfig()) { "Benchmark configuration is unavailable" }
+                        val modelKey = activePresetModel
+                        val tuning = backend == "Current" && preset == BenchmarkPreset.QUICK &&
+                            livePreset != null && modelKey != null &&
+                            (requestedGpuLayers() == 0) == (loadedConfig.gpuLayers == 0)
+                        val available = if (tuning) CandidatePreset.entries.filter { candidate ->
+                            candidate.ordinal <= requireNotNull(livePreset).ordinal &&
+                                (loadedConfig.gpuLayers == 0 || candidate.gpuAllowed) &&
+                                minOf(settings.batch, candidate.batchCap) ==
+                                    minOf(settings.batch, activePreset?.batchCap ?: settings.batch)
+                        } else emptyList()
+                        val candidates = available.ifEmpty { listOf(activePreset ?: CandidatePreset.BALANCED) }
+                        val params = SamplingParams(
+                            sampler = settings.samplerConfig.copy(seed = 42), maxTokens = preset.genTokens,
                         )
-                        check(result.status == 0) { result.error ?: "Benchmark interrupted" }
-                        val m = bench.metrics()
+                        val prompt = bench.formatChat(
+                            SettingsStore.DEFAULT_SYSTEM_PROMPT,
+                            listOf("user" to ThinkBlocks.withNoThink(preset.promptText(), modelInfo?.architecture)),
+                            thinking = false,
+                        )
+                        val measurements = ArrayList<PresetMeasurement>()
+                        val seenPools = HashSet<Pair<Int, Int>>()
+                        var comparedAll = true
+                        for (candidate in candidates) {
+                            if (stopRequested) break
+                            val pool = if (available.isEmpty()) adaptedRuntimePool() else {
+                                val plan = InferencePlanner.plan(
+                                    facts = facts,
+                                    requestedThreads = minOf(settings.threads, candidate.threadCap),
+                                    requestedBatch = minOf(settings.batch, candidate.batchCap),
+                                    requestedGpuLayers = loadedConfig.gpuLayers,
+                                    flashAttention = loadedConfig.flashAttention,
+                                    kvQ8 = false,
+                                    modelMib = modelBytes / (1024L * 1024L),
+                                )
+                                plan.threads to plan.prefillThreads
+                            }
+                            bench.setThreadPool(pool.first, pool.second)
+                            val effective = bench.effectiveConfig()
+                            if (effective == null) {
+                                comparedAll = false
+                                continue
+                            }
+                            if (!seenPools.add(effective.decodeThreads to effective.prefillThreads)) continue
+                            val effectiveTag = "ctx=${bench.metrics()[3].toInt()}:${effective}"
+                            val samples = ArrayList<PresetMeasurement>()
+
+                            fun sample(): PresetMeasurement? {
+                                if (stopRequested) return null
+                                bench.reset()
+                                val result = bench.generate(prompt, params, prefill = { _, _ ->
+                                    if (stopRequested) bench.stop()
+                                })
+                                if (stopRequested || result.status != 0 || result.tokens < 16) return null
+                                val m = bench.metrics()
+                                return PresetMeasurement(
+                                    preset = candidate,
+                                    tokensPerSec = result.tokensPerSec,
+                                    prefillPerSec = m[1],
+                                    ttftMs = m[0],
+                                    tokens = result.tokens,
+                                    threads = effective.decodeThreads,
+                                    gpuLayers = effective.gpuLayers,
+                                    measuredAtEpochMs = System.currentTimeMillis(),
+                                    effectiveConfiguration = effectiveTag,
+                                ).takeIf(PresetMeasurement::isUsable)
+                            }
+
+                            if (available.isNotEmpty()) {
+                                if (sample() == null) {
+                                    comparedAll = false
+                                    break
+                                } // Warm-up, excluded from selection.
+                                for (run in 0 until PresetAutotuner.BENCHMARK_SAMPLES) {
+                                    currentCoroutineContext().ensureActive()
+                                    val measured = sample() ?: break
+                                    samples += measured
+                                }
+                                PresetAutotuner.representative(samples)?.let(measurements::add)
+                            } else {
+                                sample()?.let(measurements::add)
+                            }
+                            val after = refreshedFacts()
+                            if (after.thermal > facts.thermal || ramInfo().third) {
+                                comparedAll = false
+                                break
+                            }
+                        }
+                        if (stopRequested) return@withLock
+                        val actual = PresetAutotuner.winner(measurements) ?: error("No complete benchmark samples")
+                        val after = refreshedFacts()
+                        val safe = after.thermal == facts.thermal && !ramInfo().third &&
+                            PresetRecommender.recommend(after, fit)?.let { it.ordinal >= actual.preset.ordinal } == true
+                        if (available.isNotEmpty() && comparedAll && safe && measurements.size == seenPools.size &&
+                            measurements.all { it.tokens == actual.tokens } && modelKey != null
+                        ) {
+                            val hardware = PresetRecommender.profileHardwareKey(
+                                facts = facts,
+                                backendTag = buildPresetBackendTag(facts, requestedGpuLayers()),
+                                configTag = buildPresetConfigTag(requestedGpuLayers()),
+                                engineVersion = buildPresetEngineVersion(),
+                            )
+                            val store = MeasuredProfileStore(getApplication<Application>())
+                            PresetAutotuner.record(store.load(hardware, modelKey), hardware, modelKey, actual)?.let(store::save)
+                            Diagnostics.record("preset", "MEASURED_SAVED", "candidates=${measurements.size} ${actual.describe()}")
+                        } else {
+                            Diagnostics.record("preset", "MEASURED_NOT_PERSISTED", "safe=$safe ${actual.describe()}")
+                        }
+                        val label = if (actual.gpuLayers > 0) "GPU · Vulkan" else "CPU · KleidiAI"
                         val row = "%s · %s · %d threads · %d GPU layers\n%.1f p/s · %.1f t/s · %.0f ms TTFT (%d tokens)".format(
-                            modelName, label, threads, requested, m[1], result.tokensPerSec, m[0], result.tokens)
+                            modelName, label, actual.threads, actual.gpuLayers, actual.prefillPerSec,
+                            actual.tokensPerSec, actual.ttftMs, actual.tokens,
+                        )
                         val old = org.json.JSONArray(settings.benchmarkHistory)
                         val rows = org.json.JSONArray().put(row)
                         for (i in 0 until minOf(4, old.length())) rows.put(old.getString(i))
                         settings.benchmarkHistory = rows.toString()
-                    } finally { activeBenchmark = null; bench.unload() }
+                    } finally {
+                        activeBenchmark = null
+                        bench.unload()
+                    }
                     } finally {
                         releaseEngine(owner)
                     }
@@ -4343,22 +5009,43 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // A message-less failure used to leave the button looking dead.
                 if (!stopRequested) chatError = e.message ?: "Benchmark failed: ${e.javaClass.simpleName}"
             } finally {
-                if (!coroutineCancelled && (requested != original || !engine.isLoaded)) {
-                    // Restore the backend the user was chatting on; a failed run must
-                    // never leave the app without a usable model.
-                    runCatching {
-                        if (engine.isLoaded) engine.unload()
-                        modelInfo = null; draftName = null; cacheSession = null
-                        modelInfo = engine.loadModel(path, settings.contextSize, settings.threads, original,
-                            settings.batch, settings.flash)
-                        capacity = engine.metrics()[3].toInt()
-                        used = 0
-                    }.onFailure { chatError = "Reload after benchmark failed: ${it.message}" }
+                try {
+                    if (!coroutineCancelled && engineTouched && (requested != original || !engine.isLoaded)) {
+                        restoreAfterBenchmark(path, originalConfig, originalSource.takeIf { restoreVision })
+                    }
+                } finally {
+                    finishForeground()
+                    benchmarking = false
+                    scheduleIdleUnload()
                 }
-                finishForeground()
-                benchmarking = false
-                scheduleIdleUnload()
             }
+        }
+    }
+
+    /** Restores the chat engine after an alternate-backend benchmark. */
+    private suspend fun restoreAfterBenchmark(
+        path: String,
+        config: RequestedEngineConfig,
+        projectorSource: String?,
+    ) {
+        try {
+            engineMutex.withLock {
+                if (engine.isLoaded) engine.unload()
+                modelInfo = null
+                draftName = null
+                cacheSession = null
+                refreshedFacts()
+                modelInfo = engine.loadModel(
+                    path, config.contextSize, config.threads, config.gpuLayers, config.batch, config.flashAttention,
+                )
+                capacity = engine.metrics()[3].toInt()
+                used = 0
+            }
+            if (projectorSource != null) attachProjector(projectorSource)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            chatError = "Reload after benchmark failed: ${failure.message}"
         }
     }
 
@@ -4370,10 +5057,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             text.startsWith("/calc ")
         ) return
         if (text.isEmpty() || !ThinkBlocks.isSentenceComplete(text)) return
+        if (com.littlebit.chat.BuildConfig.OFFLINE && LocalToolTurn.requiresLiveData(text)) return
         val debounce = viewModelScope.launch {
             delay(1800.milliseconds) // debounce: user paused typing
             if (input.trim() != text) return@launch
             if (!engine.isLoaded || isGenerating || speculative != null) return@launch
+            val facts = refreshedFacts()
+            val fit = modelInfo?.sizeBytes?.let { bytes ->
+                RamBudgetEstimator.deviceFit(bytes, facts.totalRamMib.coerceAtLeast(1L) * 1024L * 1024L).tier
+            } ?: RamBudgetEstimator.FitTier.SMOOTH
+            if (!InferencePlanner.allowSpeculativePrewarm(facts, fit != RamBudgetEstimator.FitTier.SMOOTH)) {
+                Diagnostics.record("prewarm", "PREWARM_SKIPPED", "thermal=${facts.thermal} fit=${fit.name}")
+                return@launch
+            }
+            // T45: speculative work reuses the loaded context, so it needs no
+            // new weights, but it must never run while Android is reclaiming.
+            val (totalRam, availRam, lowMemory) = ramInfo()
+            val admission = RamBudgetEstimator.admit(
+                role = RamBudgetEstimator.Role.PREWARM,
+                extraBytes = 0L,
+                totalRamBytes = totalRam,
+                availRamBytes = availRam,
+                lowMemory = lowMemory,
+                residentBytes = residentBytes(),
+            )
+            if (!admission.allowed) {
+                Diagnostics.record("prewarm", "PREWARM_SKIPPED", "memory=${admission.reason}")
+                return@launch
+            }
             startPrewarm(text)
         }
         prewarmJob = debounce
@@ -4400,7 +5111,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         engine.setThreads(2)
                     },
                     cleanup = {
-                        engine.setThreads(settings.threads)
+                        val (decodeThreads, prefillThreads) = adaptedRuntimePool()
+                        engine.setThreadPool(decodeThreads, prefillThreads)
                         releaseEngine(owner)
                     },
                 ) {
@@ -4505,10 +5217,36 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         finishForeground()
         runCatching { engine.stop() }
         draftName = null
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { engineMutex.withLock { releaseModel() } }
-        if (studioNativeLoaded) runCatching { com.littlebit.chat.studio.SdNative.unload() }
-        inference.close()
-        store.close()
+        val send = activeSendJob
+        val summary = summaryJob
+        val image = studioJob
+        val unloadImage = studioNativeLoaded
+        if (unloadImage) runCatching { com.littlebit.chat.studio.SdNative.cancel() }
+        // A native call cannot be cancelled by disposing its executor. Wait for
+        // its owner to unwind before closing the dispatcher or storage.
+        val cleanup = kotlinx.coroutines.CoroutineScope(Dispatchers.IO)
+        cleanup.launch {
+            try {
+                send?.join()
+                summary?.join()
+                runCatching { engineMutex.withLock { releaseModel() } }.onFailure {
+                    Diagnostics.record("engine", "FINAL_UNLOAD_FAILED", Diagnostics.describeFailure(it))
+                }
+            } finally {
+                inference.close()
+                store.close()
+            }
+        }
+        cleanup.launch {
+            try {
+                image?.join()
+                if (unloadImage) runCatching { com.littlebit.chat.studio.SdNative.unload() }.onFailure {
+                    Diagnostics.record("engine", "FINAL_IMAGE_UNLOAD_FAILED", Diagnostics.describeFailure(it))
+                }
+            } finally {
+                imageThread.close()
+            }
+        }
         super.onCleared()
     }
 
@@ -4719,6 +5457,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         invalidateDraft()
     }
 
+    private fun measureContextTokens(text: String, useEngineTokenizer: Boolean): Int {
+        if (text.isEmpty()) return 0
+        if (useEngineTokenizer && engine.isLoaded && !nativeCallActive) {
+            val count = runCatching { engine.countTokens(text, parseSpecial = false) }.getOrDefault(0)
+            if (count > 0) return count
+        }
+        return TokenEstimator.estimate(text)
+    }
+
+    private fun projectorIdentity(): String {
+        val modelKey = activeModelPath ?: return "none"
+        val configured = settings.projectorFor(modelKey) ?: return if (engine.supportsVision()) "vision" else "none"
+        val f = File(configured)
+        return if (f.isFile) "${f.name}:${f.length()}:${engine.supportsVision()}" else "missing"
+    }
+
     /** Scans the active lorebook using the same thought-stripped history normalization as generation. */
     fun previewLoreMatches(
         book: Lorebook,
@@ -4726,7 +5480,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         currentInput: String,
     ): List<LoreMatch> {
         val scanLines = prior.map(::historyLine) + listOfNotNull(currentInput.takeIf { it.isNotBlank() })
-        return LoreScanner.scan(book, scanLines)
+        val useTok = engine.isLoaded && !nativeCallActive && !isGenerating
+        val noteBudget = if (capacity > 0) {
+            com.littlebit.chat.data.PromptBudget.allocation(capacity, measureContextTokens(currentInput, useTok)).notes
+                .coerceAtLeast(LoreScanner.DEFAULT_TOKEN_BUDGET / 2)
+        } else {
+            LoreScanner.DEFAULT_TOKEN_BUDGET
+        }
+        return LoreScanner.scan(book, scanLines, tokenBudget = noteBudget) { measureContextTokens(it, useTok) }
     }
 
     /**
@@ -4739,6 +5500,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             prior = prior,
             fast = fastMode || settings.thinkingBudget == "Off",
             grounded = false,
+            useEngineTokenizer = engine.isLoaded && !nativeCallActive && !isGenerating,
             modelDefaultRenderer = { system, turns ->
                 if (!engine.isLoaded) {
                     ""
@@ -4759,23 +5521,64 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         prior: List<ChatMessage>,
         fast: Boolean = fastMode || settings.thinkingBudget == "Off",
         grounded: Boolean = false,
+        /** T46: advertise the tool protocol on this turn. */
+        offerTools: Boolean = settings.toolUse,
+        privateInstruction: String = "",
         includeCurrentUserInLore: Boolean = true,
+        includeRetrieval: Boolean = true,
+        useEngineTokenizer: Boolean = !nativeCallActive && !isGenerating,
+        onPlanned: ((com.littlebit.chat.data.prompt.ContextPlanner.PlannedContext) -> Unit)? = null,
         modelDefaultRenderer: ((String, List<ChatTemplate.Turn>) -> String)? = null,
     ): AssembledPrompt {
         val session = currentSession
         val noteLines = Notes.contextLines(notes, session?.id)
-        val systemWithNotes = SearchPrompts.withNotes(SearchPrompts.forMode(settings.systemPrompt, grounded), noteLines)
-        val effectiveSystem = if (settings.clock) {
+        val personaSystem = SearchPrompts.forMode(settings.systemPrompt, grounded)
+        // T46: the tool contract is part of the assembled system prompt, so the
+        // KV hash, the speculative-draft hash and the token budget all see the
+        // same text. It is offered only on turns that can actually run a round.
+        val toolHint = if (offerTools && settings.toolUse && settings.calculator && LocalToolTurn.calculatorExpression(userText) != null) {
+            ToolProtocol.systemHint(com.littlebit.chat.plugins.ToolOrchestrator.builtinTools.values.map { it.spec })
+        } else ""
+        val offline = com.littlebit.chat.BuildConfig.OFFLINE
+        val offlineHint = if (offline) "You are offline. Say when current information cannot be verified." else ""
+        val richHint = if (privateInstruction.isBlank() && !grounded) {
+            com.littlebit.chat.ui.rich.RichProtocol.systemHint(userText, offline)
+        } else ""
+        val promptHints = listOf(toolHint, offlineHint, richHint, privateInstruction)
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
+        val baseModeSystem = when {
+            promptHints.isEmpty() -> personaSystem
+            personaSystem.isBlank() -> promptHints
+            else -> "$personaSystem\n\n$promptHints"
+        }
+        val baseWithClock = if (settings.clock) {
             val timeLine = com.littlebit.chat.plugins.PluginRegistry.timeContext()
-            if (systemWithNotes.isBlank()) timeLine else "$systemWithNotes\n$timeLine"
+            if (baseModeSystem.isBlank()) timeLine else "$baseModeSystem\n$timeLine"
         } else {
-            systemWithNotes
+            baseModeSystem
         }
         val book = activeLorebook()?.takeIf { it.enabled }
         val scanLines = prior.map(::historyLine) +
             listOfNotNull(userText.takeIf { includeCurrentUserInLore && it.isNotBlank() })
-        val matches = book?.let { LoreScanner.scan(it, scanLines) }.orEmpty()
-        val sanitizedHistory = prior.map { message ->
+        val countFn: (String) -> Int = { measureContextTokens(it, useEngineTokenizer) }
+        val planned = com.littlebit.chat.data.prompt.ContextPlanner.planTurn(
+            contextCapacity = capacity,
+            baseSystemPrompt = baseWithClock,
+            noteLines = noteLines,
+            lorebook = book,
+            loreScanLines = scanLines,
+            authorNote = authorNote,
+            summary = session?.summaryText,
+            history = prior,
+            userText = userText,
+            countTokens = countFn,
+            retriever = com.littlebit.chat.data.prompt.LexicalContextRetriever,
+            includeRetrieval = includeRetrieval,
+        )
+        onPlanned?.invoke(planned)
+        val effectiveSystem = SearchPrompts.withNotes(baseWithClock, planned.notes)
+        val sanitizedHistory = planned.history.map { message ->
             val visible = message.visibleContent
             val normalized = when {
                 message.role == "assistant" -> ThinkBlocks.strip(visible)
@@ -4794,14 +5597,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             characterCard = activeCharacter(),
             userPersona = settings.persona,
             userName = settings.persona,
-            loreMatches = matches,
+            loreMatches = planned.loreMatches,
             authorNote = authorNote,
-            chatSummary = session?.summaryText,
+            chatSummary = planned.summary,
             history = sanitizedHistory,
             userText = effectiveUser,
             fast = fast,
             chatTemplate = settings.chatTemplate,
             customTemplate = settings.customTemplate,
+            retrievedContext = planned.retrievedBlock,
             modelDefaultRenderer = modelDefaultRenderer,
         )
     }
@@ -4975,13 +5779,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun modelFingerprint(): String {
         val info = modelInfo ?: return ""
+        val eff = info.effectiveConfig ?: engine.effectiveConfig()
+        val fa = eff?.flashAttention ?: settings.flash
+        val mmap = eff?.useMmap ?: true
         return KvCacheStore.sha256(
-            "${info.description}|${info.fileType}|${info.sizeBytes}|${info.architecture}|${info.gpuLayers}",
+            "${info.description}|${info.fileType}|${info.sizeBytes}|${info.architecture}|" +
+                "${info.gpuLayers}|fa=$fa|mmap=$mmap|proj=${projectorIdentity()}",
         )
     }
 
     private fun kvCacheType(): String =
-        if ((modelInfo?.gpuLayers ?: 0) > 0 && settings.flash) "Q8_0" else "F16"
+        modelInfo?.effectiveConfig?.kvCacheType
+            ?: engine.effectiveConfig()?.kvCacheType
+            ?: if ((modelInfo?.gpuLayers ?: 0) > 0 && settings.flash) "Q8_0" else "F16"
 
     /** Loads a validated sidecar into the live context. Any mismatch is a miss, never a crash. */
     private suspend fun tryWarmKvCache(prior: List<ChatMessage>): Boolean {
@@ -4995,6 +5805,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             userText = "",
             prior = prior,
             includeCurrentUserInLore = false,
+            includeRetrieval = false,
         ).promptHash
         val compatible = meta.matches(
             modelFingerprint = modelFingerprint(),
@@ -5052,6 +5863,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             userText = "",
             prior = store.allMessages(sessionId),
             includeCurrentUserInLore = false,
+            includeRetrieval = false,
         ).promptHash
         val meta = KvCacheMeta(
             chatId = sessionId,
@@ -5242,7 +6054,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         cloudRetryIn = total
         cloudRetryJob = viewModelScope.launch {
             while (cloudRetryIn > 0) {
-                delay(1_000)
+                delay(1_000.milliseconds)
                 cloudRetryIn -= 1
             }
         }
@@ -5324,16 +6136,33 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             var cloudThinkingSeconds: Double? = null
             val backend = "Cloud · ${preset.label}"
             fun render(): String = buildString {
-                if (thinking.any { !it.isWhitespace() }) {
+                val hasReasoning = thinking.any { !it.isWhitespace() }
+                if (hasReasoning) {
                     append(ThinkBlocks.SHORT_OPEN).append(thinking).append(ThinkBlocks.SHORT_CLOSE)
                 }
                 append(answer)
-            }.also(::publishStream)
+            }.also { full ->
+                publishStream(
+                    text = full,
+                    reasoning = if (thinking.any { !it.isWhitespace() }) thinking.toString() else "",
+                    answer = answer.toString(),
+                    hasSplit = true,
+                )
+            }
             fun commitCloudReply(replyText: String, cutOff: Boolean) {
                 if (replyText.isBlank() || currentSession?.id != targetSessionId) return
                 val hasReasoning = cloudThinkingSeconds != null && ThinkBlocks.hasMeaningfulReasoning(replyText)
+                val cloudTiming = cloudThinkingSeconds?.let { sec ->
+                    ReplyTiming(0, 0.0, 0, 0.0, 0.0, 0, 0, thinkingMs = sec * 1000.0)
+                }
                 if (targetMessageId == null) {
-                    val committed = ChatMessage("assistant", replyText, cutOff = cutOff, backend = backend)
+                    val committed = ChatMessage(
+                        "assistant",
+                        replyText,
+                        cutOff = cutOff,
+                        timing = cloudTiming,
+                        backend = backend,
+                    )
                     currentMessages.add(committed)
                     if (hasReasoning) lastThinkingOwner = committed.id to 0
                 } else {
@@ -5345,9 +6174,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     val swiped = if (identical) {
                         if (previous.variants.isEmpty()) previous else previous.withVariantAt(previous.variants.lastIndex)
                     } else {
-                        previous.swipeTo(replyText, now = System.currentTimeMillis())
+                        previous.swipeTo(
+                            replyText,
+                            timingJson = com.littlebit.chat.data.db.ChatSql.timingJson(cloudTiming),
+                            now = System.currentTimeMillis(),
+                        )
                     }
-                    currentMessages[resolvedIdx] = swiped.copy(cutOff = cutOff, backend = backend)
+                    currentMessages[resolvedIdx] = swiped.copy(cutOff = cutOff, timing = cloudTiming, backend = backend)
                     if (hasReasoning) lastThinkingOwner = targetMessageId to swiped.activeVariant
                 }
             }

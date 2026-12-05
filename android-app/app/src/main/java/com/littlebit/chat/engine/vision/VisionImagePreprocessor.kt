@@ -17,6 +17,10 @@ class PreparedImage(
     val rgb: ByteArray,
     val width: Int,
     val height: Int,
+    /** Wall time of the bounded decode and orientation, in milliseconds. */
+    val decodeMs: Long = 0L,
+    /** Wall time of the ARGB-to-RGB24 conversion, in milliseconds. */
+    val convertMs: Long = 0L,
 ) {
     val pixelCount: Int get() = width * height
 
@@ -155,39 +159,75 @@ object VisionImagePreprocessor {
         return applyOrientation(sampled, readOrientation(file), maxEdge)
     }
 
+    /**
+     * Source size that, once [orientation] is applied, produces exactly the
+     * fitted display size. Pure integer maths, so the scale-before-rotate order
+     * is unit-tested without a device.
+     */
+    fun preRotationSize(
+        width: Int,
+        height: Int,
+        orientation: Int,
+        maxEdge: Int = DEFAULT_MAX_EDGE,
+    ): Pair<Int, Int> {
+        val swap = swapsAxes(orientation)
+        val (targetWidth, targetHeight) = fitWithin(
+            if (swap) height else width,
+            if (swap) width else height,
+            maxEdge,
+        )
+        return if (swap) targetHeight to targetWidth else targetWidth to targetHeight
+    }
+
     /** Rotates, optionally mirrors, and scales to the long-edge cap. */
     fun applyOrientation(bitmap: Bitmap, orientation: Int, maxEdge: Int = DEFAULT_MAX_EDGE): Bitmap {
         // The cap applies to the image as displayed, so the orientation is
         // resolved first and the aspect ratio is fitted afterwards. Scaling
         // before a 90°/270° rotation used to squeeze portrait photos back into
         // their unrotated aspect ratio.
-        val swap = swapsAxes(orientation)
-        val orientedWidth = if (swap) bitmap.height else bitmap.width
-        val orientedHeight = if (swap) bitmap.width else bitmap.height
-        val (targetWidth, targetHeight) = fitWithin(orientedWidth, orientedHeight, maxEdge)
+        // T47: scale to the pre-rotation size *before* applying the matrix. The
+        // previous order rotated the sampled bitmap first, allocating a second
+        // full-size frame (a 4000x3000 capture is 48 MB) before scaling it down;
+        // on a memory-tight device that is the difference between a decode and a
+        // kill. The matrix still produces exactly the fitted, oriented size.
+        val (preWidth, preHeight) = preRotationSize(bitmap.width, bitmap.height, orientation, maxEdge)
+        var source = bitmap
+        if (source.width != preWidth || source.height != preHeight) {
+            source = source.scale(preWidth, preHeight, true)
+            if (source !== bitmap) bitmap.recycle()
+        }
         val matrix = orientationMatrix(orientation)
-        if (matrix.isIdentity && targetWidth == bitmap.width && targetHeight == bitmap.height) {
-            return bitmap
-        }
-        val result = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-        if (result !== bitmap) bitmap.recycle()
-        if (result.width != targetWidth || result.height != targetHeight) {
-            val exact = result.scale(targetWidth, targetHeight, true)
-            if (exact !== result) result.recycle()
-            return exact
-        }
+        if (matrix.isIdentity) return source
+        val result = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        if (result !== source) source.recycle()
         return result
+    }
+
+    /**
+     * Per-thread ARGB scratch for [toRgb]. The pixel array is reused across
+     * images instead of being allocated per call; its size is bounded by the
+     * long-edge cap, so a thread retains at most one capped frame of ints.
+     * The RGB output is not pooled: it belongs to the returned [PreparedImage].
+     */
+    private val pixelScratch = ThreadLocal<IntArray>()
+
+    private fun scratchFor(count: Int): IntArray {
+        val current = pixelScratch.get()
+        if (current != null && current.size >= count) return current
+        return IntArray(count).also { pixelScratch.set(it) }
     }
 
     /** Converts an ARGB bitmap into packed RGB24 (what `mtmd_bitmap_init` wants). */
     fun toRgb(bitmap: Bitmap): ByteArray {
         val width = bitmap.width
         val height = bitmap.height
-        val pixels = IntArray(width * height)
+        val count = width * height
+        val pixels = scratchFor(count)
         bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-        val rgb = ByteArray(width * height * 3)
+        val rgb = ByteArray(count * 3)
         var out = 0
-        for (pixel in pixels) {
+        for (index in 0 until count) {
+            val pixel = pixels[index]
             rgb[out++] = ((pixel shr 16) and 0xFF).toByte()
             rgb[out++] = ((pixel shr 8) and 0xFF).toByte()
             rgb[out++] = (pixel and 0xFF).toByte()
@@ -197,9 +237,14 @@ object VisionImagePreprocessor {
 
     /** Decodes [file] for inference and releases the intermediate bitmap. */
     fun prepare(file: File, maxEdge: Int = DEFAULT_MAX_EDGE): PreparedImage {
+        val decodeStart = android.os.SystemClock.elapsedRealtime()
         val bitmap = decode(file, maxEdge)
+        val decodeMs = android.os.SystemClock.elapsedRealtime() - decodeStart
         return try {
-            PreparedImage(toRgb(bitmap), bitmap.width, bitmap.height)
+            val convertStart = android.os.SystemClock.elapsedRealtime()
+            val rgb = toRgb(bitmap)
+            val convertMs = android.os.SystemClock.elapsedRealtime() - convertStart
+            PreparedImage(rgb, bitmap.width, bitmap.height, decodeMs, convertMs)
         } finally {
             bitmap.recycle()
         }

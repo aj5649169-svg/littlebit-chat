@@ -1,9 +1,14 @@
 package com.littlebit.chat
 
+import com.littlebit.chat.engine.BackendCapabilities
 import com.littlebit.chat.engine.DeviceFacts
+import com.littlebit.chat.engine.EffectiveEngineConfig
+import com.littlebit.chat.engine.GpuFamily
 import com.littlebit.chat.engine.HardwareFacts
 import com.littlebit.chat.engine.InferencePlan
 import com.littlebit.chat.engine.InferencePlanner
+import com.littlebit.chat.engine.ThermalHysteresis
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -113,5 +118,83 @@ class InferencePlannerTest {
         val text = InferencePlanner.plan(pixel(), 4, 512, 99, true, false, 1_000).describe()
         assertTrue(text.startsWith("plan: "))
         assertFalse(text.contains("/"))
+    }
+
+    @Test
+    fun matchesSharedT41PolicyVectors() {
+        val fixture = generateSequence(File(System.getProperty("user.dir") ?: ".").absoluteFile) { it.parentFile }
+            .take(6)
+            .map { File(it, "rust/littlebit-core/tests/fixtures/t41_policy_vectors.csv") }
+            .firstOrNull { it.isFile }
+        requireNotNull(fixture) { "t41_policy_vectors.csv fixture not found from ${System.getProperty("user.dir")}" }
+
+        var checked = 0
+        for (rawLine in fixture.readLines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val cols = line.split(",")
+            assertEquals("malformed vector row: $line", 22, cols.size)
+            val name = cols[0]
+            val facts = DeviceFacts(
+                bigCores = cols[1].toInt(),
+                littleCores = cols[2].toInt(),
+                totalRamMib = cols[3].toLong(),
+                availableRamMib = cols[4].toLong(),
+                vulkan = cols[5] == "1",
+                thermal = cols[6].toInt(),
+            )
+            val got = InferencePlanner.plan(
+                facts = facts,
+                requestedThreads = cols[7].toInt(),
+                requestedBatch = cols[8].toInt(),
+                requestedGpuLayers = cols[9].toInt(),
+                flashAttention = cols[10] == "1",
+                kvQ8 = cols[11] == "1",
+                modelMib = cols[12].toLong(),
+            )
+            assertEquals("$name threads", cols[13].toInt(), got.threads)
+            assertEquals("$name prefillThreads", cols[14].toInt(), got.prefillThreads)
+            assertEquals("$name batch", cols[15].toInt(), got.batch)
+            assertEquals("$name microBatch", cols[16].toInt(), got.microBatch)
+            assertEquals("$name gpuLayers", cols[17].toInt(), got.gpuLayers)
+            assertEquals("$name flashAttention", cols[18] == "1", got.flashAttention)
+            assertEquals("$name useMmap", cols[19] == "1", got.useMmap)
+            assertEquals("$name kvQ8", cols[20] == "1", got.kvQ8)
+            assertEquals("$name notes", cols[21].toInt(), got.notes)
+            checked++
+        }
+        assertTrue(checked >= 15)
+    }
+
+    @Test
+    fun thermalHysteresisEscalatesImmediatelyAndCoolsGradually() {
+        val h = ThermalHysteresis(requiredCoolPolls = 2)
+        assertEquals(0, h.update(0))
+        // Immediate escalation on warm/severe.
+        assertEquals(2, h.update(2))
+        // First cool poll holds at severe.
+        assertEquals(2, h.update(0))
+        // Second consecutive cool poll relaxes to cool.
+        assertEquals(0, h.update(0))
+        assertFalse(InferencePlanner.allowSpeculativePrewarm(pixel().copy(thermal = 1), highMemoryPressure = false))
+        assertTrue(InferencePlanner.allowSpeculativePrewarm(pixel(), highMemoryPressure = false))
+    }
+
+    @Test
+    fun nativeCapabilitiesAndEffectiveConfigDecodeCleanly() {
+        val caps = BackendCapabilities.fromNative(intArrayOf(1, 1, 1, 1, 0, 0))
+        assertTrue(caps.hasVulkan)
+        assertEquals(GpuFamily.MALI, caps.gpuFamily)
+        assertTrue(caps.neon && caps.dotprod)
+
+        val eff = EffectiveEngineConfig.fromNative(intArrayOf(4, 7, 512, 128, 99, 1, 1, 2))
+        requireNotNull(eff)
+        assertEquals(4, eff.decodeThreads)
+        assertEquals(7, eff.prefillThreads)
+        assertEquals("Q8_0", eff.kvCacheType)
+        assertTrue(eff.flashAttention && eff.useMmap)
+
+        assertEquals(8, HardwareFacts.parseCpuPresentCount("0-3,4-7"))
+        assertEquals(8, HardwareFacts.parseCpuPresentCount("0-7"))
     }
 }

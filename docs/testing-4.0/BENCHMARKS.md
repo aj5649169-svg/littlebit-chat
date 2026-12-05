@@ -37,10 +37,26 @@ speedup percentage is asserted anywhere in this branch.
 | Qwen3-class reasoning model | ` thinking` parsing and Fast mode | CPU/Vulkan |
 | Vision model + matching `mmproj` | projector path | CPU/Vulkan |
 
-## T48 wiring plan (not done)
+## T48 status: measured profiles are wired, no number is measured
 
-`rust/littlebit-core/src/bench.rs` already implements median, nearest-rank p95, a
-decode-dominated score and `best()`. The follow-up is to feed `BenchmarkPreset` results into
-`Sample`, persist the winning profile keyed by
-`(device model, driver/OS, engine build, model sha256, quantization, context)` and invalidate a
-stored profile when any of those change. Opt-in only; never run heavy benchmarking automatically.
+The earlier revision of this section said measured autotuning was `NOT DONE`. That is
+stale: `MeasuredProfile.kt` and `PresetAutotuner` are wired into the app.
+
+* Selection: `PresetRecommender.recommend` (`android-app/app/src/main/java/com/littlebit/chat/engine/PresetRecommender.kt`)
+  picks a candidate preset from device facts and the fit tier at model load
+  (`ChatViewModel.kt:2371`), then `PresetAutotuner.select` lets a measured preset win —
+  only for the exact hardware/model identity and only when it is not above the live
+  RAM/thermal preset, so a measurement can never raise a safety cap.
+* Recording: `ChatViewModel.benchmark` (`ChatViewModel.kt:4940`) writes the measurement
+  under an identity rebuilt from the run itself (backend tag, config tag with threads and
+  batch, engine version), so a CPU/Vulkan switch cannot persist numbers under a
+  configuration that never ran. Stopped, thermally blocked and sub-16-token runs are
+  skipped with `MEASURED_SKIPPED`.
+* Invalidation keys: hardware key (RAM class, core counts, thermal, Vulkan) and model key
+  (file name and size); a mismatch drops the profile instead of reusing it.
+* Tests: `PresetAutotunerTest` (8) and `PresetRecommenderTest` (12), JVM, CI only.
+* Rust `bench.rs` (median, nearest-rank p95, decode-dominated score, `best()`) is still not
+  the source of the persisted preset; the Kotlin autotuner owns that decision.
+
+**NOT RUN:** no measured tokens/s, TTFT or memory from any device, and no speedup is
+claimed. The selected presets are not performance evidence.

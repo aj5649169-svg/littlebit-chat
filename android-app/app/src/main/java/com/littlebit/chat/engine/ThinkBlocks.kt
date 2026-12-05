@@ -25,8 +25,20 @@ object ThinkBlocks {
     // Built from char codes: a literal angle-bracket tag can be eaten by text tooling.
     val SHORT_OPEN = Char(60) + "think" + Char(62)
     val SHORT_CLOSE = Char(60) + "/think" + Char(62)
-    val OPEN_TAGS = listOf("<thinking>", SHORT_OPEN)
-    val CLOSE_TAGS = listOf("</thinking>", SHORT_CLOSE)
+    private val THOUGHT_OPEN = Char(60) + "thought" + Char(62)
+    private val THOUGHT_CLOSE = Char(60) + "/thought" + Char(62)
+    private val BOT_OPEN = Char(60) + "|begin_of_thought|" + Char(62)
+    private val BOT_CLOSE = Char(60) + "|end_of_thought|" + Char(62)
+    private val CONTROL_TOKENS = listOf(
+        Char(60) + "end_of_turn" + Char(62),
+        Char(60) + "start_of_turn" + Char(62),
+        Char(60) + "|im_end|" + Char(62),
+        Char(60) + "|im_start|" + Char(62),
+        Char(60) + "|eot_id|" + Char(62),
+    )
+    private val UNUSED_TOKEN_RE = Regex("<unused\\d{1,4}>")
+    val OPEN_TAGS = listOf("<thinking>", SHORT_OPEN, THOUGHT_OPEN, "[THINK]", BOT_OPEN)
+    val CLOSE_TAGS = listOf("</thinking>", SHORT_CLOSE, THOUGHT_CLOSE, "[/THINK]", BOT_CLOSE)
 
     /**
      * Remove reasoning blocks from a stored assistant message before it is
@@ -56,8 +68,16 @@ object ThinkBlocks {
                 continue
             }
             val replaced = when {
+                text.startsWith("<|channel>thought\r\n", i) -> {
+                    i += "<|channel>thought\r\n".length
+                    SHORT_OPEN
+                }
                 text.startsWith("<|channel>thought\n", i) -> {
                     i += "<|channel>thought\n".length
+                    SHORT_OPEN
+                }
+                text.startsWith("<|channel>analysis\r\n", i) -> {
+                    i += "<|channel>analysis\r\n".length
                     SHORT_OPEN
                 }
                 text.startsWith("<|channel>analysis\n", i) -> {
@@ -112,7 +132,7 @@ object ThinkBlocks {
     @JvmOverloads
     fun split(raw: String, streaming: Boolean = false): Split {
         if (raw.isEmpty()) return Split(null, "")
-        val norm = normalizeChannels(raw)
+        val norm = stripControlTokensOutsideCode(normalizeChannels(raw))
         val code = codeRanges(norm)
         val thinkParts = ArrayList<String>(2)
         var answer = ""
@@ -142,7 +162,7 @@ object ThinkBlocks {
             answer = joinVisibleSegment(answer, before)
             val closeTag = CLOSE_TAGS[open.tagIndex]
             val contentStart = open.index + open.tag.length
-            val close = findNextTagOutsideCode(norm, listOf(closeTag), contentStart, code)
+            val close = findNextTagOutsideCode(norm, CLOSE_TAGS, contentStart, code)
             if (close != null) {
                 val inside = norm.substring(contentStart, close.index).trim()
                 if (inside.isNotEmpty()) thinkParts += inside
@@ -224,17 +244,16 @@ object ThinkBlocks {
         val lastLt = tail.lastIndexOf('<')
         if (lastLt < 0 || isInside(tailBaseOffset + lastLt, code)) return tail
         val suffix = tail.substring(lastLt)
-        val candidates = ArrayList<String>(6).apply {
-            add(SHORT_OPEN)
-            add("<thinking>")
+        val candidates = ArrayList<String>(12).apply {
+            addAll(OPEN_TAGS)
             add("<|channel>")
+            addAll(CONTROL_TOKENS)
             if (leadingBlankContext && tail.substring(0, lastLt).isBlank()) {
-                add(SHORT_CLOSE)
-                add("</thinking>")
+                addAll(CLOSE_TAGS)
                 add("<channel|>")
             }
         }
-        return if (candidates.any { it.startsWith(suffix) && suffix.length < it.length }) {
+        return if (candidates.any { it.startsWith(suffix) && suffix.length < it.length } || isPartialUnusedPrefix(suffix)) {
             tail.substring(0, lastLt)
         } else {
             tail
@@ -242,14 +261,56 @@ object ThinkBlocks {
     }
 
     private fun trimPartialClosePrefix(inside: String, closeTag: String): String {
-        val lastLt = inside.lastIndexOf('<')
+        val lastLt = maxOf(inside.lastIndexOf('<'), inside.lastIndexOf('['))
         if (lastLt < 0) return inside
         val suffix = inside.substring(lastLt)
-        return if (closeTag.startsWith(suffix) && suffix.length < closeTag.length) {
+        val candidates = CLOSE_TAGS + "<channel|>" + CONTROL_TOKENS
+        return if (candidates.any { it.startsWith(suffix) && suffix.length < it.length } ||
+            closeTag.startsWith(suffix) && suffix.length < closeTag.length ||
+            isPartialUnusedPrefix(suffix)
+        ) {
             inside.substring(0, lastLt)
         } else {
             inside
         }
+    }
+
+    private fun isPartialUnusedPrefix(slice: String): Boolean {
+        if (slice.isEmpty()) return false
+        val prefix = "<unused"
+        if (slice.length <= prefix.length) return prefix.startsWith(slice)
+        if (!slice.startsWith(prefix)) return false
+        val rest = slice.substring(prefix.length)
+        return rest.length <= 4 && rest.all { it in '0'..'9' }
+    }
+
+    internal fun stripControlTokensOutsideCode(text: String): String {
+        if (text.isEmpty() || !text.contains('<')) return text
+        val hasCandidate = CONTROL_TOKENS.any { text.contains(it) } || text.contains("<unused")
+        if (!hasCandidate) return text
+        val code = codeRanges(text)
+        val out = StringBuilder(text.length)
+        var i = 0
+        while (i < text.length) {
+            if (isInside(i, code)) {
+                out.append(text[i])
+                i++
+                continue
+            }
+            val matchedCtrl = CONTROL_TOKENS.firstOrNull { text.startsWith(it, i) }
+            if (matchedCtrl != null) {
+                i += matchedCtrl.length
+                continue
+            }
+            val unusedMatch = if (text.startsWith("<unused", i)) UNUSED_TOKEN_RE.matchAt(text, i) else null
+            if (unusedMatch != null) {
+                i = unusedMatch.range.last + 1
+                continue
+            }
+            out.append(text[i])
+            i++
+        }
+        return out.toString()
     }
 
     private fun codeRanges(text: String): List<IntRange> {
@@ -339,7 +400,14 @@ object ThinkBlocks {
         return ranges
     }
 
-    private val QUOTED_LITERALS = listOf(SHORT_OPEN, SHORT_CLOSE, "<thinking>", "</thinking>", "<|channel>", "<channel|>")
+    private val QUOTED_LITERALS = listOf(
+        SHORT_OPEN, SHORT_CLOSE,
+        "<thinking>", "</thinking>",
+        THOUGHT_OPEN, THOUGHT_CLOSE,
+        "[THINK]", "[/THINK]",
+        BOT_OPEN, BOT_CLOSE,
+        "<|channel>", "<channel|>",
+    )
 
     private fun fenceRun(trimmed: String): Pair<Char, Int>? {
         if (trimmed.isEmpty()) return null
@@ -377,6 +445,15 @@ object ThinkBlocks {
     fun withNoThink(prompt: String, architecture: String?): String =
         if (architecture in setOf("qwen3", "qwen3moe")) "$prompt /no_think" else prompt
 
+    /** True when the formatted prompt suffix already opened a reasoning block. */
+    fun promptStartsInReasoning(prompt: String): Boolean {
+        if (prompt.isEmpty()) return false
+        val tail = prompt.trimEnd()
+        return OPEN_TAGS.any { tail.endsWith(it) } ||
+            tail.endsWith("<|channel>thought") ||
+            tail.endsWith("<|channel>analysis")
+    }
+
     /**
      * Sentence-completeness guard for the speculative pre-warm: only a draft
      * ending in sentence punctuation (or a short standalone greeting) may
@@ -387,6 +464,341 @@ object ThinkBlocks {
         if (t.isEmpty()) return false
         if (t.last() in ".?!") return true
         return t.lowercase() in setOf("hi", "hello", "hey", "yo")
+    }
+
+    /**
+     * Pure Kotlin streaming splitter mirroring `rust/littlebit-core/src/stream.rs`.
+     * Used when the native Rust core is unavailable or when recovering seamlessly
+     * from a mid-stream native parser error.
+     */
+    class StreamSplitter(initialInReasoning: Boolean = false) {
+        private val buffer = StringBuilder()
+        var inReasoning: Boolean = initialInReasoning
+            private set
+
+        private var fenceMarker: Char = '\u0000'
+        private var fenceLen: Int = 0
+        private var inlineTicks: Int = 0
+        private var atLineStart: Boolean = true
+        private var prevWasNl: Boolean = false
+
+        val heldLength: Int get() = buffer.length
+
+        data class Delta(
+            val answer: String,
+            val reasoning: String,
+            val opened: Boolean,
+            val closed: Boolean,
+        )
+
+        fun feed(chunk: String, streaming: Boolean = true): Delta {
+            if (chunk.isNotEmpty()) buffer.append(chunk)
+            val answer = StringBuilder()
+            val reasoning = StringBuilder()
+            var opened = false
+            var closed = false
+
+            while (true) {
+                if (inReasoning) {
+                    val hit = findEarliestReasoningDelimiter()
+                    if (hit != null) {
+                        val (idx, len, isClose) = hit
+                        reasoning.append(buffer, 0, idx)
+                        buffer.delete(0, idx + len)
+                        if (isClose) {
+                            inReasoning = false
+                            resetCodeState()
+                            closed = true
+                        }
+                        continue
+                    } else {
+                        val keep = if (streaming) partialReasoningSuffix() else buffer.length
+                        reasoning.append(buffer, 0, keep)
+                        buffer.delete(0, keep)
+                        break
+                    }
+                }
+
+                var i = 0
+                val len = buffer.length
+                var restarted = false
+                var shouldBreak = false
+                while (i < len) {
+                    if (streaming && atLineStart && isIncompleteFenceLine(i)) {
+                        answer.append(buffer, 0, i)
+                        buffer.delete(0, i)
+                        shouldBreak = true
+                        break
+                    }
+                    if (atLineStart) {
+                        val fence = parseFenceLine(i)
+                        if (fence != null) {
+                            val (consumed, nextMarker, nextLen) = fence
+                            fenceMarker = nextMarker
+                            fenceLen = nextLen
+                            atLineStart = true
+                            prevWasNl = consumed > i && buffer[consumed - 1] == '\n'
+                            i = consumed
+                            continue
+                        }
+                    }
+                    if (!inCode()) {
+                        if (streaming && hasLongerOpenTag(i)) {
+                            answer.append(buffer, 0, i)
+                            buffer.delete(0, i)
+                            shouldBreak = true
+                            break
+                        }
+                        val openLen = matchLongestAt(i, STREAM_OPEN_TAGS)
+                        if (openLen > 0) {
+                            answer.append(buffer, 0, i)
+                            buffer.delete(0, i + openLen)
+                            inReasoning = true
+                            resetCodeState()
+                            opened = true
+                            restarted = true
+                            break
+                        }
+                        val ctrlLen = matchControlAt(i)
+                        if (ctrlLen > 0) {
+                            answer.append(buffer, 0, i)
+                            buffer.delete(0, i + ctrlLen)
+                            restarted = true
+                            break
+                        }
+                        if (streaming && isPartialAnswerPrefix(i)) {
+                            answer.append(buffer, 0, i)
+                            buffer.delete(0, i)
+                            shouldBreak = true
+                            break
+                        }
+                    }
+
+                    val ch = buffer[i]
+                    if (fenceLen == 0 && ch == '`') {
+                        var ticks = 0
+                        while (i + ticks < len && buffer[i + ticks] == '`') ticks++
+                        if (streaming && i + ticks == len) {
+                            answer.append(buffer, 0, i)
+                            buffer.delete(0, i)
+                            shouldBreak = true
+                            break
+                        }
+                        inlineTicks = when {
+                            inlineTicks == 0 -> ticks
+                            inlineTicks == ticks -> 0
+                            else -> inlineTicks
+                        }
+                        atLineStart = false
+                        prevWasNl = false
+                        i += ticks
+                        continue
+                    }
+
+                    if (ch == '\n') {
+                        if (prevWasNl) inlineTicks = 0
+                        atLineStart = true
+                        prevWasNl = true
+                        i++
+                        continue
+                    }
+
+                    if (ch != '\r') {
+                        prevWasNl = false
+                        if (atLineStart && ch != ' ') atLineStart = false
+                    }
+                    i++
+                }
+
+                if (shouldBreak) break
+                if (!restarted) {
+                    answer.append(buffer)
+                    buffer.setLength(0)
+                    break
+                }
+            }
+
+            return Delta(
+                answer = answer.toString(),
+                reasoning = reasoning.toString(),
+                opened = opened,
+                closed = closed,
+            )
+        }
+
+        private fun inCode(): Boolean = fenceLen > 0 || inlineTicks > 0
+
+        private fun resetCodeState() {
+            fenceMarker = '\u0000'
+            fenceLen = 0
+            inlineTicks = 0
+            atLineStart = true
+            prevWasNl = false
+        }
+
+        private fun isIncompleteFenceLine(start: Int): Boolean {
+            val len = buffer.length
+            var p = start
+            var spaces = 0
+            while (p < len && spaces < 3 && buffer[p] == ' ') {
+                spaces++
+                p++
+            }
+            if (p == len) return p > start
+            val ch = buffer[p]
+            if (ch != '`' && ch != '~') return false
+            var run = 0
+            while (p + run < len && buffer[p + run] == ch) run++
+            if (fenceLen == 0) {
+                if (run < 3) return p + run == len
+                for (k in (p + run) until len) if (buffer[k] == '\n') return false
+                return true
+            }
+            if (ch == fenceMarker) {
+                for (k in (p + run) until len) {
+                    val c = buffer[k]
+                    if (c == '\n') return false
+                    if (c != ' ' && c != '\t' && c != '\r') return false
+                }
+                return true
+            }
+            return false
+        }
+
+        private fun parseFenceLine(start: Int): Triple<Int, Char, Int>? {
+            val len = buffer.length
+            var p = start
+            var spaces = 0
+            while (p < len && spaces < 3 && buffer[p] == ' ') {
+                spaces++
+                p++
+            }
+            if (p >= len) return null
+            val ch = buffer[p]
+            if (ch != '`' && ch != '~') return null
+            var run = 0
+            while (p + run < len && buffer[p + run] == ch) run++
+            if (run < 3) return null
+            val after = p + run
+            var lineEnd = after
+            while (lineEnd < len && buffer[lineEnd] != '\n') lineEnd++
+            val consumed = if (lineEnd < len) lineEnd + 1 else len
+            if (fenceLen == 0) {
+                if (ch == '`') {
+                    for (k in after until lineEnd) if (buffer[k] == '`') return null
+                }
+                return Triple(consumed, ch, run)
+            }
+            if (ch == fenceMarker && run >= fenceLen) {
+                for (k in after until lineEnd) {
+                    val c = buffer[k]
+                    if (c != ' ' && c != '\t' && c != '\r') return null
+                }
+                return Triple(consumed, '\u0000', 0)
+            }
+            return null
+        }
+
+        private fun hasLongerOpenTag(index: Int): Boolean {
+            val rem = buffer.length - index
+            if (rem <= 0) return false
+            return STREAM_OPEN_TAGS.any { tag ->
+                tag.length > rem && tag.regionMatches(0, buffer, index, rem)
+            }
+        }
+
+        private fun matchLongestAt(index: Int, tags: List<String>): Int {
+            var best = 0
+            for (tag in tags) {
+                if (buffer.startsWith(tag, index) && tag.length > best) best = tag.length
+            }
+            return best
+        }
+
+        private fun matchControlAt(index: Int): Int {
+            val fixed = matchLongestAt(index, CONTROL_TOKENS)
+            if (fixed > 0) return fixed
+            if (buffer.startsWith("<unused", index)) {
+                val m = UNUSED_TOKEN_RE.matchAt(buffer, index)
+                if (m != null) return m.range.last - index + 1
+            }
+            return 0
+        }
+
+        private fun isPartialAnswerPrefix(index: Int): Boolean {
+            val suffix = buffer.substring(index)
+            if (suffix.isEmpty()) return false
+            if (STREAM_OPEN_TAGS.any { it.length > suffix.length && it.startsWith(suffix) }) return true
+            if (CONTROL_TOKENS.any { it.length > suffix.length && it.startsWith(suffix) }) return true
+            return isPartialUnusedPrefix(suffix)
+        }
+
+        private fun partialReasoningSuffix(): Int {
+            val n = buffer.length
+            for (i in 0 until n) {
+                val suffix = buffer.substring(i)
+                if (STREAM_CLOSE_TAGS.any { it.length > suffix.length && it.startsWith(suffix) } ||
+                    CONTROL_TOKENS.any { it.length > suffix.length && it.startsWith(suffix) } ||
+                    isPartialUnusedPrefix(suffix)
+                ) {
+                    return i
+                }
+            }
+            return n
+        }
+
+        private fun findEarliestReasoningDelimiter(): Triple<Int, Int, Boolean>? {
+            var bestIdx = -1
+            var bestLen = 0
+            var bestClose = false
+            for (tag in STREAM_CLOSE_TAGS) {
+                val idx = buffer.indexOf(tag)
+                if (idx >= 0 && (bestIdx < 0 || idx < bestIdx || (idx == bestIdx && tag.length > bestLen))) {
+                    bestIdx = idx
+                    bestLen = tag.length
+                    bestClose = true
+                }
+            }
+            for (ctrl in CONTROL_TOKENS) {
+                val idx = buffer.indexOf(ctrl)
+                if (idx >= 0 && (bestIdx < 0 || idx < bestIdx || (idx == bestIdx && ctrl.length > bestLen))) {
+                    bestIdx = idx
+                    bestLen = ctrl.length
+                    bestClose = false
+                }
+            }
+            val uIdx = buffer.indexOf("<unused")
+            if (uIdx >= 0) {
+                val m = UNUSED_TOKEN_RE.matchAt(buffer, uIdx)
+                if (m != null) {
+                    val uLen = m.range.last - uIdx + 1
+                    if (bestIdx < 0 || uIdx < bestIdx || (uIdx == bestIdx && uLen > bestLen)) {
+                        bestIdx = uIdx
+                        bestLen = uLen
+                        bestClose = false
+                    }
+                }
+            }
+            return if (bestIdx >= 0) Triple(bestIdx, bestLen, bestClose) else null
+        }
+
+        companion object {
+            private val STREAM_OPEN_TAGS = listOf(
+                "<|channel>thought\r\n",
+                "<|channel>thought\n",
+                "<|channel>thought",
+                "<|channel>analysis\r\n",
+                "<|channel>analysis\n",
+                "<|channel>analysis",
+                "<|begin_of_thought|>",
+                "<thinking>",
+                "<|channel>",
+                "<thought>",
+                SHORT_OPEN,
+                "[THINK]",
+            )
+            private val STREAM_CLOSE_TAGS = CLOSE_TAGS + "<channel|>"
+        }
     }
 }
 
@@ -406,34 +818,36 @@ internal class ReasoningTracker {
     private var openTagEndIndex: Int = -1
     private var openTagCloseToken: String = ThinkBlocks.SHORT_CLOSE
     private var hasNonWhitespaceInside: Boolean = false
+    private var accumulatedThinkingMs: Long = 0L
 
     fun seed(initialText: String, nowMs: Long) {
         thinkingStartedMs = 0L
         completedSeconds = null
         openTagEndIndex = -1
         hasNonWhitespaceInside = false
+        accumulatedThinkingMs = 0L
         if (initialText.isEmpty()) return
         onAccumulated(initialText, 0, nowMs)
     }
 
     /**
-     * Inspect [accumulated] starting around [scanFrom] and return any newly
-     * finalized elapsed seconds (or `null` if unchanged / empty block).
+     * Inspect [accumulated] starting around [scanFrom] and return updated
+     * cumulative elapsed seconds when a reasoning block finishes.
      */
     fun onAccumulated(accumulated: CharSequence, scanFrom: Int, nowMs: Long): Double? {
-        if (completedSeconds != null) return null
         val text = accumulated.toString()
         var cursor = scanFrom.coerceIn(0, text.length)
+        var latestCompleted: Double? = null
 
         while (cursor <= text.length) {
             if (openTagEndIndex < 0) {
                 var earliestIdx = -1
-                var earliestTagIdx = -1
-                for (i in ThinkBlocks.OPEN_TAGS.indices) {
-                    val idx = text.indexOf(ThinkBlocks.OPEN_TAGS[i], cursor)
+                var earliestLen = 0
+                for (tag in ThinkBlocks.OPEN_TAGS) {
+                    val idx = text.indexOf(tag, cursor)
                     if (idx >= 0 && (earliestIdx < 0 || idx < earliestIdx)) {
                         earliestIdx = idx
-                        earliestTagIdx = i
+                        earliestLen = tag.length
                     }
                 }
                 val chIdx = text.indexOf("<|channel>", cursor)
@@ -441,20 +855,29 @@ internal class ReasoningTracker {
                     openTagEndIndex = chIdx + "<|channel>".length
                     openTagCloseToken = "<channel|>"
                 } else if (earliestIdx >= 0) {
-                    openTagEndIndex = earliestIdx + ThinkBlocks.OPEN_TAGS[earliestTagIdx].length
-                    openTagCloseToken = ThinkBlocks.CLOSE_TAGS[earliestTagIdx]
+                    openTagEndIndex = earliestIdx + earliestLen
+                    openTagCloseToken = ThinkBlocks.SHORT_CLOSE
                 } else {
-                    return null
+                    return latestCompleted
                 }
                 thinkingStartedMs = 0L
                 hasNonWhitespaceInside = false
                 cursor = openTagEndIndex
             }
 
-            val closeIdx = text.indexOf(openTagCloseToken, maxOf(openTagEndIndex, scanFrom).coerceAtMost(text.length))
+            var closeIdx = -1
+            var closeLen = 0
+            val searchStart = maxOf(openTagEndIndex, cursor).coerceAtMost(text.length)
+            for (closeCandidate in ThinkBlocks.CLOSE_TAGS + openTagCloseToken) {
+                val idx = text.indexOf(closeCandidate, searchStart)
+                if (idx >= 0 && (closeIdx < 0 || idx < closeIdx)) {
+                    closeIdx = idx
+                    closeLen = closeCandidate.length
+                }
+            }
             val checkEnd = if (closeIdx >= 0) closeIdx else text.length
             if (!hasNonWhitespaceInside) {
-                for (i in maxOf(openTagEndIndex, cursor) until checkEnd) {
+                for (i in searchStart until checkEnd) {
                     if (!text[i].isWhitespace()) {
                         hasNonWhitespaceInside = true
                         if (thinkingStartedMs == 0L) thinkingStartedMs = nowMs
@@ -462,36 +885,39 @@ internal class ReasoningTracker {
                     }
                 }
             }
-            if (closeIdx < 0) return null
+            if (closeIdx < 0) return latestCompleted
 
             if (hasNonWhitespaceInside && thinkingStartedMs > 0L) {
-                val elapsed = ((nowMs - thinkingStartedMs).coerceAtLeast(100L)) / 1000.0
-                completedSeconds = elapsed
-                openTagEndIndex = -1
-                return elapsed
+                accumulatedThinkingMs += (nowMs - thinkingStartedMs).coerceAtLeast(100L)
+                latestCompleted = accumulatedThinkingMs / 1000.0
+                completedSeconds = latestCompleted
             }
 
-            // Empty reasoning block (e.g. "<think>\n\n</think>"): discard timer cleanly.
+            // Advance cursor so subsequent repeated reasoning blocks accumulate accurately.
             thinkingStartedMs = 0L
             openTagEndIndex = -1
             hasNonWhitespaceInside = false
-            cursor = closeIdx + openTagCloseToken.length
+            cursor = closeIdx + closeLen
         }
-        return null
+        return latestCompleted
     }
 
     /**
      * Finalize elapsed time if generation stopped while non-whitespace reasoning
-     * was still open without a closing tag.
+     * was still open, or return total completed seconds across all blocks.
      */
     fun finalizeAt(rawOutput: String, nowMs: Long): Double? {
-        if (completedSeconds != null) return completedSeconds
-        if (thinkingStartedMs > 0L && hasNonWhitespaceInside && ThinkBlocks.hasMeaningfulReasoning(rawOutput)) {
-            val elapsed = ((nowMs - thinkingStartedMs).coerceAtLeast(100L)) / 1000.0
-            completedSeconds = elapsed
-            return elapsed
+        if (thinkingStartedMs > 0L && hasNonWhitespaceInside) {
+            accumulatedThinkingMs += (nowMs - thinkingStartedMs).coerceAtLeast(100L)
+            completedSeconds = accumulatedThinkingMs / 1000.0
+            thinkingStartedMs = 0L
+            return completedSeconds
         }
         thinkingStartedMs = 0L
-        return null
+        return if (accumulatedThinkingMs > 0L && ThinkBlocks.hasMeaningfulReasoning(rawOutput)) {
+            accumulatedThinkingMs / 1000.0
+        } else {
+            completedSeconds?.takeIf { ThinkBlocks.hasMeaningfulReasoning(rawOutput) }
+        }
     }
 }
