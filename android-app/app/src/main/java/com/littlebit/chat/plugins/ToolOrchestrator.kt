@@ -91,7 +91,11 @@ object ToolOrchestrator {
         val toolId: String?
 
         data class Ran(override val toolId: String, val result: String) : Step
-        data class Refused(override val toolId: String?, val refusal: Refusal) : Step
+        data class Refused(
+            override val toolId: String?,
+            val refusal: Refusal,
+            val cause: Throwable? = null,
+        ) : Step
     }
 
     /** Outcome of a whole turn. */
@@ -193,7 +197,7 @@ object ToolOrchestrator {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Step.Refused(tool.spec.id, Refusal.FAILED)
+            Step.Refused(tool.spec.id, Refusal.FAILED, e)
         }
     }
 }
