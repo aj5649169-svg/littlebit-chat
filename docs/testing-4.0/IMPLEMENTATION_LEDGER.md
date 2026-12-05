@@ -369,6 +369,10 @@ CI success here means the Rust and static-analysis workflows compiled and passed
 | `7788eb7` | Static analysis | 47487065823 | success |
 | `7788eb7` | Qodana | 47487065884 | success |
 | `7788eb7` | CodeQL Advanced | 47487065883 | success (`Analyze` actions, python, java-kotlin, c-cpp all success) |
+| `636f934` | Rust policy core | 47488607005 | success |
+| `636f934` | Static analysis | 47488606999 | success |
+| `636f934` | Qodana | 47488606996 | success |
+| `636f934` | CodeQL Advanced | 47488607015 | success: `Analyze` actions 145575934317, python 145575934289, java-kotlin 145575933947, c-cpp 145575934251 all success (c-cpp finished 06:36:40Z) |
 
 Fix: the catch in `ToolOrchestrator.runStep` now keeps the caught exception in `Step.Refused.cause` and still returns the user-facing `Refusal.FAILED` text. No Detekt suppression or threshold change was added. The `7d8d68c` CodeQL cancellation was not diagnosed; it is not a verified failure in the code, and the `7788eb7` run on the same workflow passed.
 
