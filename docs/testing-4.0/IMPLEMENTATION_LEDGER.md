@@ -118,9 +118,9 @@ Design points worth review:
 | T44 GGUF | `HeaderSummary` reads a 1 MiB prefix (file or SAF document) and calls `RustCore.ggufStatus`; a negative code shows a blocking message under the header instead of failing later in the native loader. A build without the core reports valid, so it can never reject a model on a check that did not run. | WIRED |
 | T45 memory | `GgufHeader.kvBytes()` now asks `RustCore.kvBytes` for the cache size of the file being approved, using its own layer/width geometry; `GgufHeader.fit` (the dialog's OOM verdict) uses it. Identical arithmetic when the core is absent. `RamBudgetEstimator` keeps its calibrated `KV_BYTES_PER_TOKEN` because `ModelInfo` carries no KV geometry, so the pre-load gate is unchanged and no invented geometry is passed to it. | WIRED (memory) |
 | T45 scheduler | `scheduler::Arbiter` is not wired. Reason: `EngineCoordinator` already implements the same generation-token lease, and mirroring a second arbiter across JNI would create two sources of truth for the one decision that must never disagree (who may touch native state). Wiring it requires moving the lease itself into Rust — an EngineCoordinator rewrite with its own concurrency tests, not a bolt-on. `scheduler.rs` remains the validated reference with 9 unit tests. | NOT WIRED — disclosed |
-| T46 tools | `ToolCallBudget.decide/clampResult` gate the `/calc` call: per-turn cap, input cap, result clamp. | WIRED |
-| T47 vision | `MultimodalBudget.describe` records pixels, decode time and budget verdict for every vision turn. | WIRED |
-| T48 bench | `BenchmarkScore.of/label` recorded as `TURN_PROFILE` per measured turn. | WIRED |
+| T46 tools | `ToolOrchestrator.runTurn` (`plugins/ToolOrchestrator.kt`) runs `/calc` as a strict JSON request validated against `ToolSpec`; deny-all approver; `ToolCallBudget.decide/clampResult` remain the cross-message cap and result clamp (`ChatViewModel.kt` ~3003–3018). Not compiled locally; `ToolOrchestratorTest.kt` (11) pending CI. | WIRED (CI pending) |
+| T47 vision | `MultimodalBudget.describe` records pixels, decode time and budget verdict for every vision turn. TTS synth/play timing via `MultimodalBudget.describeStages` (`MediaPipeTtsBackend.speak`). ASR stage metrics NOT DONE. | WIRED (CI pending); ASR NOT DONE |
+| T48 bench | `BenchmarkScore.of/label` recorded as `TURN_PROFILE` per measured turn. Measured result does NOT write a `PresetProfile` (NOT DONE). | WIRED (diagnostics only); measured autotuning NOT DONE |
 | T49 stability | `PromptAllocationTest` covers T43/T46/T48 policy. | WIRED (JVM tests not executed locally) |
 
 Verified in this session: `cargo fmt`, `cargo clippy --all-targets --release -- -D warnings`, `cargo test --release`, and the arm64 static-library symbol list now includes `lb_stream_new`, `lb_stream_feed` and `lb_stream_free`; `rust_bridge.cpp` compiles with `-Wall -Wextra -fsyntax-only` both with and without `-DLITTLEBIT_RUST_CORE`.
@@ -215,7 +215,7 @@ implementations of the same tag machine would drift, and the fallback path is th
 T43 window allocation, T44 GGUF pre-flight (window-ended codes are inconclusive), T46 tool budget, T47 vision
 budget, T48 benchmark score. APK workflow now builds and links the Rust core and fails if it did not.
 
-**Open work, in priority order:**
+**Open work (superseded by the T45–T49 batch below; current status in `TASKS.md`):**
 1. T45 — the Rust `Arbiter` is not the owner; `EngineCoordinator` still holds its own lease/use state. Target:
    exactly one authority at runtime, chosen once (Rust when the core is present, Kotlin otherwise), never both.
 2. `InferencePlan.useMmap` / `kvQ8` / `prefillThreads` / `microBatch` are computed but `nativeLoadModel`
@@ -318,6 +318,8 @@ Deferred recovery: `claimEngine` (~2532), `releaseEngine` (~2562) and the image 
 - Rust: `cargo fmt --check` OK, `cargo clippy --all-targets --release -D warnings` clean, `cargo test --release` 64 passed, `scripts/verify-jni-exports.py` → 39 externals exported.
 
 ### T48 presets
+
+**Status:** PARTIAL. Heuristic preset selection and profile persistence are implemented. Measured autotuning is NOT DONE: `vm.benchmark` (~4683) records per-turn `BenchmarkScore` in diagnostics only, and `PresetProfileStore` saves only `livePreset`. No speedup is claimed.
 - `PresetRecommender.kt` (pure recommender; caps only, planner can only lower).
 - `PresetProfile.kt`: `PresetProfileCodec` VERSION 1 (`java.util.Base64`, minSdk 28), `PresetProfileStore` (SharedPreferences `littlebit_preset_profiles`), invalidated on hardware or model identity change.
 - `ChatViewModel.kt` ~2266–2280 loads or recommends and saves the preset; `loadThreads`/`loadBatch` passed as `min` caps.
@@ -325,6 +327,8 @@ Deferred recovery: `claimEngine` (~2532), `releaseEngine` (~2562) and the image 
 - Store invalidation needs an Android `Context`: NOT RUN (recorded limit).
 
 ### T47 multimodal
+
+**Status:** PARTIAL (source, CI-unverified). Vision buffer reuse and decode/convert timing are in place. TTS synth/play stage timing was added in `MediaPipeTtsBackend.speak`. ASR stage metrics are NOT DONE: `MediaPipeAsrEngine.workerLoop` has no stage hook and was left unchanged, since adding timing that cannot be compiled here was not justified. Device timing: NOT RUN.
 - `VisionImagePreprocessor.toRgb` reuses a per-thread pixel `IntArray` (`scratchFor`); decode and convert timed separately (`decodeMs`/`convertMs`).
 - `MultimodalBudget.describe(width,height,decodeMs,convertMs=0)`; `MultimodalBudgetTest.kt` (5 tests). **Not run locally.**
 - Device timing: NOT RUN.

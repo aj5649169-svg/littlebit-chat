@@ -43,4 +43,13 @@ class MultimodalBudgetTest {
         val line = MultimodalBudget.describe(2048, 2048, decodeMs = 90L)
         assertEquals("decode=90ms convert=0ms px=2048x2048=4194304 over-budget", line)
     }
+
+    @Test
+    fun `describeStages lists stages in order and clamps negative durations to zero`() {
+        val line = MultimodalBudget.describeStages(
+            "tts",
+            listOf("synth" to 120L, "play" to -5L),
+        )
+        assertEquals("tts synth=120ms play=0ms", line)
+    }
 }

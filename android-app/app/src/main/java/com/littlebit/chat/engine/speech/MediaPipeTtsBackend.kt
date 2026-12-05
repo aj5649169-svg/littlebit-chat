@@ -1,7 +1,9 @@
 package com.littlebit.chat.engine.speech
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
+import com.littlebit.chat.engine.vision.MultimodalBudget
 import com.google.mediapipe.tasks.audio.texttospeech.SynthesisOptions
 import com.google.mediapipe.tasks.audio.texttospeech.TextToSpeech
 import kotlinx.coroutines.CancellationException
@@ -142,6 +144,7 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
                 if (closing) return false
                 diagnostic = null
                 player.beginRequest()
+                val startedAt = SystemClock.elapsedRealtime()
                 val audio = try {
                     withContext(Dispatchers.IO) {
                         tts.synthesizeAsync(
@@ -162,6 +165,7 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
                 // A null result means synthesis was cancelled or rejected; the
                 // queue treats it as "not spoken" and the controller stops.
                 val result = audio ?: return false
+                val synthMs = SystemClock.elapsedRealtime() - startedAt
                 try {
                     withContext(Dispatchers.IO) {
                         check(result.samples.isNotEmpty()) { "Kokoro produced no audio." }
@@ -172,6 +176,18 @@ class MediaPipeTtsBackend(private val context: Context) : TtsBackend {
                             pitch = config.pitch,
                         )
                     }.also { if (!it) diagnostic = "Kokoro audio playback could not complete." }
+                        .also {
+                            Log.d(
+                                TAG,
+                                MultimodalBudget.describeStages(
+                                    "tts",
+                                    listOf(
+                                        "synth" to synthMs,
+                                        "play" to SystemClock.elapsedRealtime() - startedAt - synthMs,
+                                    ),
+                                ),
+                            )
+                        }
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (error: Exception) {

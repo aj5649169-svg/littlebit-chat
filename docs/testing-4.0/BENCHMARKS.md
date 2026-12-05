@@ -39,6 +39,8 @@ speedup percentage is asserted anywhere in this branch.
 
 ## T48 status: candidate preset selection and profile persistence wired (CI-unverified on device)
 
+**NOT DONE:** measured-benchmark autotuning. The per-turn `BenchmarkScore` is recorded in diagnostics only; no measured result is written to `PresetProfileStore`, so the saved profile is still the heuristic `livePreset`. No speedup is claimed.
+
 * Selection: `PresetRecommender.recommend` (`android-app/app/src/main/java/com/littlebit/chat/engine/PresetRecommender.kt`)
   chooses a candidate preset from the device facts and the fit tier. It runs at model load in
   `ChatViewModel.kt` (~2266–2280), with no benchmark run.

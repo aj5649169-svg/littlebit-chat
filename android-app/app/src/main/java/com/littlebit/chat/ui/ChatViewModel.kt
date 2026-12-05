@@ -3003,11 +3003,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 val answer = when (decision) {
                                     is com.littlebit.chat.plugins.ToolCallBudget.Decision.Reject ->
                                         decision.refusal.message
-                                    is com.littlebit.chat.plugins.ToolCallBudget.Decision.Run ->
-                                        com.littlebit.chat.plugins.ToolCallBudget.clampResult(
-                                            com.littlebit.chat.plugins.PluginRegistry.calculator
-                                                .execute(decision.call.input),
+                                    is com.littlebit.chat.plugins.ToolCallBudget.Decision.Run -> {
+                                        val request = """{"tool":"calculator","args":{"expression":""" +
+                                            com.littlebit.chat.net.JsonScan.quote(decision.call.input) + "}}"
+                                        val trace = com.littlebit.chat.plugins.ToolOrchestrator.runTurn(
+                                            requests = listOf(request),
+                                            tools = com.littlebit.chat.plugins.ToolOrchestrator.builtinTools,
+                                            approver = com.littlebit.chat.plugins.ToolOrchestrator.ToolApprover { _, _ -> false },
                                         )
+                                        when (val step = trace.steps.single()) {
+                                            is com.littlebit.chat.plugins.ToolOrchestrator.Step.Ran -> step.result
+                                            is com.littlebit.chat.plugins.ToolOrchestrator.Step.Refused -> step.refusal.message
+                                        }
+                                    }
                                 }
                                 ui {
                                     currentMessages.add(ChatMessage("assistant", answer))

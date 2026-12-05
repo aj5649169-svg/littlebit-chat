@@ -35,4 +35,18 @@ object MultimodalBudget {
         val verdict = if (fits(width, height)) "ok" else "over-budget"
         return "decode=${decodeMs}ms convert=${convertMs}ms px=${width}x$height=${width.toLong() * height} $verdict"
     }
+
+    /**
+     * One-line diagnostic for a multi-stage operation (speech synthesis or
+     * recognition). Each stage is reported as `name=ms` in the order given, and
+     * negative durations (clock anomalies) are clamped to zero so a log line is
+     * never misleading. Stages that did not run should be omitted by the caller.
+     */
+    fun describeStages(operation: String, stages: List<Pair<String, Long>>): String =
+        buildString {
+            append(operation)
+            for ((name, ms) in stages) {
+                append(' ').append(name).append('=').append(ms.coerceAtLeast(0L)).append("ms")
+            }
+        }
 }

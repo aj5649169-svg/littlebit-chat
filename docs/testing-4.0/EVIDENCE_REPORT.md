@@ -40,10 +40,10 @@ Limit: Kotlin cannot be compiled locally. All JVM tests above run in CI only and
 | T43 KV cache | PARTIAL | disk persistence manual-only; restore fails closed (`tryWarmKvCache` ~5130) |
 | T44 model/projector compatibility | PARTIAL | see `COMPATIBILITY.md` |
 | T45 memory arbitration | PARTIAL | Rust ownership authority; prewarm/benchmark memory arbitration NOT DONE |
-| T46 bounded tool orchestration | PARTIAL | no further change identified |
-| T47 multimodal buffers and stage timing | PASS (source, CI tests) | `VisionImagePreprocessor.kt` `scratchFor`, `decodeMs`/`convertMs`; `MultimodalBudgetTest.kt` |
+| T46 bounded tool orchestration | PARTIAL (source; CI-unverified) | `plugins/ToolOrchestrator.kt` (strict JSON, typed specs, approver gate, MAX_STEPS=4, 10 s turn timeout, 1024-char request cap); `/calc` routed via `ChatViewModel.kt` ~3003–3018 with deny-all approver; `ToolOrchestratorTest.kt` 11 tests. Only the calculator is registered; no other tools added. Kotlin not compiled locally. |
+| T47 multimodal buffers and stage timing | PARTIAL (source; CI-unverified) | `VisionImagePreprocessor.kt` `scratchFor`, `decodeMs`/`convertMs`; `MultimodalBudget.describeStages`; TTS synth/play timing in `MediaPipeTtsBackend.speak` ~147–190; `MultimodalBudgetTest.kt` 6 tests. ASR stage metrics: NOT DONE (`MediaPipeAsrEngine.workerLoop` has no stage hook). |
 | T47 device timing | NOT RUN | needs hardware |
-| T48 preset selection, persistence, invalidation | PASS (source, CI tests) | `PresetRecommender.kt`, `PresetProfile.kt`, `ChatViewModel.kt` ~2266–2280; `PresetRecommenderTest.kt` |
+| T48 preset selection, persistence, invalidation | PARTIAL (source, CI tests) — heuristic presets only; measured-benchmark autotuning NOT DONE (`PresetProfileStore` saves only `livePreset`; `vm.benchmark` ~4683 never writes a profile) | `PresetRecommender.kt`, `PresetProfile.kt`, `ChatViewModel.kt` ~2266–2280; `PresetRecommenderTest.kt` |
 | T48 store invalidation on device | NOT RUN | needs Android `Context` |
 | T49 regression and stability | PARTIAL | Rust 64 tests + C harness PASS; Kotlin tests CI only; device stability NOT RUN |
 
