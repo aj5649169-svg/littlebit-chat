@@ -670,3 +670,15 @@ standard source set, no new permission.
 - **Tests:** `RichSpecParserTest` (8 JVM tests) — URL/host rules incl. scheme
   rejection, coordinate ranges, chart kinds and limits, unicode labels, math.
 - **Not run:** device rendering, WebView behaviour on a physical device.
+
+## T48 identity correction (2026-12-05)
+
+The benchmark stored each run under the identity cached by `load()`, so a
+CPU/Vulkan switch or a changed GPU gate attributed the numbers to a
+configuration that never ran. The identity is now rebuilt at measurement time
+from the live facts, the GPU layers the run actually used and the shared
+`buildPresetConfigTag`/`buildPresetBackendTag` helpers, which also add threads
+and batch to the key. `load()` uses the same helpers, so lookup and storage
+cannot drift. A stopped, thermically blocked (live preset below the measured
+one) or truncated (<16 tokens) run is recorded as `MEASURED_SKIPPED` and never
+persisted. Device measurement still `NOT RUN`.

@@ -68,7 +68,10 @@ object RichSpecParser {
 
     fun isRichLanguage(language: String): Boolean = language.trim().lowercase() in LANGUAGES
 
+    const val MAX_BODY_CHARS = 8_000
+
     fun parse(body: String): RichSpec? {
+        if (body.length > MAX_BODY_CHARS) return null
         val lines = body.lines()
         val headers = HashMap<String, String>(8)
         val data = ArrayList<String>(16)
@@ -80,7 +83,9 @@ object RichSpecParser {
             if (sep > 0) {
                 val key = line.substring(0, sep).trim().lowercase()
                 if (key in HEADER_KEYS) {
-                    headers[key] = line.substring(sep + 1).trim()
+                    // A duplicated field is ambiguous, so the whole block falls
+                    // back to Markdown instead of letting the last one win.
+                    if (headers.put(key, line.substring(sep + 1).trim()) != null) return null
                     continue
                 }
             }
@@ -160,14 +165,36 @@ object RichSpecParser {
         val url = raw.trim()
         if (url.isEmpty() || url.length > MAX_URL_CHARS) return null
         if (url.any { it.isWhitespace() || it.isISOControl() }) return null
-        if (!url.startsWith("https://", ignoreCase = true)) return null
-        val authority = url.substringAfter("https://", "").substringBefore('/')
-        if (authority.isEmpty() || '@' in authority) return null
-        val host = authority.substringBefore(':')
-        if (host.isEmpty() || '.' !in host || host.startsWith('.') || host.endsWith('.')) return null
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+        if (!uri.scheme.equals("https", ignoreCase = true)) return null
+        if (uri.userInfo != null || uri.rawAuthority.isNullOrBlank()) return null
+        val host = uri.host?.lowercase() ?: return null
+        if (host.isEmpty() || '.' !in host) return null
+        if (host.startsWith('.') || host.endsWith('.') || host.contains("..")) return null
         if (host.any { !(it.isLetterOrDigit() || it == '.' || it == '-') }) return null
-        return url
+        if (host == "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return null
+        if (host.endsWith(".localhost") || host.endsWith(".home.arpa")) return null
+        if (isPrivateOrLocalAddress(host)) return null
+        return uri.toASCIIString()
     }
+
+    /** Link-local, loopback and RFC1918 destinations are not previews. */
+    private fun isPrivateOrLocalAddress(host: String): Boolean {
+        // Only literal IPv6 addresses are prefix-checked; a domain such as
+        // fcbarcelona.com must not be mistaken for a unique-local address.
+        if (':' in host) {
+            return host == "::1" || host == "0:0:0:0:0:0:0:1" ||
+                host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")
+        }
+        val parts = host.split('.')
+        if (parts.size != 4) return false
+        val octets = parts.map { it.toIntOrNull() ?: return false }
+        if (octets.any { it !in 0..255 }) return false
+        val (a, b) = octets
+        return a == 0 || a == 10 || a == 127 || a == 169 && b == 254 ||
+            a == 192 && b == 168 || a == 172 && b in 16..31
+    }
+
 
     fun hostOf(url: String): String =
         url.substringAfter("https://", "").substringBefore('/').substringBefore(':').removePrefix("www.")

@@ -32,6 +32,11 @@ class RichSpecParserTest {
             "https://user:pw@example.com/",
             "https://localhost",
             "https://exa mple.com",
+            "https://127.0.0.1/",
+            "https://192.168.1.10/",
+            "https://10.0.0.5/",
+            "https://[::1]/",
+            "https://printer.local/",
             "https://example.com/" + "a".repeat(RichSpecParser.MAX_URL_CHARS),
         )
         for (url in bad) {
@@ -81,6 +86,8 @@ class RichSpecParserTest {
     fun `malformed or unsupported output yields null so Markdown is used`() {
         assertNull(RichSpecParser.parse(""))
         assertNull(RichSpecParser.parse("type: video\nurl: https://example.com"))
+        assertNull("duplicate field", RichSpecParser.parse("type: link\nurl: https://a.com\nurl: https://b.com"))
+        assertNull("oversized", RichSpecParser.parse("type: link\nurl: https://a.com\n" + "x".repeat(RichSpecParser.MAX_BODY_CHARS)))
         assertNull(RichSpecParser.parse("just prose"))
         assertTrue(RichSpecParser.isRichLanguage("littlebit-rich"))
         assertTrue(!RichSpecParser.isRichLanguage("chart"))

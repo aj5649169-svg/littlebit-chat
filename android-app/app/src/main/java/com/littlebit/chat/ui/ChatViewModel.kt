@@ -2349,13 +2349,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val presetFit = RamBudgetEstimator.deviceFit(file.length(), totalRam.coerceAtLeast(1L)).tier
             val livePreset = PresetRecommender.recommend(presetFacts, presetFit)
             val presetModel = PresetRecommender.modelKey(file.name, file.length())
-            val presetConfigTag = "c${requestedContext}_g${requestedGpu}_f${if (settings.flash) 1 else 0}"
-            val presetBackendTag = if (requestedGpu > 0 && presetFacts.vulkan) {
-                "vk_${presetFacts.gpuFamily.label}"
-            } else {
-                "cpu"
-            }
-            val presetEngineVersion = "${com.littlebit.chat.BuildConfig.VERSION_CODE}_${RustCore.ABI_VERSION}"
+            val presetConfigTag = buildPresetConfigTag(requestedGpu)
+            val presetBackendTag = presetBackendTag(presetFacts, requestedGpu)
+            val presetEngineVersion = buildPresetEngineVersion()
             val presetHardware = PresetRecommender.profileHardwareKey(
                 facts = presetFacts,
                 backendTag = presetBackendTag,
@@ -4788,6 +4784,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         reloadLastModel()
     }
 
+    /** T48 identity inputs, shared by load and benchmark so they cannot drift. */
+    private fun buildPresetConfigTag(gpuLayers: Int): String =
+        "c${settings.contextSize}_g$gpuLayers_t${settings.threads}_b${settings.batch}_f${if (settings.flash) 1 else 0}"
+
+    private fun presetBackendTag(facts: DeviceFacts, gpuLayers: Int): String =
+        if (gpuLayers > 0 && facts.vulkan) "vk_${facts.gpuFamily.label}" else "cpu"
+
+    private fun buildPresetEngineVersion(): String =
+        "${com.littlebit.chat.BuildConfig.VERSION_CODE}_${RustCore.ABI_VERSION}"
+
     /** Stops a running benchmark from the setup dialog or the notification. */
     fun cancelBenchmark() {
         stopRequested = true
@@ -4888,9 +4894,38 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         // used. A later load selects the best measured preset
                         // for this exact hardware/model/backend, clamped by live
                         // safety; nothing is applied to the running engine here.
-                        val measuredHardware = activePresetHardware
+                        // T48: build the identity from *this* run. The cached
+                        // identity belongs to the load-time backend and gate, so
+                        // a CPU/Vulkan switch or a changed gate used to persist
+                        // the measurement under numbers it never ran with.
+                        val measuredFacts = refreshedFacts()
                         val measuredModel = activePresetModel
-                        if (measuredHardware != null && measuredModel != null) {
+                        val measuredHardware = if (measuredModel != null) {
+                            PresetRecommender.profileHardwareKey(
+                                facts = measuredFacts,
+                                backendTag = presetBackendTag(measuredFacts, requested),
+                                configTag = buildPresetConfigTag(requested),
+                                engineVersion = buildPresetEngineVersion(),
+                            )
+                        } else {
+                            null
+                        }
+                        // A throttled, stopped or truncated run is not comparable
+                        // evidence; it must never become a persisted decision.
+                        val benchLive = PresetRecommender.recommend(
+                            measuredFacts,
+                            RamBudgetEstimator.deviceFit(path.length(), benchTotalRam.coerceAtLeast(1L)).tier,
+                        )
+                        val activeForBench = activePreset
+                        val thermalBlocked = activeForBench != null && benchLive != null &&
+                            benchLive.ordinal < activeForBench.ordinal
+                        if (thermalBlocked || stopRequested || result.tokens < 16) {
+                            Diagnostics.record(
+                                "preset",
+                                "MEASURED_SKIPPED",
+                                "thermal=$thermalBlocked stopped=$stopRequested tokens=${result.tokens}",
+                            )
+                        } else if (measuredHardware != null && measuredModel != null) {
                             val measurement = PresetMeasurement(
                                 preset = activePreset ?: CandidatePreset.BALANCED,
                                 tokensPerSec = result.tokensPerSec,

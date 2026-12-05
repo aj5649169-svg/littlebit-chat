@@ -597,7 +597,10 @@ internal object MathFormatter {
                 match.groupValues[2].removePrefix("+").forEach { digit -> append(SUPER_MAP[digit] ?: digit) }
             }
         }
-        return normalized.replace(Regex(" {2,}"), " ").trim()
+        val collapsed = normalized.replace(Regex(" {2,}"), " ").trim()
+        // A command we do not know would otherwise render as stray backslashes
+        // with its braces stripped. Keep the source readable instead.
+        return if (Regex("\\\\[A-Za-z]").containsMatchIn(collapsed)) rawTex.trim() else collapsed
     }
 
     private fun extractBraceGroup(s: String, openIndex: Int): Pair<String, Int>? {
