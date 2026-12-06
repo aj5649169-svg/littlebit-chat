@@ -12,7 +12,7 @@
 
 LittleBit Chat — Product Showcase
 
-https://youtu.be/oUc0PPcB89I
+https://littlebit-chat-showcase-p43use.freebuff.site/
 
 ## Editions
 
