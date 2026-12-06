@@ -10,6 +10,10 @@
 
 ---
 
+LittleBit Chat — Product Showcase
+
+https://youtu.be/oUc0PPcB89I
+
 ## Editions
 
 | Edition | Package ID | Network permissions | Capabilities |
