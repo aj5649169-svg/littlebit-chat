@@ -1,7 +1,6 @@
 package com.littlebit.chat.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -10,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +45,8 @@ private const val GIB = 1024f * 1024f * 1024f
 @Composable
 internal fun PocketStationSettings(vm: ChatViewModel) {
     val pocket = vm.pocket
+    // Model Hub may have imported a GGUF since the SDK was created.
+    LaunchedEffect(Unit) { vm.refreshPocketModels() }
     SettingPanel("Pocket Station") {
         V4SettingRow(
             title = "Enable Pocket Station",
