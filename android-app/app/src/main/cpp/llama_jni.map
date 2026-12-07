@@ -14,11 +14,15 @@
  * Only the JNI surface and the Rust policy ABI that CI verifies may leave this
  * library. Everything else, including llama_*, ggml_* and libc++ template
  * instantiations, becomes local and can no longer be interposed.
+ *
+ * A wildcard that matches nothing is legal here, but naming a symbol that this
+ * translation unit does not define is a hard link error, so the hooks below are
+ * exactly the ones llama_jni.cpp defines (JNI_OnLoad only; it has no
+ * JNI_OnUnload).
  */
 {
   global:
     JNI_OnLoad;
-    JNI_OnUnload;
     Java_*;
     /* rust/littlebit-core C ABI, checked by the APK workflow. */
     lb_*;
