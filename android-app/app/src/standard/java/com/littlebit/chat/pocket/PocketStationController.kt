@@ -119,6 +119,15 @@ internal class PocketStationController(context: Context) : PocketStationClient {
      */
     private var pendingRebuild = false
     private var diagnostics: Diagnostics = Diagnostics()
+
+    /**
+     * Last memory sample, with the wall-clock moment this app read it from the
+     * SDK poll. Null until the first poll arrives and again after teardown, so a
+     * closed handle can never leave a number on screen. The budget is stored
+     * inside the sample so the verdict always compares the reading with the
+     * budget that was declared at the same time.
+     */
+    private var memorySample: PocketMemoryReport? = null
     private var modelLabel: String? = null
     private var modelBytes = 0L
     private var notice: String? = null
@@ -200,6 +209,9 @@ internal class PocketStationController(context: Context) : PocketStationClient {
             )
             workerBudgetBytes = clamped
             preferences.edit().putLong(KEY_BUDGET, clamped).apply()
+            // Same reading, new budget: keep the capture time so a sample that
+            // is already old stays labelled old instead of looking re-measured.
+            memorySample = memorySample?.copy(budgetBytes = clamped)
             applyConfigChangeLocked("budget")
             publish()
         }
@@ -240,6 +252,20 @@ internal class PocketStationController(context: Context) : PocketStationClient {
             val sdk = ensureSdkLocked() ?: return@launch
             if (role != PocketRole.WORKER) {
                 fail("Switch this phone to the Worker Phone role first.")
+                return@launch
+            }
+            // The diagnostics flow is a StateFlow, so read its current value at
+            // decision time instead of trusting the last snapshot the UI got.
+            // A budget larger than the memory the SDK reports is the one case
+            // where starting is pointless: the worker cannot allocate it.
+            val sample = sampleOf(sdk.diagnostics.value)
+            memorySample = sample
+            if (sample.verdict() == PocketBudgetVerdict.EXCEEDS) {
+                fail(
+                    "The SDK reports ${pocketBytes(sample.freeBytes)} free memory, but the worker budget " +
+                        "is ${pocketBytes(workerBudgetBytes)}. Lower the budget before starting the worker.",
+                )
+                publish()
                 return@launch
             }
             notice = "Starting the worker…"
@@ -624,6 +650,9 @@ internal class PocketStationController(context: Context) : PocketStationClient {
         pendingRebuild = false
         sdkState = State.DISABLED
         diagnostics = Diagnostics()
+        // No handle means no poll: drop the sample instead of letting the last
+        // reading age into a number the user could mistake for a live one.
+        memorySample = null
         if (instance != null) {
             // A close under an in-flight generation would tear down the relay
             // socket the decoder is reading from. Cancel first so the SDK ends
@@ -645,6 +674,7 @@ internal class PocketStationController(context: Context) : PocketStationClient {
             launch {
                 instance.diagnostics.collect {
                     diagnostics = it
+                    memorySample = sampleOf(it)
                     publish()
                 }
             }
@@ -658,6 +688,21 @@ internal class PocketStationController(context: Context) : PocketStationClient {
             }
         }
     }
+
+    /**
+     * Snapshots the poll's memory fields with the moment they were read.
+     *
+     * `Diagnostics` reports `0` for a field it has not sampled, and the poll
+     * itself ticks every `POLL_TIMEOUT_MS = 250` ms, so the stamp is the moment
+     * this app observed the value rather than a claim about the allocation.
+     */
+    private fun sampleOf(source: Diagnostics): PocketMemoryReport = PocketMemoryReport(
+        cacheBytes = source.cacheBytes,
+        freeBytes = source.controllerFreeBytes,
+        budgetBytes = workerBudgetBytes,
+        activeGeneration = source.activeGeneration,
+        capturedAtMillis = System.currentTimeMillis(),
+    )
 
     private fun refreshModelsLocked() {
         localModels = runCatching {
@@ -752,6 +797,13 @@ internal class PocketStationController(context: Context) : PocketStationClient {
         // against the diagnostics instance so a streaming turn does not rebuild
         // the same rows, and only map again when the SDK reports new placement.
         val placement = placementRows(diagnostics)
+        val now = System.currentTimeMillis()
+        // No sample at all still describes "nothing reported", never a zero
+        // figure: the report is stamped now, unreported, and therefore not live.
+        val memory = (memorySample ?: PocketMemoryReport(
+            budgetBytes = workerBudgetBytes,
+            capturedAtMillis = now,
+        )).describe(now)
         val modelReady = phase == PocketPhase.READY || phase == PocketPhase.SERVING ||
             phase == PocketPhase.GENERATING
         _state.value = PocketSnapshot(
@@ -776,6 +828,7 @@ internal class PocketStationController(context: Context) : PocketStationClient {
             workerBudgetBytes = workerBudgetBytes,
             workerThreads = workerThreads,
             placement = placement,
+            memory = memory,
             workerLatencyMs = diagnostics.workerLatencyMs,
             reuseReason = diagnostics.lastMetrics?.reuseReason,
             busy = busy,

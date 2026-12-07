@@ -21,6 +21,7 @@ import com.littlebit.chat.pocket.POCKET_MAX_WORKER_BUDGET
 import com.littlebit.chat.pocket.POCKET_MAX_WORKER_THREADS
 import com.littlebit.chat.pocket.POCKET_MIN_WORKER_BUDGET
 import com.littlebit.chat.pocket.POCKET_MIN_WORKER_THREADS
+import com.littlebit.chat.pocket.PocketBudgetVerdict
 import com.littlebit.chat.pocket.PocketModelFile
 import com.littlebit.chat.pocket.PocketPhase
 import com.littlebit.chat.pocket.PocketRole
@@ -118,7 +119,7 @@ internal fun PocketStationSettings(vm: ChatViewModel) {
 
         SettingPanel("Worker memory & CPU") {
             Text(
-                "The budget is an explicit per-worker model memory allowance. Pocket Station never infers it from installed RAM; a plan that does not fit is refused before any weight moves.",
+                "The budget is an explicit per-worker model memory allowance. Pocket Station never infers it from installed RAM; a plan that does not fit is refused before any weight moves, and the worker will not start while the budget is larger than the free memory the SDK reports.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -153,6 +154,34 @@ internal fun PocketStationSettings(vm: ChatViewModel) {
                 "Changes apply the next time the worker starts or a model loads.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            V4Divider()
+            // Real numbers from the SDK's 250 ms diagnostics poll. They are
+            // rendered by PocketMemoryReport.describe(), which stamps an age on
+            // anything older than 5 s, so a stale reading can never read as live.
+            Text(
+                "Worker cache: ${pocket.memory.cache}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                "Free memory the SDK reports: ${pocket.memory.free}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                "Active worker generation: ${pocket.memory.active}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                pocket.memory.verdictLine,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (pocket.memory.verdict == PocketBudgetVerdict.EXCEEDS) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
             )
         }
     }

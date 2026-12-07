@@ -28,6 +28,11 @@ enum class PocketRole {
  * source set fails the build if an SDK upgrade ever narrows them, instead of the
  * UI silently offering a value the SDK rejects at load time.
  *
+ * The memory-accounting cutoffs ([POCKET_MEMORY_SAMPLE_TTL_MS],
+ * [POCKET_MEMORY_TIGHT_PERCENT]) also live here: the Settings screen and the
+ * Standard controller must agree on when a sample is stale and when a budget is
+ * tight, and both are pinned by `PocketMemoryReportTest`.
+ *
  * They live here, not in the Standard controller, because the Settings screen
  * (shared) needs the same numbers the clamps use.
  */
@@ -39,6 +44,22 @@ const val POCKET_MIN_WORKER_BUDGET = 512L * 1024L * 1024L
 const val POCKET_MAX_WORKER_BUDGET = 8L * 1024L * 1024L * 1024L
 const val POCKET_MIN_WORKER_THREADS = 1
 const val POCKET_MAX_WORKER_THREADS = 8
+
+/**
+ * How long one diagnostics sample stays live.
+ *
+ * The SDK publishes [org.pocketstation.sdk.Diagnostics] on a poll that ticks
+ * every `POLL_TIMEOUT_MS = 250` ms, so a live sample is never older than a few
+ * ticks. Twenty ticks is the cutoff: an older reading is still shown, but only
+ * as an age-stamped historical sample, never as the current free memory.
+ */
+const val POCKET_MEMORY_SAMPLE_TTL_MS = 5_000L
+
+/** Share of free memory a worker budget may claim before it counts as tight. */
+const val POCKET_MEMORY_TIGHT_PERCENT = 85L
+
+/** Shown where the SDK has no reading at all (its `Long` fields use 0 for that). */
+const val POCKET_MEMORY_NOT_REPORTED = "not reported yet"
 
 enum class PocketPhase {
     DISABLED,
@@ -92,6 +113,12 @@ data class PocketSnapshot(
     val workerBudgetBytes: Long = 2L * 1024L * 1024L * 1024L,
     val workerThreads: Int = 2,
     val placement: List<String> = emptyList(),
+    /**
+     * Real memory numbers from the SDK's diagnostics poll, already rendered for
+     * the UI. Defaults to "not reported", so a snapshot built without a sample
+     * can never display a fabricated figure.
+     */
+    val memory: PocketMemoryView = PocketMemoryView(),
     val workerLatencyMs: Long? = null,
     val reuseReason: String? = null,
     val busy: Boolean = false,
@@ -255,3 +282,140 @@ fun pocketBytes(bytes: Long): String {
     return if (unit == 0) "$bytes ${units[unit]}"
     else String.format(java.util.Locale.US, "%.1f %s", value, units[unit])
 }
+
+/** How the declared worker budget compares with the free memory the SDK reports. */
+enum class PocketBudgetVerdict {
+    /** No usable sample, or no budget declared: nothing can be decided. */
+    UNKNOWN,
+
+    /** The budget claims a comfortable share of the reported free memory. */
+    FITS,
+
+    /** The budget claims more than [POCKET_MEMORY_TIGHT_PERCENT] of it. */
+    TIGHT,
+
+    /** The budget is larger than the reported free memory; a start must fail. */
+    EXCEEDS,
+}
+
+/**
+ * One memory reading taken from the SDK's diagnostics poll.
+ *
+ * The SDK reports `cacheBytes` (the worker cache it has allocated), the free
+ * memory its device memory report carries (`controllerFreeBytes`) and
+ * `activeGeneration`; those `Long` fields use
+ * `0` when the poll has nothing to report, which [reported] treats as "no
+ * sample" instead of "zero bytes free".
+ *
+ * [capturedAtMillis] is when *this* app sampled the poll, not when the SDK last
+ * allocated: the poll ticks every 250 ms, so a live number is at most a few
+ * ticks old, and [isStale] refuses anything older than
+ * [POCKET_MEMORY_SAMPLE_TTL_MS] so an old reading is never shown as current.
+ */
+data class PocketMemoryReport(
+    val cacheBytes: Long = 0L,
+    val freeBytes: Long = 0L,
+    val budgetBytes: Long = 0L,
+    val activeGeneration: Boolean = false,
+    val capturedAtMillis: Long = 0L,
+) {
+    /** True once the SDK has reported at least one of the two byte counts. */
+    val reported: Boolean get() = cacheBytes > 0L || freeBytes > 0L
+
+    /** Age of the sample; a clock that moved backwards reports 0, never a negative age. */
+    fun ageMillis(nowMillis: Long): Long = (nowMillis - capturedAtMillis).coerceAtLeast(0L)
+
+    /**
+     * A sample is live only while it is reported *and* younger than the TTL.
+     * The comparison is strict: a sample exactly [POCKET_MEMORY_SAMPLE_TTL_MS]
+     * old is still live, one millisecond older is not.
+     */
+    fun isStale(nowMillis: Long): Boolean =
+        !reported || ageMillis(nowMillis) > POCKET_MEMORY_SAMPLE_TTL_MS
+
+    /**
+     * Compares the declared budget with the reported free memory. `EXCEEDS` is
+     * the contradiction the controller refuses to start a worker with.
+     */
+    fun verdict(): PocketBudgetVerdict {
+        if (!reported || budgetBytes <= 0L || freeBytes <= 0L) return PocketBudgetVerdict.UNKNOWN
+        return when {
+            budgetBytes > freeBytes -> PocketBudgetVerdict.EXCEEDS
+            budgetBytes * 100L > freeBytes * POCKET_MEMORY_TIGHT_PERCENT -> PocketBudgetVerdict.TIGHT
+            else -> PocketBudgetVerdict.FITS
+        }
+    }
+
+    /**
+     * Renders this sample for the settings rows.
+     *
+     * A stale sample keeps its number but gains an age suffix and drops out of
+     * [PocketMemoryView.live], so the screen can never present an old reading as
+     * the current free memory. A missing one renders as
+     * [POCKET_MEMORY_NOT_REPORTED] rather than "0 B".
+     */
+    fun describe(nowMillis: Long): PocketMemoryView {
+        val age = ageMillis(nowMillis)
+        val stale = isStale(nowMillis)
+        val suffix = if (stale && reported) " · last sample ${age / 1_000}s ago" else ""
+        return PocketMemoryView(
+            live = reported && !stale,
+            cache = if (cacheBytes <= 0L) POCKET_MEMORY_NOT_REPORTED else pocketBytes(cacheBytes) + suffix,
+            free = if (freeBytes <= 0L) POCKET_MEMORY_NOT_REPORTED else pocketBytes(freeBytes) + suffix,
+            active = when {
+                !reported -> "unknown"
+                stale -> "unknown (last sample ${age / 1_000}s ago)"
+                activeGeneration -> "yes"
+                else -> "no"
+            },
+            verdict = verdict(),
+            verdictLine = verdictLine(stale, age),
+        )
+    }
+
+    private fun verdictLine(stale: Boolean, age: Long): String {
+        val lastSample = "last sample ${age / 1_000}s ago"
+        return when (verdict()) {
+            PocketBudgetVerdict.UNKNOWN -> when {
+                !reported ->
+                    "No free-memory sample yet: the SDK reports one every 250 ms while Pocket Station runs."
+                freeBytes <= 0L ->
+                    "The SDK has not reported free memory on this phone yet, so the budget cannot be checked."
+                else -> "No worker budget declared, so there is nothing to compare with ${pocketBytes(freeBytes)}."
+            }
+            PocketBudgetVerdict.EXCEEDS -> if (stale) {
+                "Last sample ($lastSample): the budget was larger than the ${pocketBytes(freeBytes)} " +
+                    "free memory then, so the worker would refuse to start."
+            } else {
+                "The budget is larger than the ${pocketBytes(freeBytes)} free memory the SDK reports, so " +
+                    "the worker refuses to start until you lower it."
+            }
+            PocketBudgetVerdict.TIGHT -> {
+                val percent = (budgetBytes * 100L / freeBytes).coerceIn(0L, 100L)
+                if (stale) {
+                    "Last sample ($lastSample): the budget claimed $percent% of the free memory then."
+                } else {
+                    "The budget claims $percent% of the ${pocketBytes(freeBytes)} free memory the SDK " +
+                        "reports. Start only after closing other apps."
+                }
+            }
+            PocketBudgetVerdict.FITS -> if (stale) {
+                "Last sample ($lastSample): the budget fitted the free memory then."
+            } else {
+                "Fits in the ${pocketBytes(freeBytes)} free memory the SDK reports."
+            }
+        }
+    }
+}
+
+/** The rendered memory rows of Settings → Pocket Station. */
+data class PocketMemoryView(
+    /** True only for a reported sample younger than [POCKET_MEMORY_SAMPLE_TTL_MS]. */
+    val live: Boolean = false,
+    val cache: String = POCKET_MEMORY_NOT_REPORTED,
+    val free: String = POCKET_MEMORY_NOT_REPORTED,
+    val active: String = "unknown",
+    val verdict: PocketBudgetVerdict = PocketBudgetVerdict.UNKNOWN,
+    val verdictLine: String =
+        "No free-memory sample yet: the SDK reports one every 250 ms while Pocket Station runs.",
+)
