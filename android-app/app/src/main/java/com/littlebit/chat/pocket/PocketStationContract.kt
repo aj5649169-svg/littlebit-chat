@@ -301,9 +301,10 @@ enum class PocketBudgetVerdict {
 /**
  * One memory reading taken from the SDK's diagnostics poll.
  *
- * The SDK reports `cacheBytes` (the worker cache it has allocated), the free
- * memory its device memory report carries (`controllerFreeBytes`) and
- * `activeGeneration`; those `Long` fields use
+ * The SDK reports `cacheBytes` (what the worker cache it owns currently holds;
+ * the same cache its `nativeCacheStats` reports and `nativeCachePrune` can
+ * shrink), the free memory its device memory report carries
+ * (`controllerFreeBytes`) and `activeGeneration`; those `Long` fields use
  * `0` when the poll has nothing to report, which [reported] treats as "no
  * sample" instead of "zero bytes free".
  *
@@ -374,7 +375,7 @@ data class PocketMemoryReport(
     }
 
     private fun verdictLine(stale: Boolean, age: Long): String {
-        val lastSample = "last sample ${age / 1_000}s ago"
+        val lastSample = "${age / 1_000}s ago"
         return when (verdict()) {
             PocketBudgetVerdict.UNKNOWN -> when {
                 !reported ->
