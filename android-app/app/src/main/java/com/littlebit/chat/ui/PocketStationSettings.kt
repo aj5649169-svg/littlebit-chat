@@ -17,6 +17,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.littlebit.chat.pocket.POCKET_MAX_WORKER_BUDGET
+import com.littlebit.chat.pocket.POCKET_MAX_WORKER_THREADS
+import com.littlebit.chat.pocket.POCKET_MIN_WORKER_BUDGET
+import com.littlebit.chat.pocket.POCKET_MIN_WORKER_THREADS
 import com.littlebit.chat.pocket.PocketModelFile
 import com.littlebit.chat.pocket.PocketPhase
 import com.littlebit.chat.pocket.PocketRole
@@ -125,9 +129,11 @@ internal fun PocketStationSettings(vm: ChatViewModel) {
                 label = "Worker model budget",
                 value = budget,
                 display = pocketBytes((budget * GIB).toLong()),
-                valueRange = 0.5f..8f,
+                valueRange = (POCKET_MIN_WORKER_BUDGET / GIB.toDouble()).toFloat()..
+                    (POCKET_MAX_WORKER_BUDGET / GIB.toDouble()).toFloat(),
                 steps = 29,
-                detail = "Coarse, operator-declared capacity. 0.5–8 GiB.",
+                detail = "Coarse, operator-declared capacity. " +
+                    "${pocketBytes(POCKET_MIN_WORKER_BUDGET)}–${pocketBytes(POCKET_MAX_WORKER_BUDGET)}.",
                 onValueChange = { budget = it },
                 onValueChangeFinished = { vm.setPocketWorkerBudget((budget * GIB).toLong()) },
             )
@@ -138,7 +144,7 @@ internal fun PocketStationSettings(vm: ChatViewModel) {
                 label = "Worker CPU threads",
                 value = threads,
                 display = "${threads.toInt()}",
-                valueRange = 1f..8f,
+                valueRange = POCKET_MIN_WORKER_THREADS.toFloat()..POCKET_MAX_WORKER_THREADS.toFloat(),
                 steps = 6,
                 onValueChange = { threads = it },
                 onValueChangeFinished = { vm.setPocketWorkerThreads(threads.toInt()) },

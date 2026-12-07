@@ -5,6 +5,7 @@ import com.littlebit.chat.pocket.PocketRole
 import com.littlebit.chat.pocket.PocketSnapshot
 import com.littlebit.chat.pocket.PocketStationClient
 import com.littlebit.chat.pocket.PocketWorker
+import com.littlebit.chat.pocket.PocketWorkerCodec
 import com.littlebit.chat.pocket.pocketBytes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -80,6 +81,53 @@ class PocketStationContractTest {
         )
         assertEquals("worker-1", worker.id)
         assertTrue(worker.paired)
+    }
+
+    // ---------------------------------------------------------------- persistence
+
+    @Test
+    fun `a paired worker survives the prefs round trip`() {
+        val workers = listOf(
+            PocketWorker(id = "w-1", name = "Pixel 8", host = "192.168.1.4", port = 51234, paired = true),
+            PocketWorker(id = "w-2", name = "", host = "10.0.0.7", port = 1, paired = true),
+        )
+        assertEquals(workers, PocketWorkerCodec.decode(PocketWorkerCodec.encode(workers)))
+    }
+
+    @Test
+    fun `separators and non-ascii in a device name cannot split a record`() {
+        val worker = PocketWorker(
+            id = "w|1",
+            name = "Pixel | Küche 🔥",
+            host = "fe80::1",
+            port = 65535,
+            paired = true,
+        )
+        assertEquals(listOf(worker), PocketWorkerCodec.decode(PocketWorkerCodec.encode(listOf(worker))))
+    }
+
+    @Test
+    fun `a corrupt stored line is dropped without losing the paired workers`() {
+        val good = PocketWorker(id = "w", name = "Worker", host = "10.0.0.2", port = 9, paired = true)
+        val raw = PocketWorkerCodec.encode(listOf(good)) + "\nnot-base64|AAAA\n|||\n"
+        assertEquals(listOf(good), PocketWorkerCodec.decode(raw))
+    }
+
+    @Test
+    fun `a stored worker with an impossible port is rejected`() {
+        assertTrue(PocketWorkerCodec.decode(PocketWorkerCodec.encode(listOf(
+            PocketWorker(id = "w", name = "n", host = "h", port = 0, paired = true),
+        ))).isEmpty())
+        assertTrue(PocketWorkerCodec.decode(PocketWorkerCodec.encode(listOf(
+            PocketWorker(id = "w", name = "n", host = "h", port = 70_000, paired = true),
+        ))).isEmpty())
+    }
+
+    @Test
+    fun `no stored list decodes to no workers`() {
+        assertTrue(PocketWorkerCodec.decode(null).isEmpty())
+        assertTrue(PocketWorkerCodec.decode("").isEmpty())
+        assertTrue(PocketWorkerCodec.decode("   \n  ").isEmpty())
     }
 
     private fun snapshot(phase: PocketPhase) = PocketSnapshot(

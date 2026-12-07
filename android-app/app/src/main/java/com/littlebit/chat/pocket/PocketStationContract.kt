@@ -19,6 +19,27 @@ enum class PocketRole {
     WORKER,
 }
 
+/**
+ * Settings bands for the distributed session.
+ *
+ * These are deliberately conservative and must stay inside the SDK's own limits
+ * (`SdkConfig.MIN_BUDGET`/`MAX_BUDGET`, `PocketStation.MAX_CONTEXT`/
+ * `MAX_TOKENS`/`MAX_WORKERS`). `PocketStationSdkBandTest` in the Standard test
+ * source set fails the build if an SDK upgrade ever narrows them, instead of the
+ * UI silently offering a value the SDK rejects at load time.
+ *
+ * They live here, not in the Standard controller, because the Settings screen
+ * (shared) needs the same numbers the clamps use.
+ */
+const val POCKET_MIN_CONTEXT = 512
+const val POCKET_MAX_CONTEXT = 16_384
+const val POCKET_MAX_TOKENS = 4_096
+const val POCKET_MAX_WORKERS = 4
+const val POCKET_MIN_WORKER_BUDGET = 512L * 1024L * 1024L
+const val POCKET_MAX_WORKER_BUDGET = 8L * 1024L * 1024L * 1024L
+const val POCKET_MIN_WORKER_THREADS = 1
+const val POCKET_MAX_WORKER_THREADS = 8
+
 enum class PocketPhase {
     DISABLED,
     IDLE,
@@ -184,6 +205,41 @@ interface PocketStationClient {
         override fun clearNotice() = Unit
         override fun shutdown() = Unit
     }
+}
+
+/**
+ * Persisted wire format of the paired-worker list.
+ *
+ * One worker per line, four Base64 fields separated by `|`. Base64 never emits
+ * `|`, so a device name, a user label or a bracketed IPv6 host cannot break the
+ * split; a line that fails to decode, or that carries an impossible port, is
+ * dropped instead of invalidating the whole list. This is shared and pure so it
+ * can be unit-tested without Android, which is what pins the round trip a
+ * restart depends on.
+ */
+object PocketWorkerCodec {
+    fun encode(workers: List<PocketWorker>): String = workers.joinToString("\n") { worker ->
+        listOf(worker.id, worker.name, worker.host, worker.port.toString()).joinToString("|") { field ->
+            java.util.Base64.getEncoder().encodeToString(field.toByteArray(Charsets.UTF_8))
+        }
+    }
+
+    fun decode(raw: String?): List<PocketWorker> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.lineSequence().mapNotNull(::decodeLine).toList()
+    }
+
+    private fun decodeLine(line: String): PocketWorker? = runCatching {
+        // An empty field is meaningful (a blank device name), so an empty line
+        // and a line with too few fields are rejected before decoding.
+        if (line.isBlank()) return@runCatching null
+        val parts = line.split('|').map { String(java.util.Base64.getDecoder().decode(it), Charsets.UTF_8) }
+        if (parts.size != 4) return@runCatching null
+        val port = parts[3].toInt()
+        if (parts[0].isBlank() || parts[2].isBlank()) return@runCatching null
+        if (port !in 1..65_535) return@runCatching null
+        PocketWorker(id = parts[0], name = parts[1], host = parts[2], port = port, paired = true)
+    }.getOrNull()
 }
 
 /** Formats a byte count for the settings rows. */
