@@ -73,6 +73,13 @@ internal class PocketStationController(context: Context) : PocketStationClient {
     private var selectedModelPath: String? = null
 
     private var sdkState: State = State.DISABLED
+
+    /**
+     * SdkConfig is immutable, so a changed budget/thread count needs a fresh
+     * handle. That must never happen under a running worker or model: the
+     * change is remembered and applied before the next start instead.
+     */
+    private var pendingRebuild = false
     private var diagnostics: Diagnostics = Diagnostics()
     private var modelLabel: String? = null
     private var modelBytes = 0L
@@ -159,11 +166,7 @@ internal class PocketStationController(context: Context) : PocketStationClient {
             val clamped = bytes.coerceIn(SdkConfig.MIN_BUDGET, MAX_BUDGET_UI)
             workerBudgetBytes = clamped
             preferences.edit().putLong(KEY_BUDGET, clamped).apply()
-            // A live worker keeps the budget it started with; report that.
-            if (sdkState == State.SERVING) {
-                notice = "The new budget applies the next time the worker starts."
-            }
-            rebuildIfIdleLocked()
+            applyConfigChangeLocked("budget")
             publish()
         }
     }
@@ -173,10 +176,7 @@ internal class PocketStationController(context: Context) : PocketStationClient {
             val clamped = threads.coerceIn(1, 8)
             workerThreads = clamped
             preferences.edit().putInt(KEY_THREADS, clamped).apply()
-            if (sdkState == State.SERVING) {
-                notice = "The new thread count applies the next time the worker starts."
-            }
-            rebuildIfIdleLocked()
+            applyConfigChangeLocked("thread count")
             publish()
         }
     }
@@ -211,6 +211,7 @@ internal class PocketStationController(context: Context) : PocketStationClient {
 
     override fun startWorker() {
         scope.launch {
+            applyPendingRebuildLocked()
             val sdk = ensureSdkLocked() ?: return@launch
             if (role != PocketRole.WORKER) {
                 fail("Switch this phone to the Worker Phone role first.")
@@ -359,6 +360,7 @@ internal class PocketStationController(context: Context) : PocketStationClient {
 
     override fun loadModel() {
         scope.launch {
+            applyPendingRebuildLocked()
             val sdk = ensureSdkLocked() ?: return@launch
             if (role != PocketRole.MAIN) {
                 fail("Only the Main Phone loads a distributed model.")
@@ -530,10 +532,28 @@ internal class PocketStationController(context: Context) : PocketStationClient {
         return sdk
     }
 
-    private fun rebuildIfIdleLocked() {
-        if (!enabled || busyLocked()) return
+    /**
+     * Applies a changed SdkConfig now when nothing is running, or defers it to
+     * the next worker/model start. Closing the SDK here would silently stop a
+     * serving worker just because a slider moved.
+     */
+    private fun applyConfigChangeLocked(what: String) {
+        if (!enabled) return
+        if (sdk != null && sdkState != State.IDLE) {
+            pendingRebuild = true
+            notice = "Saved. The new $what applies the next time the worker or model starts; " +
+                "the session that is running keeps its settings."
+            return
+        }
+        pendingRebuild = false
         releaseSdkLocked()
         createSdkLocked()
+    }
+
+    private fun applyPendingRebuildLocked() {
+        if (!pendingRebuild) return
+        pendingRebuild = false
+        releaseSdkLocked()
     }
 
     private fun releaseSdkLocked() {
@@ -547,6 +567,7 @@ internal class PocketStationController(context: Context) : PocketStationClient {
         modelBytes = 0L
         workerPairingCode = null
         pairingDeadline = 0L
+        pendingRebuild = false
         sdkState = State.DISABLED
         diagnostics = Diagnostics()
         if (instance != null) runCatching { instance.close() }
