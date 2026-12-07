@@ -1,0 +1,27 @@
+/*
+ * Export list for libllama_jni.so.
+ *
+ * The library statically links the pinned llama.cpp (6aee508), which gives it
+ * about 3,000 dynamic symbols, including every ggml kernel. Pocket Station's
+ * libpocketstation_android.so links a different llama.cpp pin (b12658) into the
+ * same APK and exports the same names with a different ABI, so the process's
+ * shared local group would contain two incompatible definitions of e.g.
+ * ggml_graph_compute. Bionic binds self-references locally, so today's code is
+ * not proven broken; any library that leaves such a name undefined would bind
+ * to whichever copy the linker reaches first, and that is a silent wrong-kernel
+ * failure with no link error.
+ *
+ * Only the JNI surface and the Rust policy ABI that CI verifies may leave this
+ * library. Everything else, including llama_*, ggml_* and libc++ template
+ * instantiations, becomes local and can no longer be interposed.
+ */
+{
+  global:
+    JNI_OnLoad;
+    JNI_OnUnload;
+    Java_*;
+    /* rust/littlebit-core C ABI, checked by the APK workflow. */
+    lb_*;
+  local:
+    *;
+};

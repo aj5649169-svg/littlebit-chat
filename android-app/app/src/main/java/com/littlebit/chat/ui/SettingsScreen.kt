@@ -226,6 +226,7 @@ fun SettingsScreen(
             if (activePage == null) {
                 item(key = "settings-hub") {
                     SettingsHub(
+                        showPocket = vm.pocketSupported,
                         onOpen = { target ->
                             focusManager.clearFocus(force = true)
                             keyboardController?.hide()
@@ -309,6 +310,9 @@ fun SettingsScreen(
             }
             if (onSubPage("diagnostics")) item(key = "diagnostics") {
                 DiagnosticsSettings(vm)
+            }
+            if (onSubPage("pocket") && vm.pocketSupported) {
+                item(key = "pocket-station") { PocketStationSettings(vm) }
             }
             if (onSubPage("privacy")) item(key = "privacy") {
                 SettingPanel("Privacy & permissions") {
@@ -775,6 +779,8 @@ private data class HubLink(
 
 @Composable
 private fun SettingsHub(
+    /** Offline has no Pocket Station client, so the category is not offered. */
+    showPocket: Boolean = false,
     onOpen: (String) -> Unit,
     onOpenWorkspace: () -> Unit = {},
     onOpenTools: () -> Unit = {},
@@ -785,6 +791,7 @@ private fun SettingsHub(
     var query by remember { mutableStateOf("") }
     val needle = query.trim()
     val shown = SettingsSearch.matching(needle)
+        .filter { showPocket || it.id != "pocket" }
     val palette = LocalV4Palette.current
     val focusManager = LocalFocusManager.current
     val hubLinks = listOf(
@@ -1664,7 +1671,7 @@ private fun speechBundleInstalled(context: Context, kind: String): Boolean = Spe
 
 /** Architectural bordered section container preserving the brutalist panel framing in Settings. */
 @Composable
-private fun SettingPanel(title: String, content: @Composable () -> Unit) {
+internal fun SettingPanel(title: String, content: @Composable () -> Unit) {
     V4SettingGroup(title = title) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             content()

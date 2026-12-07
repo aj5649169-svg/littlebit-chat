@@ -171,3 +171,12 @@ endif()
 set_target_properties(llama_jni PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON)
+
+# Hidden compile visibility does not cover the static llama/ggml archives, which
+# still export ~3,000 dynamic symbols. Pocket Station links a different
+# llama.cpp pin into the same APK, so the process would carry two incompatible
+# definitions of the same ggml/llama names. The version script keeps every
+# non-JNI symbol local, and verifyStandardPocketStationPackaging checks the
+# packaged .so files for any remaining overlap.
+target_link_options(llama_jni PRIVATE
+    "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/llama_jni.map")

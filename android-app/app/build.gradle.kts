@@ -181,6 +181,16 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.mockito:mockito-core:5.14.2")
     implementation(project(":image-runtime"))
+    // Pocket Station distributed inference (optional, off by default).
+    // The AAR is the v0.2.0 artifact built and tested by the Pocket Station CI
+    // run 47690922090 (Kotlin 2.0.21, NDK 28.2, arm64-v8a, 16 KiB-aligned).
+    // It is a standardImplementation on purpose: the Offline edition never sees
+    // its manifest permissions, service or native library. Its lib exports the
+    // llama/ggml symbols of a different llama.cpp pin, so libllama_jni.so is
+    // restricted to its JNI entry points (see llama_jni.map) and
+    // verifyStandardPocketStationPackaging fails the build if the two dynamic
+    // symbol tables ever collide again.
+    standardImplementation(files("libs/pocketstation-sdk-0.2.0.aar"))
     // 1.23.2 is the first release patched for CVE-2026-75140 (XmlTreeBuilder
     // namespace-map memory exhaustion) and includes the CVE-2026-71497 Cleaner
     // fix from 1.23.1. The standard flavor only parses search-result HTML.
@@ -236,6 +246,134 @@ fun registerOfflineNetworkPermissionCheck(taskName: String, manifest: Provider<R
                     check(name !in setOf("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE")) {
                         "Forbidden network permission in merged manifest: $name"
                     }
+                    check(name != "android.permission.NEARBY_WIFI_DEVICES") {
+                        "Pocket Station discovery permission leaked into the Offline manifest"
+                    }
+                }
+                if (node.nodeName == "service") {
+                    val name = node.attributes.getNamedItemNS("http://schemas.android.com/apk/res/android", "name")?.nodeValue
+                    check(name != "org.pocketstation.sdk.PocketStationService") {
+                        "Pocket Station service leaked into the Offline manifest"
+                    }
+                }
+            }
+        }
+    }
+
+/** Defined global symbols of an ELF64 little-endian shared object. */
+fun elfDefinedGlobalSymbols(so: File): Set<String> {
+    val bytes = so.readBytes()
+    check(bytes.size >= 64 && bytes[0] == 0x7f.toByte() && bytes[1] == 'E'.code.toByte() &&
+        bytes[2] == 'L'.code.toByte() && bytes[3] == 'F'.code.toByte() && bytes[4] == 2.toByte()) {
+        "${so.name} is not an ELF64 shared object"
+    }
+    fun u16(offset: Int): Int = (bytes[offset].toInt() and 0xff) or ((bytes[offset + 1].toInt() and 0xff) shl 8)
+    fun u32(offset: Int): Long = u16(offset).toLong() or (u16(offset + 2).toLong() shl 16)
+    fun u64(offset: Int): Long = u32(offset) or (u32(offset + 4) shl 32)
+    fun cString(offset: Long): String {
+        val start = offset.toInt()
+        var end = start
+        while (end < bytes.size && bytes[end] != 0.toByte()) end++
+        return String(bytes, start, end - start, Charsets.UTF_8)
+    }
+    val shoff = u64(0x28)
+    val shentsize = u16(0x3a)
+    val shnum = u16(0x3c)
+    data class Section(val type: Long, val offset: Long, val size: Long, val link: Int, val entsize: Long)
+    val sections = (0 until shnum).map { index ->
+        val base = (shoff + index.toLong() * shentsize).toInt()
+        check(base >= 0 && base + 64 <= bytes.size) { "${so.name} has a truncated section table" }
+        Section(u32(base + 4), u64(base + 0x18), u64(base + 0x20), u32(base + 0x28).toInt(), u64(base + 0x38))
+    }
+    val result = linkedSetOf<String>()
+    sections.filter { it.type == 11L }.forEach { dynsym ->
+        val strtab = sections.getOrNull(dynsym.link)
+            ?: error("${so.name} dynamic symbol table has no string table")
+        val entrySize = dynsym.entsize.takeIf { it > 0 } ?: 24L
+        var offset = dynsym.offset
+        val end = dynsym.offset + dynsym.size
+        while (offset + entrySize <= end) {
+            val base = offset.toInt()
+            val name = cString(strtab.offset + u32(base))
+            val info = bytes[base + 4].toInt() and 0xff
+            val shndx = u16(base + 6)
+            // STB_GLOBAL (1) and defined (not SHN_UNDEF) can preempt another
+            // library's own definition in Android's shared local group.
+            if (shndx != 0 && (info shr 4) == 1 && name.isNotEmpty()) result += name
+            offset += entrySize
+        }
+    }
+    return result
+}
+
+/**
+ * Fails a Standard APK build when LittleBit's and Pocket Station's native
+ * libraries define the same global symbol. Two llama.cpp revisions in one APK
+ * produce duplicate, ABI-incompatible definitions of the same ggml/llama names;
+ * an undefined reference would bind to whichever copy the linker reaches first,
+ * silently, so this compares the dynamic symbol tables of the packaged .so
+ * files. The JNI loader hooks are excluded: every JNI library defines them and
+ * the JVM resolves them per library handle.
+ */
+fun registerStandardPocketStationPackagingCheck(taskName: String, apkDirectory: Provider<Directory>) =
+    tasks.register(taskName) {
+        inputs.dir(apkDirectory)
+        doLast {
+            val apk = apkDirectory.get().asFile.listFiles()
+                ?.singleOrNull { it.isFile && it.name.endsWith(".apk") }
+                ?: error("Expected exactly one APK in ${apkDirectory.get().asFile}")
+            ZipFile(apk).use { zip ->
+                val names = zip.entries().asSequence().map { it.name }.toSet()
+                val pocketEntry = "lib/arm64-v8a/libpocketstation_android.so"
+                val llamaEntry = "lib/arm64-v8a/libllama_jni.so"
+                check(pocketEntry in names) { "${apk.name} is missing $pocketEntry" }
+                check(llamaEntry in names) { "${apk.name} is missing $llamaEntry" }
+                fun extract(entry: String): File {
+                    val copy = File.createTempFile("verify", ".so")
+                    zip.getInputStream(zip.getEntry(entry)).use { input ->
+                        copy.outputStream().use(input::copyTo)
+                    }
+                    return copy
+                }
+                val pocket = extract(pocketEntry)
+                val llama = extract(llamaEntry)
+                try {
+                    val aligns = elfLoadAlignments(pocket)
+                    check(aligns.isNotEmpty()) { "$pocketEntry has no PT_LOAD segment" }
+                    check(aligns.all { it >= 0x4000 }) {
+                        "$pocketEntry is not 16 KiB aligned (p_align=$aligns)"
+                    }
+                    // Every JNI library defines the loader hooks, and the JVM
+                    // resolves them per handle, so they are not interposable
+                    // engine symbols. Everything else must be disjoint.
+                    val jniLifecycle = setOf("JNI_OnLoad", "JNI_OnUnload")
+                    val overlap = (elfDefinedGlobalSymbols(pocket) intersect elfDefinedGlobalSymbols(llama)) -
+                        jniLifecycle
+                    check(overlap.isEmpty()) {
+                        "${apk.name}: ${overlap.size} global symbol(s) are defined by both " +
+                            "libpocketstation_android.so and libllama_jni.so, so one engine can " +
+                            "silently call the other's kernels: ${overlap.take(20)}"
+                    }
+                } finally {
+                    pocket.delete()
+                    llama.delete()
+                }
+            }
+        }
+    }
+
+fun registerOfflinePocketStationAbsenceCheck(taskName: String, apkDirectory: Provider<Directory>) =
+    tasks.register(taskName) {
+        inputs.dir(apkDirectory)
+        doLast {
+            val apk = apkDirectory.get().asFile.listFiles()
+                ?.singleOrNull { it.isFile && it.name.endsWith(".apk") }
+                ?: error("Expected exactly one APK in ${apkDirectory.get().asFile}")
+            ZipFile(apk).use { zip ->
+                val entries = zip.entries().asSequence().map { it.name }.toList()
+                check(entries.none { it.contains("pocketstation", ignoreCase = true) }) {
+                    "${apk.name} contains Pocket Station content: " +
+                        entries.filter { it.contains("pocketstation", ignoreCase = true) }
                 }
             }
         }
@@ -315,7 +453,37 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("debug")
         variant.artifacts.get(SingleArtifact.MERGED_MANIFEST),
     )
     val packagingCheck = registerOfflineSpeechPackagingCheck(variant.artifacts.get(SingleArtifact.APK))
+    val absenceCheck = registerOfflinePocketStationAbsenceCheck(
+        "verifyOfflineDebugHasNoPocketStation",
+        variant.artifacts.get(SingleArtifact.APK),
+    )
     tasks.matching { it.name == "assembleOfflineDebug" }.configureEach {
-        dependsOn(manifestCheck, packagingCheck)
+        dependsOn(manifestCheck, packagingCheck, absenceCheck)
+    }
+}
+
+// Pocket Station is Standard-only. Its packaging gate runs before either
+// Standard APK is considered built, so a symbol collision or a classpath leak
+// can never reach a downloadable artifact.
+androidComponents.onVariants(androidComponents.selector().withFlavor("network" to "standard")) { variant ->
+    val suffix = variant.buildType.replaceFirstChar { it.uppercase() }
+    val packagingCheck = registerStandardPocketStationPackagingCheck(
+        "verifyStandard${suffix}PocketStationPackaging",
+        variant.artifacts.get(SingleArtifact.APK),
+    )
+    tasks.matching { it.name == "assembleStandard$suffix" }.configureEach {
+        dependsOn(packagingCheck)
+    }
+}
+
+androidComponents.onVariants(
+    androidComponents.selector().withBuildType("release").withFlavor("network" to "offline"),
+) { variant ->
+    val absenceCheck = registerOfflinePocketStationAbsenceCheck(
+        "verifyOfflineReleaseHasNoPocketStation",
+        variant.artifacts.get(SingleArtifact.APK),
+    )
+    tasks.matching { it.name == "assembleOfflineRelease" }.configureEach {
+        dependsOn(absenceCheck)
     }
 }
