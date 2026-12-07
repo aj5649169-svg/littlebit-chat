@@ -190,7 +190,9 @@ dependencies {
     // restricted to its JNI entry points (see llama_jni.map) and
     // verifyStandardPocketStationPackaging fails the build if the two dynamic
     // symbol tables ever collide again.
-    standardImplementation(files("libs/pocketstation-sdk-0.2.0.aar"))
+    // Flavor configurations only exist after productFlavors is evaluated, so
+    // the Kotlin DSL has no generated `standardImplementation` accessor here.
+    add("standardImplementation", files("libs/pocketstation-sdk-0.2.0.aar"))
     // 1.23.2 is the first release patched for CVE-2026-75140 (XmlTreeBuilder
     // namespace-map memory exhaustion) and includes the CVE-2026-71497 Cleaner
     // fix from 1.23.1. The standard flavor only parses search-result HTML.
@@ -466,7 +468,9 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("debug")
 // Standard APK is considered built, so a symbol collision or a classpath leak
 // can never reach a downloadable artifact.
 androidComponents.onVariants(androidComponents.selector().withFlavor("network" to "standard")) { variant ->
-    val suffix = variant.buildType.replaceFirstChar { it.uppercase() }
+    // Variant.buildType is nullable (test components have none), so go through
+    // orEmpty() before capitalising it for the task name.
+    val suffix = variant.buildType.orEmpty().replaceFirstChar { it.uppercase() }
     val packagingCheck = registerStandardPocketStationPackagingCheck(
         "verifyStandard${suffix}PocketStationPackaging",
         variant.artifacts.get(SingleArtifact.APK),

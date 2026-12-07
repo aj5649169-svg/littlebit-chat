@@ -232,6 +232,9 @@ internal class PocketStationController(context: Context) : PocketStationClient {
             val sdk = sdk
             if (sdk != null) runCatching { sdk.stopWorker() }.onFailure { fail(it) }
             pairingDeadline = 0L
+            // The SDK drops its pairing window with the worker; the stale code
+            // must not stay on screen as if it were still valid.
+            workerPairingCode = null
             notice = "Worker stopped. The listener and discovery record are gone."
             publish()
         }
