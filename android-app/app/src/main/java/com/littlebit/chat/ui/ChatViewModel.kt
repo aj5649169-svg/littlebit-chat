@@ -4508,7 +4508,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 fixedAnswer != null -> 1
                 // The SDK caps a request at 4096 tokens and owns its own
                 // tokenizer, so the local engine's prompt size cannot budget it.
-                pocketTurn -> (assistantMaxTokens ?: settings.maxTokens).coerceIn(1, 4_096)
+                pocketTurn -> (assistantMaxTokens ?: settings.maxTokens)
+                    .coerceIn(1, com.littlebit.chat.pocket.POCKET_MAX_TOKENS)
                 else -> outputBudget(
                     assistantMaxTokens ?: settings.maxTokens, capacity, engine.promptSize(prompt),
                 )
@@ -4655,6 +4656,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 if (guardArmed) VulkanCrashGuard.clear(getApplication<Application>().filesDir)
                 nativeCallActive = false
+                // The distributed marker must not outlive its turn: activeBackendLabel
+                // is also the KV-cache compatibility tag, so a stale "Pocket Station"
+                // label would key a later local save under the wrong backend.
+                pocketTurnActive = false
             }
             nativeReturnedAt = android.os.SystemClock.elapsedRealtime()
             val pendingDelta = coalescer.drainPendingDelta()

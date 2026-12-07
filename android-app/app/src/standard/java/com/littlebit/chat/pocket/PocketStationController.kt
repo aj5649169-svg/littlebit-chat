@@ -4,10 +4,11 @@ import android.content.Context
 import android.os.Build
 import com.littlebit.chat.data.ModelFiles
 import java.io.File
-import java.util.Base64
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -38,20 +39,56 @@ import org.pocketstation.sdk.WorkerEndpoint
  * operation runs on [scope]'s IO dispatcher, because the SDK performs blocking
  * socket and native work; the UI only observes [state].
  *
- * Resource contract: an instance is created (and the native library is touched)
- * only while the feature is enabled. [setEnabled]`(false)` calls
+ * Resource contract: the SDK handle is created (and the native library is
+ * touched) only by an explicit user action. [setEnabled]`(false)` calls
  * [PocketStation.close], which stops the worker listener, closes every relay,
  * stops the foreground service and destroys the native session, so a disabled
- * feature owns no socket, thread or native allocation. Nothing here runs on app
- * start unless the user had already enabled the feature, and even then no
- * discovery, listener or native library is started until an explicit action.
+ * feature owns no socket, thread or native allocation. App start creates
+ * nothing at all, even when the saved preference is "on".
+ *
+ * Concurrency model (explicit, because every `…Locked` name below depends on it):
+ *
+ * - **Control plane**: [control] is `Dispatchers.IO` limited to one logical
+ *   thread, so every command from [PocketStationClient] (except [generate])
+ *   runs to completion in a total order. No two transitions can interleave, and
+ *   the mutable fields below need no lock: the lane owns them.
+ * - **Blocking SDK calls** are hoisted off that lane with [runSdk] while the
+ *   caller suspends, so a 180 s model load cannot delay a *disable*, a *stop* or
+ *   a *cancel*. Every such call re-checks that its [PocketStation] instance is
+ *   still the current one before applying a result, so a teardown that happened
+ *   while it was in flight can never resurrect stale state.
+ * - **Data plane**: [generate] runs on plain [Dispatchers.IO] and never takes the
+ *   control lane, so token streaming cannot block the UI's commands, and a
+ *   command can cancel it at any time. Deltas arrive on one collecting coroutine
+ *   in emission order (the SDK's `Flow` is sequential and its UTF-8 stream
+ *   decoder keeps split code points intact), and `onToken` is called inline, so
+ *   the caller's own coalescer is the single backpressure point.
+ * - No thread is allocated while the feature is unused: a limited view of the
+ *   shared IO pool creates no executor.
  */
 internal class PocketStationController(context: Context) : PocketStationClient {
 
     private val appContext = context.applicationContext
     private val preferences =
         appContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Serialized control lane: see the class comment. Declared before anything
+     * that uses it, so construction order is obvious.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val control: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + control)
+
+    /**
+     * True on the ARM64 devices both editions ship for. This deliberately does
+     * not load the SDK library: a disabled feature must cost no native memory.
+     * A load failure is still reported by [createSdkLocked] with the SDK's own
+     * message when the user turns the feature on.
+     */
+    override val supported: Boolean = Build.SUPPORTED_ABIS.any {
+        it.equals("arm64-v8a", ignoreCase = true)
+    }
 
     private val _state = MutableStateFlow(PocketSnapshot(supported = supported))
     override val state: StateFlow<PocketSnapshot> = _state.asStateFlow()
@@ -87,26 +124,14 @@ internal class PocketStationController(context: Context) : PocketStationClient {
     private var workerPairingCode: String? = null
     private var pairingDeadline = 0L
 
-    /**
-     * True on the ARM64 devices both editions ship for. This deliberately does
-     * not load the SDK library: a disabled feature must cost no native memory.
-     * A load failure is still reported by [createSdkLocked] with the SDK's own
-     * message when the user turns the feature on.
-     */
-    override val supported: Boolean
-        get() = Build.SUPPORTED_ABIS.any { it.equals("arm64-v8a", ignoreCase = true) }
-
     init {
         loadPreferences()
         publish()
-        if (enabled) {
-            // The user's saved intent is honoured, but this only flips the SDK
-            // flag: no service, socket, discovery or native load happens here.
-            scope.launch {
-                createSdkLocked()
-                publish()
-            }
-        }
+        // A saved "on" preference is honoured by the snapshot alone. Creating
+        // the handle here would map 8.6 MB of native code and open the SDK's
+        // state machine on every cold start of an app the user may never use
+        // for this feature; [ensureSdkLocked] creates it on the first action
+        // (enable, start, discover, pair, load) instead.
     }
 
     // ------------------------------------------------------------------ config
@@ -132,17 +157,22 @@ internal class PocketStationController(context: Context) : PocketStationClient {
     override fun setRole(role: PocketRole) {
         scope.launch {
             if (role == this@PocketStationController.role) return@launch
-            if (busyLocked()) {
-                fail("Stop the current Pocket Station task before changing the role.")
+            if (busyLocked() || workerRunningLocked()) {
+                // Rebuilding the handle for a new role would silently stop the
+                // listener and drop every paired session; make the user do it.
+                fail("Stop the worker or the running generation before changing the role.")
                 return@launch
             }
             this@PocketStationController.role = role
             preferences.edit().putString(KEY_ROLE, role.name).apply()
             challenge = null
             discoveredWorkers = emptyList()
-            // The role is immutable in SdkConfig, so the handle is rebuilt.
+            // The role is immutable in SdkConfig, so a live handle is rebuilt.
+            // A handle that was never created stays uncreated: the new role is
+            // picked up by the first explicit action that needs the SDK.
+            val hadHandle = sdk != null
             releaseSdkLocked()
-            if (enabled) createSdkLocked()
+            if (enabled && hadHandle) createSdkLocked()
             notice = if (role == PocketRole.MAIN) {
                 "Main Phone: pair a worker, then pick a model."
             } else {
@@ -154,7 +184,7 @@ internal class PocketStationController(context: Context) : PocketStationClient {
 
     override fun setContextSize(context: Int) {
         scope.launch {
-            val clamped = context.coerceIn(MIN_CONTEXT, MAX_CONTEXT)
+            val clamped = context.coerceIn(POCKET_MIN_CONTEXT, POCKET_MAX_CONTEXT)
             contextSize = clamped
             preferences.edit().putInt(KEY_CONTEXT, clamped).apply()
             publish()
@@ -163,7 +193,10 @@ internal class PocketStationController(context: Context) : PocketStationClient {
 
     override fun setWorkerBudget(bytes: Long) {
         scope.launch {
-            val clamped = bytes.coerceIn(SdkConfig.MIN_BUDGET, MAX_BUDGET_UI)
+            val clamped = bytes.coerceIn(
+                maxOf(SdkConfig.MIN_BUDGET, POCKET_MIN_WORKER_BUDGET),
+                minOf(SdkConfig.MAX_BUDGET, POCKET_MAX_WORKER_BUDGET),
+            )
             workerBudgetBytes = clamped
             preferences.edit().putLong(KEY_BUDGET, clamped).apply()
             applyConfigChangeLocked("budget")
@@ -173,7 +206,7 @@ internal class PocketStationController(context: Context) : PocketStationClient {
 
     override fun setWorkerThreads(threads: Int) {
         scope.launch {
-            val clamped = threads.coerceIn(1, 8)
+            val clamped = threads.coerceIn(POCKET_MIN_WORKER_THREADS, POCKET_MAX_WORKER_THREADS)
             workerThreads = clamped
             preferences.edit().putInt(KEY_THREADS, clamped).apply()
             applyConfigChangeLocked("thread count")
@@ -183,16 +216,7 @@ internal class PocketStationController(context: Context) : PocketStationClient {
 
     override fun refreshModels() {
         scope.launch {
-            localModels = runCatching {
-                ModelFiles.listLocalModels(appContext).map { file ->
-                    PocketModelFile(file.absolutePath, file.name, file.length())
-                }
-            }.getOrDefault(emptyList())
-            if (selectedModelPath != null && localModels.none { it.path == selectedModelPath }) {
-                selectedModelPath = null
-                preferences.edit().remove(KEY_MODEL).apply()
-            }
-            if (selectedModelPath == null) selectedModelPath = localModels.firstOrNull()?.path
+            refreshModelsLocked()
             publish()
         }
     }
@@ -219,7 +243,11 @@ internal class PocketStationController(context: Context) : PocketStationClient {
             }
             notice = "Starting the worker…"
             publish()
-            runCatching { sdk.startWorker() }
+            val started = runSdk { sdk.startWorker() }
+            // A disable or role change may have closed this handle while the
+            // worker was starting; its result no longer describes our state.
+            if (!isCurrent(sdk)) return@launch
+            started
                 .onSuccess { endpoint ->
                     notice = "Serving on ${endpoint.host}:${endpoint.port}. Allow pairing to let the Main Phone connect."
                 }
@@ -231,7 +259,10 @@ internal class PocketStationController(context: Context) : PocketStationClient {
     override fun stopWorker() {
         scope.launch {
             val sdk = sdk
-            if (sdk != null) runCatching { sdk.stopWorker() }.onFailure { fail(it) }
+            if (sdk != null) {
+                runSdk { sdk.stopWorker() }.onFailure { fail(it) }
+                if (!isCurrent(sdk)) return@launch
+            }
             pairingDeadline = 0L
             // The SDK drops its pairing window with the worker; the stale code
             // must not stay on screen as if it were still valid.
@@ -248,7 +279,7 @@ internal class PocketStationController(context: Context) : PocketStationClient {
                 fail("Start the worker before opening a pairing window.")
                 return@launch
             }
-            runCatching { sdk.openPairingWindow(PAIRING_WINDOW_MS) }
+            runSdk { sdk.openPairingWindow(PAIRING_WINDOW_MS) }
                 .onSuccess {
                     pairingDeadline = System.currentTimeMillis() + PAIRING_WINDOW_MS
                     notice = "Pairing is open for two minutes. Compare the code with the Main Phone."
@@ -261,7 +292,7 @@ internal class PocketStationController(context: Context) : PocketStationClient {
     override fun confirmWorkerPairing(accept: Boolean) {
         scope.launch {
             val sdk = sdk ?: return@launch
-            runCatching { sdk.confirmPairingCode(accept) }
+            runSdk { sdk.confirmPairingCode(accept) }
                 .onSuccess { paired ->
                     notice = if (paired) "Paired. This phone will now appear as ready." else "Pairing rejected."
                 }
@@ -281,7 +312,7 @@ internal class PocketStationController(context: Context) : PocketStationClient {
             }
             notice = "Looking for workers on this Wi-Fi network…"
             publish()
-            runCatching { sdk.discover(DISCOVERY_TIMEOUT_MS) }
+            runSdk { sdk.discover(DISCOVERY_TIMEOUT_MS) }
                 .onSuccess { found ->
                     discoveredWorkers = found.map { it.toPocket() }
                     notice = if (found.isEmpty()) {
@@ -306,7 +337,7 @@ internal class PocketStationController(context: Context) : PocketStationClient {
             }
             notice = "Starting secure pairing with ${worker.name}…"
             publish()
-            runCatching {
+            runSdk {
                 sdk.pair(
                     DiscoveredWorker(
                         workerId = worker.id,
@@ -333,7 +364,7 @@ internal class PocketStationController(context: Context) : PocketStationClient {
                 return@launch
             }
             challenge = null
-            runCatching { sdk.confirmPairing(pending, accept) }
+            runSdk { sdk.confirmPairing(pending, accept) }
                 .onSuccess { endpoint ->
                     if (endpoint == null) {
                         notice = "Pairing cancelled."
@@ -382,17 +413,21 @@ internal class PocketStationController(context: Context) : PocketStationClient {
             }
             notice = "Loading the model across ${pairedWorkers.size} worker(s)…"
             publish()
-            val endpoints = pairedWorkers.take(MAX_WORKERS).map {
+            val endpoints = pairedWorkers.take(POCKET_MAX_WORKERS).map {
                 WorkerEndpoint(it.id, it.name, it.host, it.port)
             }
-            runCatching {
+            runSdk {
                 sdk.loadModel(
                     source = ModelSource.Path(path),
                     workers = endpoints,
                     ctx = contextSize,
                     reusePrefix = true,
                 )
-            }.onSuccess { loaded -> onLoaded(loaded, file) }
+            }.onSuccess { loaded ->
+                // The model load can take minutes; a disable in that window
+                // must not leave the UI claiming a loaded model.
+                if (isCurrent(sdk)) onLoaded(loaded, file)
+            }
                 .onFailure { fail(it) }
             publish()
         }
@@ -401,7 +436,10 @@ internal class PocketStationController(context: Context) : PocketStationClient {
     override fun unloadModel() {
         scope.launch {
             val sdk = sdk
-            if (sdk != null) runCatching { sdk.unloadModel() }.onFailure { fail(it) }
+            if (sdk != null) {
+                runSdk { sdk.unloadModel() }.onFailure { fail(it) }
+                if (!isCurrent(sdk)) return@launch
+            }
             modelLabel = null
             modelBytes = 0L
             notice = "Distributed model unloaded and worker relays closed."
@@ -417,15 +455,21 @@ internal class PocketStationController(context: Context) : PocketStationClient {
         onToken: (String) -> Unit,
         isCancelled: () -> Boolean,
     ): PocketGeneration = withContext(Dispatchers.IO) {
+        // Data plane: this coroutine owns the SDK flow and the accumulator for
+        // one turn. It never enters the control lane, so a long reply cannot
+        // delay a stop, a disable or a settings change.
         val sdk = sdk
             ?: return@withContext failed("Pocket Station is off. Enable it in Settings.")
-        val text = StringBuilder()
+        // Sizing the accumulator once removes the repeated doubling copies a
+        // 4096-token reply would otherwise do on the streaming path. The cap
+        // keeps a silly maxTokens from reserving a large buffer.
+        val text = StringBuilder((maxTokens.toLong() * 8L).coerceIn(256L, 64L * 1024L).toInt())
         var status = -1
         var error: String? = null
         var metrics: GenerationMetrics? = null
         var cancelSent = false
         try {
-            sdk.generate(prompt, maxTokens.coerceIn(1, MAX_TOKENS)).collect { event ->
+            sdk.generate(prompt, maxTokens.coerceIn(1, POCKET_MAX_TOKENS)).collect { event ->
                 when (event) {
                     is GenerationEvent.Token -> {
                         text.append(event.text)
@@ -537,9 +581,15 @@ internal class PocketStationController(context: Context) : PocketStationClient {
      * the next worker/model start. Closing the SDK here would silently stop a
      * serving worker just because a slider moved.
      */
-    private fun applyConfigChangeLocked(what: String) {
+    private suspend fun applyConfigChangeLocked(what: String) {
         if (!enabled) return
-        if (sdk != null && sdkState != State.IDLE) {
+        // Nothing has created a handle yet, so the persisted value is already
+        // the one the next creation will use; do not create one for a slider.
+        if (sdk == null) {
+            pendingRebuild = false
+            return
+        }
+        if (sdkState != State.IDLE) {
             pendingRebuild = true
             notice = "Saved. The new $what applies the next time the worker or model starts; " +
                 "the session that is running keeps its settings."
@@ -550,13 +600,16 @@ internal class PocketStationController(context: Context) : PocketStationClient {
         createSdkLocked()
     }
 
-    private fun applyPendingRebuildLocked() {
+    private suspend fun applyPendingRebuildLocked() {
         if (!pendingRebuild) return
         pendingRebuild = false
         releaseSdkLocked()
     }
 
-    private fun releaseSdkLocked() {
+    // `suspend` because PocketStation.cancelGeneration is a suspend function:
+    // the abort must complete before close() tears the relay down, and a
+    // fire-and-forget launch could order it after the close.
+    private suspend fun releaseSdkLocked() {
         sdkJob?.cancel()
         sdkJob = null
         val instance = sdk
@@ -570,7 +623,14 @@ internal class PocketStationController(context: Context) : PocketStationClient {
         pendingRebuild = false
         sdkState = State.DISABLED
         diagnostics = Diagnostics()
-        if (instance != null) runCatching { instance.close() }
+        if (instance != null) {
+            // A close under an in-flight generation would tear down the relay
+            // socket the decoder is reading from. Cancel first so the SDK ends
+            // the session itself (CANCEL_DRAIN_MS bounds the wait) and only then
+            // destroy the handle.
+            runCatching { instance.cancelGeneration() }
+            runCatching { instance.close() }
+        }
     }
 
     private fun watch(instance: PocketStation) {
@@ -606,6 +666,7 @@ internal class PocketStationController(context: Context) : PocketStationClient {
         }.getOrDefault(emptyList())
         if (selectedModelPath != null && localModels.none { it.path == selectedModelPath }) {
             selectedModelPath = null
+            preferences.edit().remove(KEY_MODEL).apply()
         }
         if (selectedModelPath == null) selectedModelPath = localModels.firstOrNull()?.path
     }
@@ -636,6 +697,27 @@ internal class PocketStationController(context: Context) : PocketStationClient {
     private fun busyLocked(): Boolean =
         sdkState == State.LOADING || sdkState == State.GENERATING
 
+    private fun workerRunningLocked(): Boolean =
+        sdkState == State.SERVING || sdkState == State.GENERATING
+
+    /** True while [candidate] is still the live handle this controller owns. */
+    private fun isCurrent(candidate: PocketStation?): Boolean =
+        candidate != null && sdk === candidate
+
+    /**
+     * Runs one blocking SDK call on the IO pool while this control-lane
+     * coroutine suspends, so the lane stays free for *disable*, *stop* and
+     * *cancel*. Cancellation is rethrown: swallowing it would break the scope's
+     * structured concurrency.
+     */
+    private suspend fun <T> runSdk(body: suspend () -> T): Result<T> = try {
+        Result.success(withContext(Dispatchers.IO) { body() })
+    } catch (c: CancellationException) {
+        throw c
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
+
     private fun fail(t: Throwable) {
         val message = (t as? PocketStationException)?.message ?: t.message
         notice = message?.take(300) ?: "Pocket Station failed."
@@ -664,9 +746,11 @@ internal class PocketStationController(context: Context) : PocketStationClient {
             sdkState == State.READY -> PocketPhase.READY
             else -> PocketPhase.IDLE
         }
-        val placement = diagnostics.modelPlacement.map {
-            "${it.label}: ${pocketBytes(it.bytes)}" + if (it.layers > 0) " · ${it.layers} layers" else ""
-        }
+        // The diagnostics flow can emit per poll tick (POLL_TIMEOUT_MS = 250 in
+        // the SDK), and this mapping allocates a string per placement. Cache it
+        // against the diagnostics instance so a streaming turn does not rebuild
+        // the same rows, and only map again when the SDK reports new placement.
+        val placement = placementRows(diagnostics)
         val modelReady = phase == PocketPhase.READY || phase == PocketPhase.SERVING ||
             phase == PocketPhase.GENERATING
         _state.value = PocketSnapshot(
@@ -698,6 +782,19 @@ internal class PocketStationController(context: Context) : PocketStationClient {
             lastError = diagnostics.lastError,
             notice = notice,
         )
+    }
+
+    private var placementOwner: Diagnostics? = null
+    private var placementCache: List<String> = emptyList()
+
+    private fun placementRows(source: Diagnostics): List<String> {
+        if (source === placementOwner) return placementCache
+        val rows = source.modelPlacement.map {
+            "${it.label}: ${pocketBytes(it.bytes)}" + if (it.layers > 0) " · ${it.layers} layers" else ""
+        }
+        placementOwner = source
+        placementCache = rows
+        return rows
     }
 
     private fun statusLine(phase: PocketPhase): String = when {
@@ -732,37 +829,23 @@ internal class PocketStationController(context: Context) : PocketStationClient {
         role = runCatching {
             PocketRole.valueOf(preferences.getString(KEY_ROLE, PocketRole.MAIN.name).orEmpty())
         }.getOrDefault(PocketRole.MAIN)
-        contextSize = preferences.getInt(KEY_CONTEXT, 2_048).coerceIn(MIN_CONTEXT, MAX_CONTEXT)
+        contextSize = preferences.getInt(KEY_CONTEXT, 2_048)
+            .coerceIn(POCKET_MIN_CONTEXT, POCKET_MAX_CONTEXT)
         workerBudgetBytes = preferences.getLong(KEY_BUDGET, 2L * 1024L * 1024L * 1024L)
-            .coerceIn(SdkConfig.MIN_BUDGET, MAX_BUDGET_UI)
-        workerThreads = preferences.getInt(KEY_THREADS, 2).coerceIn(1, 8)
+            .coerceIn(
+                maxOf(SdkConfig.MIN_BUDGET, POCKET_MIN_WORKER_BUDGET),
+                minOf(SdkConfig.MAX_BUDGET, POCKET_MAX_WORKER_BUDGET),
+            )
+        workerThreads = preferences.getInt(KEY_THREADS, 2)
+            .coerceIn(POCKET_MIN_WORKER_THREADS, POCKET_MAX_WORKER_THREADS)
         selectedModelPath = preferences.getString(KEY_MODEL, null)
-        pairedWorkers = preferences.getString(KEY_WORKERS, null)
-            ?.lineSequence()
-            ?.mapNotNull(::decodeWorker)
-            ?.toMutableList()
-            ?: mutableListOf()
+        pairedWorkers = PocketWorkerCodec.decode(preferences.getString(KEY_WORKERS, null))
+            .toMutableList()
     }
 
     private fun persistWorkers() {
-        val encoded = pairedWorkers.joinToString("\n") { worker ->
-            listOf(worker.id, worker.name, worker.host, worker.port.toString())
-                .joinToString("|") { Base64.getEncoder().encodeToString(it.toByteArray()) }
-        }
-        preferences.edit().putString(KEY_WORKERS, encoded).apply()
+        preferences.edit().putString(KEY_WORKERS, PocketWorkerCodec.encode(pairedWorkers)).apply()
     }
-
-    private fun decodeWorker(line: String): PocketWorker? = runCatching {
-        val parts = line.split('|').map { String(Base64.getDecoder().decode(it)) }
-        if (parts.size != 4) return@runCatching null
-        PocketWorker(
-            id = parts[0],
-            name = parts[1],
-            host = parts[2],
-            port = parts[3].toInt(),
-            paired = true,
-        )
-    }.getOrNull()
 
     private companion object {
         const val PREFERENCES = "pocket_station_v1"
@@ -774,15 +857,8 @@ internal class PocketStationController(context: Context) : PocketStationClient {
         const val KEY_MODEL = "model"
         const val KEY_WORKERS = "workers"
 
-        const val MIN_CONTEXT = 512
-        const val MAX_CONTEXT = 16_384
-        const val MAX_TOKENS = 4_096
-        const val MAX_WORKERS = 4
         const val STATUS_STOPPED = 1
         const val DISCOVERY_TIMEOUT_MS = 3_500L
         const val PAIRING_WINDOW_MS = 120_000L
-
-        /** Upper bound of the settings slider; the SDK allows 64 GiB. */
-        val MAX_BUDGET_UI = 8L * 1024L * 1024L * 1024L
     }
 }
