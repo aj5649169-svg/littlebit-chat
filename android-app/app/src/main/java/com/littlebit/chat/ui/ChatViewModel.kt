@@ -1526,10 +1526,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             capacity = snapshot.contextSize
                             pocketCapacityApplied = true
                         }
-                    } else if (pocketCapacityApplied && !engine.isLoaded) {
+                    } else if (pocketCapacityApplied && !engine.isLoaded && !pocketTurnActive) {
+                        // A worker dropping mid-turn must not zero the window the
+                        // running distributed session is budgeted against, and
+                        // must not clear the turn marker the Stop path reads. The
+                        // turn's own finally block releases both.
                         capacity = 0
                         pocketCapacityApplied = false
-                        pocketTurnActive = false
                     }
                 }
             }
