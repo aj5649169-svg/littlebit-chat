@@ -36,8 +36,9 @@ import org.pocketstation.sdk.WorkerEndpoint
  * Standard-edition Pocket Station client.
  *
  * One process-wide instance owns at most one [PocketStation] handle. Every SDK
- * operation runs on [scope]'s IO dispatcher, because the SDK performs blocking
- * socket and native work; the UI only observes [state].
+ * operation runs inside [scope] (a view of the IO pool, because the SDK does
+ * blocking socket and native work) and the UI only observes [state]; the two
+ * lanes that [scope] provides are defined below.
  *
  * Resource contract: the SDK handle is created (and the native library is
  * touched) only by an explicit user action. [setEnabled]`(false)` calls
