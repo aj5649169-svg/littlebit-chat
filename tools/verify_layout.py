@@ -62,19 +62,24 @@ for cid, (h, ox, oy, w) in B["captions"].items():
     rows.append(("caption", cid, w, h, left, right, top, bottom, cap_px, inside, safe))
 
 # --- cards: block placed by its own transform, no plate ----------------------
+# The bounds pass reports block geometry *before* clip transforms: it gives every
+# caption an offsetY of 0.0 although the lane look puts them at 0.35, which is why
+# the caption offsetY above is taken from the look instead. The cards' blocks are
+# the same kind of reading, so the clip's own shift is applied here too. All 14
+# card clips carry offsetX -0.05 on the timeline.
+CARD_OFFSET_X = -0.05
 for cid, (h, ox, oy, w) in B["cards"].items():
-    left, right, top, bottom = block(cid, w, h, ox, oy)
+    left, right, top, bottom = block(cid, w, h, ox + CARD_OFFSET_X, oy)
     lines = 1 if h < 0.09 else (3 if cid == "c78" else 2)
     cap_px = (h / (lines * 1.2)) * FRAME_H
     inside = left >= 0 and right <= 1 and top >= 0 and bottom <= 1
-    # The block's width is what the 0.91 bound applies to; its absolute x
-    # position depends on the renderer's column anchor (see the note printed
-    # below), so it is reported rather than asserted.
-    safe = left >= 0 and right <= 1 and w <= 0.91
+    safe = left >= 0 and right <= 0.91 and w <= 0.91
     if not inside:
         fails.append(f"{cid} crosses the frame edge: {left:.3f}..{right:.3f}")
     if w > 0.91:
         fails.append(f"{cid} block is {w:.3f} of frame width, over the 0.91 bound")
+    if right > 0.91:
+        fails.append(f"{cid} right edge {right:.3f} is past the 0.91 title-safe bound")
     rows.append(("card", cid, w, h, left, right, top, bottom, cap_px, inside, safe))
 
 print(f"{'k':<8}{'id':<6}{'w':>6}{'h':>7}{'left':>7}{'right':>7}{'top':>7}"
@@ -90,7 +95,8 @@ print(f"\ncaptions: {len(caps)}, widths {min(r[2] for r in caps):.3f}-{max(r[2] 
       f"heights uniform: {len({round(r[3], 6) for r in caps}) == 1}")
 print(f"cards:    {len(cards)}, widest {max(r[2] for r in cards):.3f}, "
       f"furthest right edge {max(r[5] for r in cards):.3f}, "
-      f"highest top edge {min(r[6] for r in cards):.3f}")
+      f"highest top edge {min(r[6] for r in cards):.3f}, "
+      f"clear at right edge {(1 - max(r[5] for r in cards)) * FRAME_W:.0f} px")
 print(f"smallest rendered cap height: {min(r[8] for r in rows):.0f} px "
       f"(threshold 24 px)")
 
