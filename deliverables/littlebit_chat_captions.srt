@@ -1,0 +1,103 @@
+1
+00:00:00,000 --> 00:00:03,200
+No data centre. Made on the phone.
+
+2
+00:00:03,200 --> 00:00:04,800
+Photo. Read offline.
+
+3
+00:00:04,800 --> 00:00:06,200
+LittleBit Chat.
+
+4
+00:00:06,200 --> 00:00:10,600
+One exception: web answers. It cites CBS News and Bloomberg.
+
+5
+00:00:10,600 --> 00:00:14,000
+Budget: 4.6 of 12 GB spoken for.
+
+6
+00:00:14,000 --> 00:00:19,600
+Safe headroom and memory pressure are shown before any model load.
+
+7
+00:00:19,600 --> 00:00:24,000
+A 3-billion-parameter vision model, 1.9 GB.
+
+8
+00:00:24,000 --> 00:00:28,600
+Mapped straight from storage. Zero bytes copied.
+
+9
+00:00:28,600 --> 00:00:33,600
+Vulkan offload was on, with 99 GPU layers.
+
+10
+00:00:33,600 --> 00:00:37,000
+This load could not use it.
+
+11
+00:00:37,000 --> 00:00:40,600
+It says so, and falls back to CPU with KleidiAI.
+
+12
+00:00:40,600 --> 00:00:46,600
+Attach a photo and the model gets pixels, not a file.
+
+13
+00:00:46,600 --> 00:00:52,600
+512 pixels, 102 vision tokens. Logged, not guessed.
+
+14
+00:00:52,600 --> 00:00:56,600
+Answer: Black and gray cat. 7.6 tokens a second.
+
+15
+00:00:56,600 --> 00:01:04,600
+Prompt Inspector: what was assembled. 4.72 TOK/W, a 51-token system block.
+
+16
+00:01:04,600 --> 00:01:12,600
+And its own trace marks the speed Slow. Local only, redacted.
+
+17
+00:01:12,600 --> 00:01:20,600
+Image Studio needs the RAM the chat model is holding.
+
+18
+00:01:20,600 --> 00:01:26,600
+So it frees it, the status line says so, then renders.
+
+19
+00:01:26,600 --> 00:01:31,600
+30 steps on OpenCL, then 146 seconds to decode.
+
+20
+00:01:31,600 --> 00:01:34,600
+Accelerated. Timings are the app's.
+
+21
+00:01:34,600 --> 00:01:44,600
+Pocket Station: pair a second phone over local Wi-Fi. Experimental.
+
+22
+00:01:44,600 --> 00:01:50,600
+A six-digit code both screens must agree on. No distributed run is claimed.
+
+23
+00:01:50,600 --> 00:01:56,000
+Benchmark: 3.8 prompt, 2.5 generation tokens a second.
+
+24
+00:01:56,000 --> 00:02:00,600
+55.2 seconds to first token. It reports slow.
+
+25
+00:02:00,600 --> 00:02:06,600
+V4.0.0: no telemetry, no analytics, no remote fonts.
+
+26
+00:02:06,600 --> 00:02:12,000
+Your device. Your intelligence.

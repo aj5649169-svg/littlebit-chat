@@ -12,3 +12,6 @@ local.properties
 
 # Rust build output (checkpointed artifacts are rebuilt in CI)
 /rust/*/target/
+
+# mixer intermediates (rebuilt by tools/build_mix.py)
+audio/_*.wav
