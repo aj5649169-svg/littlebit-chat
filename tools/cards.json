@@ -1,0 +1,19 @@
+{
+  "note": "Card windows read back from the Concat timeline (t69). `t` is a mid-hold frame time in seconds. `text` uses \\n for the line break the card actually carries. `must` lists tokens OCR would have to find (uppercase, alphanumeric only).",
+  "cards": [
+    { "id": "c70", "t": 2.0,   "text": "IT RUNS\nON THE PHONE",                    "must": ["IT", "RUNS", "ON", "THE", "PHONE"] },
+    { "id": "c71", "t": 8.0,   "text": "THIS ONE\nNEEDS A NETWORK",                 "must": ["THIS", "ONE", "NEEDS", "A", "NETWORK"] },
+    { "id": "c72", "t": 15.0,  "text": "DEVICE BUDGET\n4.6 / 12.0 GB",              "must": ["DEVICE", "BUDGET", "12", "GB"] },
+    { "id": "c73", "t": 23.0,  "text": "0 BYTES\nCOPIED",                           "must": ["BYTES", "COPIED"] },
+    { "id": "c74", "t": 36.0,  "text": "VULKAN UNAVAILABLE\nCPU · KLEIDIAI",         "must": ["VULKAN", "UNAVAILABLE", "CPU", "KLEIDIAI"] },
+    { "id": "c75", "t": 49.0,  "text": "512 PX → 102 TOKENS",                        "must": ["512", "102", "TOKENS"] },
+    { "id": "c76", "t": 59.0,  "text": "PROMPT, ITEMISED\n4.72 TOK/W",              "must": ["PROMPT", "ITEMISED", "4", "72"] },
+    { "id": "c77", "t": 67.0,  "text": "7.60 TOK/S\nMARKED \u201cSLOW\u201d",        "must": ["7", "60", "TOK", "MARKED", "SLOW"] },
+    { "id": "c78", "t": 76.0,  "text": "CHAT MODEL\n↓ frees RAM\nMNN DIFFUSION",     "must": ["CHAT", "MODEL", "MNN", "DIFFUSION"] },
+    { "id": "c79", "t": 89.0,  "text": "30 STEPS\n+ 146 S DECODE",                  "must": ["30", "STEPS", "146", "DECODE"] },
+    { "id": "c80", "t": 100.0, "text": "EXPERIMENTAL · UNDER DEVELOPMENT",          "must": ["EXPERIMENTAL", "UNDER", "DEVELOPMENT"] },
+    { "id": "c81", "t": 113.0, "text": "3.8 P/S · 2.5 T/S\n55.2 S TO FIRST TOKEN", "must": ["3", "8", "2", "5", "55", "FIRST", "TOKEN"] },
+    { "id": "c82", "t": 123.0, "text": "V4.0.0\nNO TELEMETRY · NO ANALYTICS",      "must": ["V4", "0", "NO", "TELEMETRY", "ANALYTICS"] },
+    { "id": "c83", "t": 129.0, "text": "LITTLEBIT CHAT\nYour device. Your intelligence.", "must": ["LITTLEBIT", "CHAT", "YOUR", "DEVICE", "INTELLIGENCE"] }
+  ]
+}
