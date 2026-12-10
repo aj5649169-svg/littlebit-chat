@@ -11,10 +11,10 @@ class SettingsSearchTest {
 
     @Test
     fun `a blank query lists every sub-page`() {
-        assertEquals(6, SettingsSearch.matching("").size)
-        assertEquals(6, SettingsSearch.matching("   ").size)
+        assertEquals(7, SettingsSearch.matching("").size)
+        assertEquals(7, SettingsSearch.matching("   ").size)
         assertEquals(
-            listOf("appearance", "model", "prompt", "storage", "diagnostics", "privacy"),
+            listOf("appearance", "model", "pocket", "prompt", "storage", "diagnostics", "privacy"),
             SettingsSearch.matching("").map { it.id },
         )
     }
@@ -32,6 +32,8 @@ class SettingsSearchTest {
         assertEquals(listOf("prompt"), SettingsSearch.matching("sampler").map { it.id })
         assertEquals(listOf("storage"), SettingsSearch.matching("backup").map { it.id })
         assertEquals(listOf("privacy"), SettingsSearch.matching("crash").map { it.id })
+        assertEquals(listOf("pocket"), SettingsSearch.matching("pairing").map { it.id })
+        assertEquals(listOf("pocket"), SettingsSearch.matching("worker budget").map { it.id })
     }
 
     @Test
