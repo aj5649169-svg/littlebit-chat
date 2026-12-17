@@ -212,6 +212,10 @@ class LlamaEngine(diagnosticPath: String? = null) : LlmEngine {
 
     override fun reset() {
         requireReady()
+        // nativeReset dereferences the handle. A distributed (Pocket Station)
+        // turn formats its prompt with no local model loaded, so reset() must
+        // be a no-op instead of a null-pointer crash in llama_jni.
+        if (handle == 0L) return
         LlamaJni.nativeReset(handle)
     }
 

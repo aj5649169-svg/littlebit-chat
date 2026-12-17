@@ -38,6 +38,15 @@ internal object SettingsSearch {
             ),
         ),
         SettingsCategory(
+            "pocket",
+            "Pocket Station",
+            "Distribute one GGUF across phones on your Wi-Fi, with pairing and a worker memory budget",
+            listOf(
+                "pocket", "station", "distributed", "worker", "main", "phone", "pair",
+                "pairing", "wifi", "lan", "discover", "node", "ram", "budget", "offload",
+            ),
+        ),
+        SettingsCategory(
             "prompt",
             "Prompt & Samplers",
             "Persona, chat template, stop strings and the sampler suite",

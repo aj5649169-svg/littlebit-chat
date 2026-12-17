@@ -44,3 +44,13 @@
 # com.google.mediapipe.** plus its class name.
 -keepclassmembers class com.google.mediapipe.tasks.audio.** extends com.google.protobuf.GeneratedMessageLite { *; }
 -keepclassmembers class com.google.mediapipe.proto.** extends com.google.protobuf.GeneratedMessageLite { *; }
+
+# Pocket Station ships as libs/pocketstation-sdk-0.2.0.aar, a local file
+# dependency. Its embedded consumer rules are applied by AGP, but the only build
+# that runs R8 is the release build, which this branch does not produce until the
+# owner asks for a signed artifact. Stating the same keeps here makes a minified
+# build that strips the JNI bridge or the manifest-declared service impossible
+# regardless of how the AAR is resolved; R8 tolerates the duplication.
+-keep class org.pocketstation.sdk.NativeBridge { *; }
+-keep class org.pocketstation.sdk.PocketStationService { *; }
+-keep class org.pocketstation.sdk.PocketStationException { *; }

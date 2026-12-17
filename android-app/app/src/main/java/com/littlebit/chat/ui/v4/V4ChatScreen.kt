@@ -1730,6 +1730,7 @@ private fun ChatModelControlDialog(
                 Text(
                     when {
                         vm.isLoaded -> "${vm.activeBackendLabel} · context ${vm.used} / ${vm.capacity}"
+                        vm.pocket.chatReady -> "Pocket Station · ${vm.pocket.paired.size} worker(s) · context ${vm.used} / ${vm.capacity}"
                         vm.cloudMode && vm.cloudSupported -> "Standard Cloud routing · ${vm.settings.cloudModel.ifBlank { "select model" }}"
                         vm.lastModelName != null -> "Idle unloaded · tap Reload or switch weights"
                         else -> "Import or select a GGUF model to begin"

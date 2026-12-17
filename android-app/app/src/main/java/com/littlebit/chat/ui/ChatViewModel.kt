@@ -463,6 +463,58 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------- standard-edition cloud API
     private val cloudClient: CloudClient by lazy { com.littlebit.chat.net.CloudFactory.create(getApplication()) }
     val cloudSupported: Boolean get() = cloudClient.supported
+
+    // ------------------------------------- standard-edition Pocket Station
+    /**
+     * Distributed inference bridge. Standard returns the SDK-backed client;
+     * Offline returns a no-op, so no networking type, permission or native
+     * library reaches the zero-network edition from this shared file.
+     */
+    private val pocketClient: com.littlebit.chat.pocket.PocketStationClient =
+        com.littlebit.chat.pocket.PocketStationFactory.create(getApplication())
+    val pocketSupported: Boolean get() = pocketClient.supported
+    var pocket by mutableStateOf(
+        com.littlebit.chat.pocket.PocketSnapshot(supported = pocketClient.supported),
+    )
+        private set
+
+    /** True while the current reply is served by the distributed controller. */
+    @Volatile private var pocketTurnActive = false
+
+    /** True once a distributed context replaced an idle local engine's capacity. */
+    private var pocketCapacityApplied = false
+
+    /** A distributed model may serve this turn; cloud mode keeps priority. */
+    private fun pocketReady(): Boolean =
+        pocketSupported && pocket.chatReady && !(cloudMode && cloudSupported)
+
+    fun setPocketEnabled(enabled: Boolean) {
+        if (!enabled) {
+            pocketTurnActive = false
+            if (pocketCapacityApplied && !engine.isLoaded) {
+                capacity = 0
+                pocketCapacityApplied = false
+            }
+        }
+        pocketClient.setEnabled(enabled)
+    }
+
+    fun setPocketRole(role: com.littlebit.chat.pocket.PocketRole) = pocketClient.setRole(role)
+    fun setPocketContextSize(tokens: Int) = pocketClient.setContextSize(tokens)
+    fun setPocketWorkerBudget(bytes: Long) = pocketClient.setWorkerBudget(bytes)
+    fun setPocketWorkerThreads(threads: Int) = pocketClient.setWorkerThreads(threads)
+    fun refreshPocketModels() = pocketClient.refreshModels()
+    fun selectPocketModel(path: String?) = pocketClient.selectModel(path)
+    fun startPocketWorker() = pocketClient.startWorker()
+    fun stopPocketWorker() = pocketClient.stopWorker()
+    fun allowPocketPairing() = pocketClient.allowPairing()
+    fun confirmPocketWorkerPairing(accept: Boolean) = pocketClient.confirmWorkerPairing(accept)
+    fun discoverPocketWorkers() = pocketClient.discover()
+    fun pairPocketWorker(id: String) = pocketClient.pair(id)
+    fun confirmPocketPairing(accept: Boolean) = pocketClient.confirmPairing(accept)
+    fun forgetPocketWorker(id: String) = pocketClient.forgetWorker(id)
+    fun loadPocketModel() = pocketClient.loadModel()
+    fun unloadPocketModel() = pocketClient.unloadModel()
     var cloudMode by mutableStateOf(false)
         private set
     var cloudModels by mutableStateOf<List<String>>(emptyList())
@@ -1461,6 +1513,30 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     "Diagnostics were saved; export them from Settings if it happens again."
             }
         }
+        // The Pocket Station client publishes from its own dispatcher; this
+        // collector is the only writer of the Compose-observed snapshot.
+        if (pocketSupported) {
+            viewModelScope.launch {
+                pocketClient.state.collect { snapshot ->
+                    pocket = snapshot
+                    if (snapshot.chatReady) {
+                        // No local model: the distributed context is the window
+                        // the prompt planner must budget against.
+                        if (!engine.isLoaded) {
+                            capacity = snapshot.contextSize
+                            pocketCapacityApplied = true
+                        }
+                    } else if (pocketCapacityApplied && !engine.isLoaded && !pocketTurnActive) {
+                        // A worker dropping mid-turn must not zero the window the
+                        // running distributed session is budgeted against, and
+                        // must not clear the turn marker the Stop path reads. The
+                        // turn's own finally block releases both.
+                        capacity = 0
+                        pocketCapacityApplied = false
+                    }
+                }
+            }
+        }
         VulkanCrashGuard.consume(getApplication<Application>().filesDir)?.let {
             forceCpuAfterVulkanCrash = true
             vulkanCrashNotice =
@@ -1531,7 +1607,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         else -> 0
     }
     val activeBackendLabel: String
-        get() = if (isUsingVulkan) "GPU · Vulkan" else "CPU · KleidiAI"
+        get() = when {
+            pocketTurnActive -> "Pocket Station · ${pocket.paired.size} worker(s)"
+            isUsingVulkan -> "GPU · Vulkan"
+            else -> "CPU · KleidiAI"
+        }
 
     // ------------------------------------------------------------------- chat
     val sessions: List<ChatSession> get() = store.sessions
@@ -2703,7 +2783,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun sendSnapshot() = SendGuard.Snapshot(
         hasDraft = input.isNotBlank() || attachment != null || imageAttachment != null,
-        modelLoaded = engine.isLoaded,
+        modelLoaded = engine.isLoaded || pocketReady(),
         modelRemembered = lastModelName != null,
         cloudReady = cloudMode && cloudSupported,
         calculatorOnly = settings.calculator && attachment == null &&
@@ -2863,6 +2943,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return false
         }
         // The model can change between picking the image and sending it.
+        if ((image != null || storedImage != null) && pocketReady()) {
+            failSend(
+                "Vision",
+                "Pocket Station distributes text models only. Send without the image, or switch back to a local vision model.",
+            )
+            return false
+        }
         if ((image != null || storedImage != null) && !engine.supportsVision()) {
             failSend(
                 "Vision",
@@ -3014,7 +3101,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 offerTools = toolExpression != null,
                             )
                             Diagnostics.record("chat", "TEMPLATE_COMPLETED", "tx=${tx.id} chars=${prompt.length}")
-                            if (!calc && !offlineLiveRequest) {
+                            if (!calc && !offlineLiveRequest && engine.isLoaded) {
                                 Diagnostics.record("chat", "TOKEN_COUNT", "tx=${tx.id} promptTokens=${engine.promptSize(prompt)}")
                                 if (draft == null && query.isBlank() && mediaName == null) tryWarmKvCache(prior)
                             }
@@ -3177,8 +3264,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val user = currentMessages[index]
-        if (!engine.isLoaded && !(cloudMode && cloudSupported)) {
-            failSend("Retry", "Load a model, then retry.")
+        if (!engine.isLoaded && !(cloudMode && cloudSupported) && !pocketReady()) {
+            failSend("Retry", "Load a model, or load a Pocket Station model, then retry.")
             return
         }
         chatError = null
@@ -3275,6 +3362,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (activeOwner == EngineOwner.CHAT || activeOwner == EngineOwner.NONE) {
             engine.stop()
         }
+        if (pocketTurnActive) {
+            // Cooperative: the SDK aborts the native request and still emits a
+            // terminal Cancelled event with the tokens produced so far.
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { pocketClient.cancelGeneration() }
+        }
         cloudJob?.cancel()
         Diagnostics.record(
             "chat",
@@ -3310,8 +3402,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             failSend("Resend", "The message is empty.")
             return false
         }
-        if (!isLoaded && !(cloudMode && cloudSupported)) {
-            failSend("Resend", "Load a model before resending a message.")
+        if (!isLoaded && !(cloudMode && cloudSupported) && !pocketReady()) {
+            failSend("Resend", "Load a model or a Pocket Station model before resending a message.")
             return false
         }
         // VIS-07: an edited visual prompt keeps its photo. Resending used to
@@ -3992,11 +4084,28 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 useEngineTokenizer = !nativeCallActive,
                 onPlanned = { lastPlanned = it },
                 modelDefaultRenderer = { sys, turns ->
-                    engine.formatChat(sys, turns.map { it.role to it.content }, thinking = !fast)
+                    if (engine.isLoaded && !pocketReady()) {
+                        engine.formatChat(sys, turns.map { it.role to it.content }, thinking = !fast)
+                    } else {
+                        // The distributed SDK exposes no tokenizer or GGUF
+                        // template. A model-default turn therefore uses the
+                        // app's ChatML renderer; an explicit Chat Template in
+                        // Prompt & Samplers overrides it without native code.
+                        // It is chosen regardless of a locally loaded model so
+                        // the distributed prompt never depends on which local
+                        // weights happen to be loaded.
+                        ChatTemplate.CHATML.render(sys, turns)
+                    }
                 },
             )
             val prompt = assembled.text + tail
-            val size = engine.promptSize(prompt)
+            // A distributed session owns its tokenizer; without a local model
+            // the estimate is the only budget signal available.
+            val size = if (pocketReady()) {
+                TokenEstimator.estimate(prompt).coerceAtLeast(1)
+            } else {
+                engine.promptSize(prompt)
+            }
             // STAB-00-F: a native tokenizer that returns no tokens must fail
             // loudly instead of passing the budget check with a bogus zero.
             check(size > 0) {
@@ -4119,10 +4228,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 fast = fast,
                 grounded = searchResults.isNotEmpty(),
                 modelDefaultRenderer = { sys, turns ->
-                    engine.formatChat(sys, turns.map { it.role to it.content }, thinking = !fast)
+                    if (engine.isLoaded && !pocketReady()) {
+                        engine.formatChat(sys, turns.map { it.role to it.content }, thinking = !fast)
+                    } else {
+                        ChatTemplate.CHATML.render(sys, turns)
+                    }
                 },
             )
-            return engine.promptSize(assembled.text + tail) <= budget
+            val candidateText = assembled.text + tail
+            val candidateSize = if (pocketReady()) {
+                TokenEstimator.estimate(candidateText).coerceAtLeast(1)
+            } else {
+                engine.promptSize(candidateText)
+            }
+            return candidateSize <= budget
         }
         var low = 0
         var high = text.length
@@ -4255,11 +4374,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             visionTurn = false
         }
         publishStream(seedText)
-        val (decodeThreads, prefillThreads) = adaptedRuntimePool()
-        engine.setThreadPool(decodeThreads, prefillThreads)
+        // A distributed turn must not touch the local llama context: no local
+        // model is necessarily loaded, and the SDK owns its own native session.
+        val pocketTurn = pocketReady() && fixedAnswer == null && visionImage == null
+        pocketTurnActive = pocketTurn
+        if (!pocketTurn) {
+            val (decodeThreads, prefillThreads) = adaptedRuntimePool()
+            engine.setThreadPool(decodeThreads, prefillThreads)
+        }
         var prefillReported = false
         val progress: (Int, Int) -> Unit = { done, total ->
-            if (stopRequested) engine.stop()
+            if (stopRequested && !pocketTurn) engine.stop()
             if (!prefillReported) {
                 prefillReported = true
                 Diagnostics.record("chat", "PREFILL_STARTED", "tx=$transactionId tokens=$total")
@@ -4343,7 +4468,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val history = currentMessages.toList()
             var pieces = 0
             val accept: (String) -> Unit = { piece ->
-                if (stopRequested) engine.stop()
+                if (stopRequested && !pocketTurn) engine.stop()
                 output.append(piece)
                 val now = android.os.SystemClock.elapsedRealtime()
                 coalescer.appendAndDrainDelta(piece, now)?.let { delta ->
@@ -4382,9 +4507,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     nextSave = now + 2000L
                 }
             }
-            limit = if (fixedAnswer == null) {
-                outputBudget(assistantMaxTokens ?: settings.maxTokens, capacity, engine.promptSize(prompt))
-            } else 1
+            limit = when {
+                fixedAnswer != null -> 1
+                // The SDK caps a request at 4096 tokens and owns its own
+                // tokenizer, so the local engine's prompt size cannot budget it.
+                pocketTurn -> (assistantMaxTokens ?: settings.maxTokens)
+                    .coerceIn(1, com.littlebit.chat.pocket.POCKET_MAX_TOKENS)
+                else -> outputBudget(
+                    assistantMaxTokens ?: settings.maxTokens, capacity, engine.promptSize(prompt),
+                )
+            }
             val params = samplingParams(limit)
             // A Stop that arrived during prompt formatting / the engine wait must
             // not be lost when llama_jni resets its own flag at generation entry.
@@ -4415,6 +4547,47 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     fixedAnswer != null -> {
                         accept(fixedAnswer)
                         GenerateResult(0, 0, 0.0, fixedAnswer)
+                    }
+                    pocketTurn -> {
+                        val reply = pocketClient.generate(
+                            prompt = prompt,
+                            maxTokens = limit,
+                            onToken = accept,
+                            isCancelled = { stopRequested },
+                        )
+                        Diagnostics.record(
+                            "chat",
+                            "POCKET_STATION_RETURNED",
+                            "tx=$transactionId status=${reply.status} tokens=${reply.tokens} " +
+                                "ttft=${reply.ttftMs} prefill=${reply.prefillMs} reuse=${reply.reuseReason} " +
+                                "workers=${pocket.paired.size}",
+                        )
+                        if (reply.promptTokens > 0) {
+                            ui {
+                                capacity = pocket.contextSize
+                                used = reply.promptTokens + reply.tokens
+                            }
+                        }
+                        GenerateResult(
+                            status = if (reply.stopped) GenerateResult.STATUS_STOPPED else reply.status,
+                            tokens = reply.tokens,
+                            tokensPerSec = reply.tokensPerSec,
+                            output = output.toString(),
+                            error = reply.error,
+                            timing = if (reply.tokens > 0) {
+                                // The SDK reports prefill, first-token and total
+                                // timings directly; nothing here is estimated.
+                                com.littlebit.chat.engine.ReplyTiming(
+                                    promptTokens = reply.promptTokens,
+                                    promptMs = reply.prefillMs,
+                                    tokens = reply.tokens,
+                                    genMs = reply.totalMs,
+                                    firstMs = reply.ttftMs,
+                                    used = reply.promptTokens + reply.tokens,
+                                    capacity = pocket.contextSize,
+                                )
+                            } else null,
+                        )
                     }
                     visionImage != null -> {
                         ui { visionTurn = true }
@@ -4486,6 +4659,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 if (guardArmed) VulkanCrashGuard.clear(getApplication<Application>().filesDir)
                 nativeCallActive = false
+                // The distributed marker must not outlive its turn: activeBackendLabel
+                // is also the KV-cache compatibility tag, so a stale "Pocket Station"
+                // label would key a later local save under the wrong backend.
+                pocketTurnActive = false
             }
             nativeReturnedAt = android.os.SystemClock.elapsedRealtime()
             val pendingDelta = coalescer.drainPendingDelta()
@@ -5232,6 +5409,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { engineMutex.withLock { releaseModel() } }.onFailure {
                     Diagnostics.record("engine", "FINAL_UNLOAD_FAILED", Diagnostics.describeFailure(it))
                 }
+                // Closes the worker listener, every relay, the foreground
+                // service and the native session when the feature was used.
+                runCatching { pocketClient.shutdown() }
             } finally {
                 inference.close()
                 store.close()
